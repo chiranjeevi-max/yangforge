@@ -146,7 +146,7 @@ fn validate_binding(
                 row.span,
                 node,
                 module.as_deref(),
-                None,
+                binding.constraints.get(key_leaf),
                 binding
                     .refs
                     .iter()

@@ -225,3 +225,22 @@ fn a_manifest_constraint_survives_an_unsupported_yang_type() {
         .unwrap_or_else(|| panic!("cidr: {}", report.to_json()));
     assert_eq!(finding.pointer, "/BGP_NEIGHBOR/default|10.0.0.1/local_addr");
 }
+
+#[test]
+fn a_manifest_cidr_constraint_applies_to_a_key_leaf() {
+    let text = r#"{
+      "BGP_NEIGHBOR": {
+        "not-an-ip": {"asn": "65001"}
+      }
+    }"#;
+    let report = validate_text(text);
+    let finding = report
+        .findings()
+        .iter()
+        .find(|finding| {
+            finding.class == FindingClass::InvalidCidr
+                && finding.field.as_deref() == Some("neighbor")
+        })
+        .unwrap_or_else(|| panic!("cidr: {}", report.to_json()));
+    assert_eq!(finding.pointer, "/BGP_NEIGHBOR/not-an-ip");
+}
