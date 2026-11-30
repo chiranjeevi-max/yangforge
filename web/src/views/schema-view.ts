@@ -273,7 +273,7 @@ export function createSchemaView(context: ViewContext): View {
     if (layout !== null && layout.visible > 0) {
       const state = store.getState();
       const count = state.schema.status === "ready"
-        ? `${formatCount(state.schema.data.module_count)} modules \u00b7 ${formatCount(state.schema.data.node_count)} nodes`
+        ? `${plural(state.schema.data.module_count, "module", "modules")} \u00b7 ${plural(state.schema.data.node_count, "node", "nodes")}`
         : "compiled schema";
       subtitle.textContent = `${count} \u00b7 ${formatCount(layout.visible)} visible`;
     }
@@ -1041,7 +1041,7 @@ export function createSchemaView(context: ViewContext): View {
           moduleSelect.append(option);
         }
         moduleSelect.value = current;
-        subtitle.textContent = `${formatCount(state.schema.data.module_count)} modules \u00b7 ${formatCount(state.schema.data.node_count)} nodes \u00b7 ${formatCount(state.schema.data.type_count)} types`;
+        subtitle.textContent = `${plural(state.schema.data.module_count, "module", "modules")} \u00b7 ${plural(state.schema.data.node_count, "node", "nodes")} \u00b7 ${plural(state.schema.data.type_count, "type", "types")}`;
       }
       if (moduleSelect.value !== (state.schemaFilter.module ?? "")) {
         moduleSelect.value = state.schemaFilter.module ?? "";

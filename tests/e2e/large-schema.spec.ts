@@ -78,6 +78,8 @@ test("a generated 7,100-node schema proves the crawl cap, the 4,000-node draw bu
       timeout: 60_000,
     });
     await expect(page.locator(".capped-badge")).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator(".schema-view .view-sub")).toContainText("1 module \u00b7");
+    await expect(page.locator(".schema-view .view-sub")).not.toContainText("1 modules");
 
     await page.getByRole("button", { name: "expand", exact: true }).click();
     // At 1:1 the labels LOD is active and the layout is still 6,400 nodes;
@@ -111,6 +113,8 @@ test("a generated 7,100-node schema proves the crawl cap, the 4,000-node draw bu
     await expect(
       page.locator('.tree-row[data-path="/minimal:system"]'),
     ).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".schema-view .view-sub")).toContainText("1 module \u00b7");
+    await expect(page.locator(".schema-view .view-sub")).not.toContainText("1 modules");
     const schema = (await (await fetch(`${BASE}/api/schema`)).json()) as {
       modules: Array<{ name: string }>;
       node_count: number;
