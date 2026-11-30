@@ -453,6 +453,111 @@ module absent-probe {
 }
 
 #[test]
+fn an_above_list_container_constraint_is_reported_once_for_its_instance() {
+    let text = r#"
+module above-rows {
+  yang-version 1.1;
+  namespace "urn:above-rows";
+  prefix ar;
+  container probe {
+    must "ROWS/name = 'never'";
+    list ROWS {
+      key "name";
+      leaf name { type string; }
+      container sub {
+        must "nested = '9100'";
+        leaf nested { type string; }
+      }
+    }
+    list EXTRA {
+      key "name";
+      leaf name { type string; }
+    }
+  }
+}
+"#;
+    let schema = match compile(
+        &[LoadUnit {
+            filename: "above-rows.yang".to_string(),
+            text: text.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(compiled) => compiled.schema,
+        Err(error) => panic!("compile: {error}"),
+    };
+    let rows = Binding {
+        format: FORMAT.to_string(),
+        module: "above-rows".to_string(),
+        table: "ROWS".to_string(),
+        schema_path: "/above-rows:probe/ROWS".to_string(),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: BTreeMap::new(),
+        },
+        fields: [("nested".to_string(), "nested".to_string())]
+            .into_iter()
+            .collect(),
+        constraints: BTreeMap::<String, ConstraintSpec>::new(),
+        refs: Vec::new(),
+        rank: 10,
+    };
+    let extra = Binding {
+        format: FORMAT.to_string(),
+        module: "above-rows".to_string(),
+        table: "EXTRA".to_string(),
+        schema_path: "/above-rows:probe/EXTRA".to_string(),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: BTreeMap::new(),
+        },
+        fields: BTreeMap::new(),
+        constraints: BTreeMap::<String, ConstraintSpec>::new(),
+        refs: Vec::new(),
+        rank: 11,
+    };
+    let bindings = BindingSet::new(vec![rows, extra]).expect("bindings");
+    let text = r#"{
+        "ROWS": {
+            "r1": {"nested": "9000"},
+            "r2": {"nested": "9000"},
+            "r3": {"nested": "9000"}
+        },
+        "EXTRA": {"e1": {}}
+    }"#;
+    let projected = project("config_db.json", text.as_bytes(), &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+
+    let above: Vec<&str> = report
+        .findings()
+        .iter()
+        .filter(|finding| finding.message.contains("ROWS/name = 'never'"))
+        .map(|finding| finding.schema_path.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        above,
+        vec!["/ar:probe"],
+        "one container instance carries one finding: {}",
+        report.to_json()
+    );
+    let below: Vec<&str> = report
+        .findings()
+        .iter()
+        .filter(|finding| finding.message.contains("nested = '9100'"))
+        .map(|finding| finding.key.as_str())
+        .collect();
+    assert_eq!(
+        below,
+        vec!["r1", "r2", "r3"],
+        "a container inside the list is still reported per row: {}",
+        report.to_json()
+    );
+    assert_eq!(report.summary.error, 4, "{}", report.to_json());
+}
+
+#[test]
 fn supported_must_and_when_are_evaluated_and_unsupported_ancestors_are_reported() {
     let schema = compile_probe();
     let bindings = BindingSet::new(vec![probe_binding()]).expect("bindings");

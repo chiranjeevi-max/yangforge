@@ -18,6 +18,7 @@ use crate::validate::findings::{ConstraintSource, FindingBuilder, FindingClass, 
 use crate::validate::mac::parse_mac;
 use crate::validate::report::ValidationReport;
 use crate::validate::xpath_context::ValidationXPath;
+use std::collections::BTreeSet;
 
 /// Validates one projected snapshot.
 pub fn validate(
@@ -75,8 +76,16 @@ pub fn validate(
     }
 
     let xpath = ValidationXPath::new(schema, bindings, &projected.instance);
+    let mut checked_containers = BTreeSet::new();
     for binding in bindings.iter() {
-        validate_binding(schema, projected, binding, &xpath, &mut findings);
+        validate_binding(
+            schema,
+            projected,
+            binding,
+            &xpath,
+            &mut findings,
+            &mut checked_containers,
+        );
     }
     validate_vlan_conflicts(projected, &mut findings, text);
     ValidationReport::from_findings(&findings, projected.coverage.clone(), strict)
@@ -88,6 +97,7 @@ fn validate_binding(
     binding: &Binding,
     xpath: &ValidationXPath<'_>,
     findings: &mut Findings,
+    checked_containers: &mut BTreeSet<u32>,
 ) {
     let text = projected.doc.text.as_str();
     let Some(table) = projected.instance.table(&binding.table) else {
@@ -296,6 +306,24 @@ fn validate_binding(
             module.as_deref(),
         );
     }
+    if let Some(row) = table.rows.values().next() {
+        let mut check = XPathCheck {
+            schema,
+            xpath,
+            findings,
+            text,
+            table: &binding.table,
+            key: &row.key_text,
+            pointer: &row.pointer,
+            span: row.span,
+            node: list,
+            module: module.as_deref(),
+            field: None,
+            value: None,
+            containers: None,
+        };
+        check.check_above_list_containers(checked_containers);
+    }
 }
 
 struct ValueSite<'a> {
@@ -454,18 +482,20 @@ impl XPathCheck<'_> {
                     self.check(container, constraint);
                 }
             }
-            self.check_container_ancestors();
         }
     }
 
-    fn check_container_ancestors(&mut self) {
+    /// Checks the constraints on containers above the bound list once for the
+    /// container instance. That instance is shared by every row, so a per-row
+    /// pass would report one violation once per row and inflate the totals.
+    fn check_above_list_containers(&mut self, checked: &mut BTreeSet<u32>) {
         let mut current = self
             .schema
             .node(self.node)
             .map(|node| node.parent)
             .filter(|parent| *parent != crate::schema::node::NO_NODE);
         while let Some(id) = current {
-            if self.schema.kind(id) == Some(NodeKind::Container) {
+            if self.schema.kind(id) == Some(NodeKind::Container) && checked.insert(id) {
                 let constraints = self
                     .schema
                     .constraints
