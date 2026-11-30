@@ -712,6 +712,58 @@ fn a_reconnect_older_than_the_ring_closes_with_stream_gap() {
 }
 
 #[test]
+fn a_concurrent_subscribe_burst_holds_the_cap() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let mut handles = Vec::new();
+        for _ in 0..80 {
+            let app = test.app.clone();
+            handles.push(tokio::spawn(async move {
+                let body = json!({"subscription": [{
+                    "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                    "mode": "ON_CHANGE"
+                }]})
+                .to_string();
+                let request = Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gnmi/subscribe")
+                    .header(header::HOST, "127.0.0.1:4400")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .expect("request");
+                let response = app.oneshot(request).await.expect("response");
+                response.status()
+            }));
+        }
+        let mut accepted = 0usize;
+        let mut limited = 0usize;
+        for handle in handles {
+            match handle.await.expect("task") {
+                StatusCode::OK => accepted = accepted.saturating_add(1),
+                StatusCode::PAYLOAD_TOO_LARGE => limited = limited.saturating_add(1),
+                other => panic!("unexpected subscribe status {other}"),
+            }
+        }
+        assert_eq!(accepted, 64, "the cap holds under a concurrent burst");
+        assert_eq!(limited, 16);
+        assert_eq!(
+            test.state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map")
+                .len(),
+            64
+        );
+    });
+}
+
+#[test]
 fn a_missing_subscription_answers_404() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
