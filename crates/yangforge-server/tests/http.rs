@@ -266,6 +266,35 @@ async fn import_and_export_round_trip_through_the_canonical_instance() {
 }
 
 #[tokio::test]
+async fn config_export_keeps_json_member_names_intact() {
+    let test = test_app();
+    let (status, _, body) = post(
+        &test.app,
+        "/api/config/export",
+        json!({"tables": {
+            "PORT": {
+                "rows": {
+                    "Eth/0": {"fields": {"speed": "1000", "alias": "e/0"}},
+                    "Eth\"0": {"fields": {"speed": "1001"}}
+                }
+            }
+        }}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let content = body["content"].as_str().expect("content");
+    let parsed: Value = serde_json::from_str(content)
+        .unwrap_or_else(|error| panic!("export is not valid JSON ({error}): {content}"));
+    assert_eq!(parsed["PORT"]["Eth/0"]["speed"], json!("1000"));
+    assert_eq!(parsed["PORT"]["Eth/0"]["alias"], json!("e/0"));
+    assert_eq!(parsed["PORT"]["Eth\"0"]["speed"], json!("1001"));
+    assert!(
+        !content.contains("Eth~10"),
+        "a slash in a member name is not an RFC 6901 token: {content}"
+    );
+}
+
+#[tokio::test]
 async fn diff_orders_dependencies_and_blocks_a_delete_while_referenced() {
     let test = test_app();
     let (status, _, body) = post(

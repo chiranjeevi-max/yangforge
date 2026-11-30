@@ -2,9 +2,11 @@
 
 use crate::instance::tree::Instance;
 use crate::instance::value::FieldValue;
-use crate::json::escape_token;
 
 /// Renders canonical config_db JSON with sorted tables, keys, and fields.
+///
+/// Table, row, and field names are JSON member names, not RFC 6901 reference
+/// tokens: they are JSON-escaped here and never pointer-escaped.
 pub fn to_json(instance: &Instance) -> String {
     let mut out = String::new();
     out.push_str("{\n");
@@ -13,19 +15,19 @@ pub fn to_json(instance: &Instance) -> String {
         let Some(table) = instance.tables.get(*table_name) else {
             continue;
         };
-        out.push_str(&format!("  \"{}\": {{\n", escape_token(table_name)));
+        out.push_str(&format!("  {}: {{\n", json_string(table_name)));
         let keys: Vec<&String> = table.rows.keys().collect();
         for (row_index, key) in keys.iter().enumerate() {
             let Some(row) = table.rows.get(*key) else {
                 continue;
             };
-            out.push_str(&format!("    \"{}\": {{\n", escape_token(key)));
+            out.push_str(&format!("    {}: {{\n", json_string(key)));
             let fields: Vec<&String> = row.fields.keys().collect();
             for (field_index, field) in fields.iter().enumerate() {
                 let Some(value) = row.fields.get(*field) else {
                     continue;
                 };
-                out.push_str(&format!("      \"{}\": ", escape_token(field)));
+                out.push_str(&format!("      {}: ", json_string(field)));
                 match value {
                     FieldValue::Scalar(text) => {
                         out.push_str(&json_string(text));
