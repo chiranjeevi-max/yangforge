@@ -561,6 +561,8 @@ impl AppState {
             .map_err(|error| {
                 ApiError::compile(error.to_string()).with_details(serde_json::json!({
                     "diagnostics": diagnostic_details(&error),
+                    "diagnostics_total": error.total,
+                    "diagnostics_truncated": error.truncated,
                 }))
             })
     }

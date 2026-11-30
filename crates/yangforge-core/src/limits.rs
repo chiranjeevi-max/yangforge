@@ -19,6 +19,12 @@ pub const MAX_STATEMENT_DEPTH: u32 = 64;
 /// Maximum statements in one module (2,000,000).
 pub const MAX_STATEMENTS_PER_MODULE: u64 = 2_000_000;
 
+/// Maximum statements across one compile (5,000,000).
+pub const MAX_STATEMENTS_PER_COMPILE: u64 = 5_000_000;
+
+/// Maximum nodes in one compiled schema (200,000).
+pub const MAX_SCHEMA_NODES: usize = 200_000;
+
 /// Maximum diagnostics retained for one module (200).
 pub const MAX_DIAGNOSTICS_PER_MODULE: usize = 200;
 
@@ -37,8 +43,10 @@ pub const MAX_IDENTIFIER_BYTES: usize = 64;
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_ARGUMENT_BYTES, MAX_DIAGNOSTICS_PER_MODULE, MAX_IDENTIFIER_BYTES, MAX_LOAD_BYTES,
-        MAX_MODULE_BYTES, MAX_MODULES_PER_LOAD, MAX_STATEMENT_DEPTH, MAX_STATEMENTS_PER_MODULE,
+        MAX_ARGUMENT_BYTES, MAX_DIAGNOSTICS_PER_COMPILE, MAX_DIAGNOSTICS_PER_MODULE,
+        MAX_IDENTIFIER_BYTES, MAX_LOAD_BYTES, MAX_MODULE_BYTES, MAX_MODULES_PER_LOAD,
+        MAX_SCHEMA_NODES, MAX_STATEMENT_DEPTH, MAX_STATEMENTS_PER_COMPILE,
+        MAX_STATEMENTS_PER_MODULE,
     };
 
     #[test]
@@ -48,7 +56,10 @@ mod tests {
         assert_eq!(MAX_MODULES_PER_LOAD, 256);
         assert_eq!(MAX_STATEMENT_DEPTH, 64);
         assert_eq!(MAX_STATEMENTS_PER_MODULE, 2_000_000);
+        assert_eq!(MAX_STATEMENTS_PER_COMPILE, 5_000_000);
+        assert_eq!(MAX_SCHEMA_NODES, 200_000);
         assert_eq!(MAX_DIAGNOSTICS_PER_MODULE, 200);
+        assert_eq!(MAX_DIAGNOSTICS_PER_COMPILE, 1_000);
         assert_eq!(MAX_IDENTIFIER_BYTES, 64);
         assert_eq!(MAX_ARGUMENT_BYTES, 1_048_576);
     }

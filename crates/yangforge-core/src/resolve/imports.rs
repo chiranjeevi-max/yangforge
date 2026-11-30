@@ -151,9 +151,9 @@ pub(crate) fn build(program: &mut Program<'_>) -> Result<(), crate::resolve::Com
 
     build_prefixes(program);
     if program.has_errors() {
-        return Err(crate::resolve::CompileError {
-            diagnostics: std::mem::take(&mut program.diagnostics),
-        });
+        return Err(crate::resolve::CompileError::from_diagnostics(
+            std::mem::take(&mut program.diagnostics),
+        ));
     }
     check_import_cycles(program);
     build_merged(program);

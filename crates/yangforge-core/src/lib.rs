@@ -37,8 +37,8 @@ pub use error::{DiagCode, Diagnostic, Severity};
 pub use instance::{FieldValue, Instance, Row, Table};
 pub use limits::{
     MAX_ARGUMENT_BYTES, MAX_DIAGNOSTICS_PER_COMPILE, MAX_DIAGNOSTICS_PER_MODULE,
-    MAX_IDENTIFIER_BYTES, MAX_LOAD_BYTES, MAX_MODULE_BYTES, MAX_MODULES_PER_LOAD,
-    MAX_STATEMENT_DEPTH, MAX_STATEMENTS_PER_MODULE,
+    MAX_IDENTIFIER_BYTES, MAX_LOAD_BYTES, MAX_MODULE_BYTES, MAX_MODULES_PER_LOAD, MAX_SCHEMA_NODES,
+    MAX_STATEMENT_DEPTH, MAX_STATEMENTS_PER_COMPILE, MAX_STATEMENTS_PER_MODULE,
 };
 pub use resolve::{CompileError, CompileOptions, Compiled, LoadUnit, compile};
 pub use schema::node::{NO_NODE, NO_TYPE, Node, NodeKind};

@@ -18,7 +18,10 @@ pub mod typedef;
 pub mod uses;
 
 use crate::error::{DiagCode, Diagnostic};
-use crate::limits::{MAX_LOAD_BYTES, MAX_MODULES_PER_LOAD, MAX_STATEMENTS_PER_MODULE};
+use crate::limits::{
+    MAX_DIAGNOSTICS_PER_COMPILE, MAX_LOAD_BYTES, MAX_MODULES_PER_LOAD, MAX_SCHEMA_NODES,
+    MAX_STATEMENTS_PER_COMPILE, MAX_STATEMENTS_PER_MODULE,
+};
 use crate::schema::Schema;
 use crate::schema::node::NodeKind;
 use crate::span::Span;
@@ -48,11 +51,34 @@ pub struct CompileOptions {
 /// A rejected compile with its diagnostics.
 #[derive(Debug, Clone)]
 pub struct CompileError {
-    /// Diagnostics in emission order.
+    /// Retained diagnostics in emission order.
     pub diagnostics: Vec<Diagnostic>,
+    /// Every diagnostic produced, including any past the retention cap.
+    pub total: u64,
+    /// Whether the compile exceeded the 1,000-diagnostic cap.
+    pub truncated: bool,
 }
 
 impl CompileError {
+    /// Builds an error, retaining at most `MAX_DIAGNOSTICS_PER_COMPILE`.
+    pub(crate) fn from_diagnostics(diagnostics: Vec<Diagnostic>) -> Self {
+        let total = u64::try_from(diagnostics.len()).unwrap_or(u64::MAX);
+        Self::with_total(diagnostics, total)
+    }
+
+    /// Builds an error with an exact total that may exceed the retained list.
+    pub(crate) fn with_total(mut diagnostics: Vec<Diagnostic>, total: u64) -> Self {
+        let truncated = total > MAX_DIAGNOSTICS_PER_COMPILE as u64;
+        if diagnostics.len() > MAX_DIAGNOSTICS_PER_COMPILE {
+            diagnostics.truncate(MAX_DIAGNOSTICS_PER_COMPILE);
+        }
+        Self {
+            diagnostics,
+            total,
+            truncated,
+        }
+    }
+
     /// The first error diagnostic.
     pub fn first_error(&self) -> Option<&Diagnostic> {
         self.diagnostics
@@ -382,35 +408,35 @@ impl<'a> Program<'a> {
 /// Parses, resolves, and compiles a set of module texts.
 pub fn compile(units: &[LoadUnit], options: &CompileOptions) -> Result<Compiled, CompileError> {
     if units.len() > MAX_MODULES_PER_LOAD {
-        return Err(CompileError {
-            diagnostics: vec![Diagnostic::error(
-                DiagCode::LimitExceeded,
-                "load",
-                Span::new(0, 0, 1, 1),
-                format!(
-                    "{} modules exceed the {MAX_MODULES_PER_LOAD}-module limit",
-                    units.len()
-                ),
-            )],
-        });
+        return Err(CompileError::from_diagnostics(vec![Diagnostic::error(
+            DiagCode::LimitExceeded,
+            "load",
+            Span::new(0, 0, 1, 1),
+            format!(
+                "{} modules exceed the {MAX_MODULES_PER_LOAD}-module limit",
+                units.len()
+            ),
+        )]));
     }
     let total_bytes: usize = units.iter().map(|unit| unit.text.len()).sum();
     if total_bytes > MAX_LOAD_BYTES {
-        return Err(CompileError {
-            diagnostics: vec![Diagnostic::error(
-                DiagCode::LimitExceeded,
-                "load",
-                Span::new(0, 0, 1, 1),
-                format!("{total_bytes} source bytes exceed the {MAX_LOAD_BYTES}-byte limit"),
-            )],
-        });
+        return Err(CompileError::from_diagnostics(vec![Diagnostic::error(
+            DiagCode::LimitExceeded,
+            "load",
+            Span::new(0, 0, 1, 1),
+            format!("{total_bytes} source bytes exceed the {MAX_LOAD_BYTES}-byte limit"),
+        )]));
     }
     let mut parsed = Vec::with_capacity(units.len());
     let mut diagnostics = Vec::new();
-    for (index, unit) in units.iter().enumerate() {
+    let mut diagnostic_total = 0u64;
+    let mut statement_total = 0u64;
+    for unit in units {
         let report = parse_module_bytes(&unit.filename, unit.text.as_bytes());
+        diagnostic_total = diagnostic_total.saturating_add(report.diagnostics_report().total());
         diagnostics.extend(report.diagnostics().iter().cloned());
         if let Some(ast) = report.module() {
+            statement_total = statement_total.saturating_add(ast.statement_count());
             if ast.statement_count() > MAX_STATEMENTS_PER_MODULE {
                 diagnostics.push(Diagnostic::error(
                     DiagCode::StatementCount,
@@ -428,41 +454,46 @@ pub fn compile(units: &[LoadUnit], options: &CompileOptions) -> Result<Compiled,
                 ast: ast.clone(),
             });
         }
-        let _ = index;
     }
     if diagnostics.iter().any(Diagnostic::is_error) {
-        return Err(CompileError { diagnostics });
+        return Err(CompileError::with_total(diagnostics, diagnostic_total));
+    }
+    if let Some(diagnostic) = statement_limit_diagnostic(statement_total) {
+        return Err(CompileError::from_diagnostics(vec![diagnostic]));
     }
     let mut program = Program::new(&parsed);
     program.build_graph()?;
     if program.has_errors() {
-        return Err(CompileError {
-            diagnostics: std::mem::take(&mut program.diagnostics),
-        });
+        return Err(CompileError::from_diagnostics(std::mem::take(
+            &mut program.diagnostics,
+        )));
     }
     program.build_scopes();
     program.collect_definitions();
     program.enable_features(options);
     program.check_identities();
     if program.has_errors() {
-        return Err(CompileError {
-            diagnostics: std::mem::take(&mut program.diagnostics),
-        });
+        return Err(CompileError::from_diagnostics(std::mem::take(
+            &mut program.diagnostics,
+        )));
     }
     let mut arena = uses::expand(&mut program);
     augment::apply(&mut program, &mut arena);
     if program.has_errors() {
-        return Err(CompileError {
-            diagnostics: std::mem::take(&mut program.diagnostics),
-        });
+        return Err(CompileError::from_diagnostics(std::mem::take(
+            &mut program.diagnostics,
+        )));
+    }
+    if let Some(diagnostic) = schema_size_diagnostic(arena.nodes.len()) {
+        return Err(CompileError::from_diagnostics(vec![diagnostic]));
     }
     let mut schema = crate::schema::build::build(&mut program, &arena);
     leafref::resolve(&mut program, &mut schema, &arena);
     augment::apply_deviations(&mut program, &mut schema);
     if program.has_errors() {
-        return Err(CompileError {
-            diagnostics: std::mem::take(&mut program.diagnostics),
-        });
+        return Err(CompileError::from_diagnostics(std::mem::take(
+            &mut program.diagnostics,
+        )));
     }
     let modules: Vec<crate::schema::digest::DigestModule<'_>> = program
         .main_modules
@@ -480,6 +511,30 @@ pub fn compile(units: &[LoadUnit], options: &CompileOptions) -> Result<Compiled,
     Ok(Compiled {
         schema,
         diagnostics: program.diagnostics,
+    })
+}
+
+fn schema_size_diagnostic(count: usize) -> Option<Diagnostic> {
+    (count > MAX_SCHEMA_NODES).then(|| {
+        Diagnostic::error(
+            DiagCode::SchemaTooLarge,
+            "compile",
+            Span::new(0, 0, 1, 1),
+            format!("compiled schema has {count} nodes; the limit is {MAX_SCHEMA_NODES}"),
+        )
+    })
+}
+
+fn statement_limit_diagnostic(total: u64) -> Option<Diagnostic> {
+    (total > MAX_STATEMENTS_PER_COMPILE).then(|| {
+        Diagnostic::error(
+            DiagCode::LimitExceeded,
+            "compile",
+            Span::new(0, 0, 1, 1),
+            format!(
+                "{total} statements exceed the {MAX_STATEMENTS_PER_COMPILE}-statement compile limit"
+            ),
+        )
     })
 }
 
@@ -503,5 +558,37 @@ impl<'a> Program<'a> {
 
     fn check_identities(&mut self) {
         identity::check(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{schema_size_diagnostic, statement_limit_diagnostic};
+    use crate::error::DiagCode;
+    use crate::limits::{MAX_SCHEMA_NODES, MAX_STATEMENTS_PER_COMPILE};
+
+    #[test]
+    fn the_schema_node_budget_is_refused_with_the_exact_count() {
+        assert!(schema_size_diagnostic(MAX_SCHEMA_NODES).is_none());
+        let diagnostic = schema_size_diagnostic(MAX_SCHEMA_NODES + 4).expect("limit diagnostic");
+        assert_eq!(diagnostic.code, DiagCode::SchemaTooLarge);
+        assert!(
+            diagnostic.message.contains("200004"),
+            "{}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn the_compile_statement_budget_is_refused_with_the_exact_count() {
+        assert!(statement_limit_diagnostic(MAX_STATEMENTS_PER_COMPILE).is_none());
+        let diagnostic =
+            statement_limit_diagnostic(MAX_STATEMENTS_PER_COMPILE + 7).expect("limit diagnostic");
+        assert_eq!(diagnostic.code, DiagCode::LimitExceeded);
+        assert!(
+            diagnostic.message.contains("5000007"),
+            "{}",
+            diagnostic.message
+        );
     }
 }

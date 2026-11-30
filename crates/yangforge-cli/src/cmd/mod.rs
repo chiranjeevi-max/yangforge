@@ -193,12 +193,19 @@ pub fn load_schema_many(paths: &[PathBuf]) -> Result<Schema, Failure> {
 }
 
 fn compile_failure(error: CompileError) -> Failure {
-    let message = error
+    let mut message = error
         .diagnostics
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
+    if error.truncated {
+        message.push_str(&format!(
+            "\n{} diagnostics; only {} retained",
+            error.total,
+            error.diagnostics.len()
+        ));
+    }
     if error
         .diagnostics
         .iter()
@@ -218,6 +225,7 @@ pub fn is_limit(code: DiagCode) -> bool {
             | DiagCode::StatementCount
             | DiagCode::StatementDepth
             | DiagCode::LimitExceeded
+            | DiagCode::SchemaTooLarge
     )
 }
 
