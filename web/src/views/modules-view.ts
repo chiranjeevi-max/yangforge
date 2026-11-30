@@ -257,6 +257,10 @@ export function createModulesView(context: ViewContext): View {
       selected = item.module.name;
       renderTable(store.getState());
       renderInspector(store.getState());
+      const next = table.tbody.querySelector<HTMLElement>(
+        `[data-module="${CSS.escape(item.module.name)}"]`,
+      );
+      next?.focus();
       revealInspector();
     });
     row.addEventListener("keydown", (event) => {

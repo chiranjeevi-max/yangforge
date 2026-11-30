@@ -86,3 +86,104 @@ test("VF-02: selection reveals the details sheet with its actions", async ({
     page.locator(".inspector").getByRole("button", { name: "load minimal.yang" }),
   ).toBeVisible();
 });
+
+test("VF-03: closed panels leave the tab order and open panels trap focus", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "the closed rail and sheet only exist at narrow widths");
+  await page.goto("/#/schema");
+  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
+
+  const rail = page.locator(".rail");
+  const inspector = page.locator(".inspector");
+  await expect(rail).toHaveAttribute("inert", "");
+  await expect(inspector).toHaveAttribute("inert", "");
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
+  for (let step = 0; step < 30; step += 1) {
+    await page.keyboard.press("Tab");
+    const stop = await page.evaluate(() => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement)) {
+        return null;
+      }
+      return {
+        inRail: document.querySelector(".rail")?.contains(active) ?? false,
+        inInspector: document.querySelector(".inspector")?.contains(active) ?? false,
+        position: active.getBoundingClientRect().x,
+      };
+    });
+    expect(stop?.inRail, `tab stop ${String(step)} reached the closed rail`).toBe(false);
+    expect(stop?.inInspector, `tab stop ${String(step)} reached the closed sheet`).toBe(false);
+    expect(stop?.position ?? 0, `tab stop ${String(step)} is off-screen`).toBeGreaterThanOrEqual(0);
+  }
+
+  await page.locator(".rail-toggle-left").click();
+  await expect(rail).not.toHaveAttribute("inert");
+  await expect(page.locator(".topbar")).toHaveAttribute("inert", "");
+  for (let step = 0; step < 7; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        return active instanceof HTMLElement && (document.querySelector(".rail")?.contains(active) ?? false);
+      }),
+      `rail tab stop ${String(step)} escaped the drawer`,
+    ).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(rail).toHaveAttribute("inert", "");
+  await expect(page.locator(".rail-toggle-left")).toBeFocused();
+  await expect(page.locator(".topbar")).not.toHaveAttribute("inert");
+
+  await page.goto("/#/validate");
+  await expect(page.locator(".validate-view .finding-row").first()).toBeVisible();
+  const row = page.locator(".validate-view .finding-row").first();
+  await row.click();
+  await expect(inspector).toHaveAttribute("aria-modal", "true");
+  await expect(page.locator(".topbar")).toHaveAttribute("inert", "");
+  for (let step = 0; step < 7; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        return active instanceof HTMLElement && (document.querySelector(".inspector")?.contains(active) ?? false);
+      }),
+      `sheet tab stop ${String(step)} escaped the dialog`,
+    ).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+  await expect(page.locator(".topbar")).not.toHaveAttribute("inert");
+});
+
+test("VF-03: the closed inspector is inert at 1024 as well", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "desktop project with a tablet viewport");
+  await page.setViewportSize({ width: 1_024, height: 800 });
+  await page.goto("/#/schema");
+  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
+  await expect(page.locator(".inspector")).toHaveAttribute("inert", "");
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
+  for (let step = 0; step < 60; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        return active instanceof HTMLElement && (document.querySelector(".inspector")?.contains(active) ?? false);
+      }),
+      `tab stop ${String(step)} reached the closed inspector`,
+    ).toBe(false);
+  }
+});
+

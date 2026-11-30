@@ -1342,11 +1342,18 @@ dialog::backdrop {
     border-left: 0;
     background: var(--panel);
     transform: translateY(100%);
-    transition: transform var(--dur-panel) var(--ease);
+    visibility: hidden;
+    transition:
+      transform var(--dur-panel) var(--ease),
+      visibility 0s linear var(--dur-panel);
   }
 
   .inspector.open {
     transform: translateY(0);
+    visibility: visible;
+    transition:
+      transform var(--dur-panel) var(--ease),
+      visibility 0s linear 0s;
   }
 
   .inspector-sheet-head {
@@ -1396,11 +1403,18 @@ dialog::backdrop {
     width: var(--rail-w);
     border-right: 1px solid var(--line-strong);
     transform: translateX(-100%);
-    transition: transform var(--dur-panel) var(--ease);
+    visibility: hidden;
+    transition:
+      transform var(--dur-panel) var(--ease),
+      visibility 0s linear var(--dur-panel);
   }
 
   .rail.open {
     transform: translateX(0);
+    visibility: visible;
+    transition:
+      transform var(--dur-panel) var(--ease),
+      visibility 0s linear 0s;
   }
 
   .rail-toggle-left,

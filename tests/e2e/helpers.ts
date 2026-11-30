@@ -87,7 +87,9 @@ export async function gotoView(page: Page, view: ViewId): Promise<void> {
 }
 
 export async function waitTreeReady(page: Page): Promise<void> {
-  await expect(page.locator(".rail-stat-value.tree-ready")).toBeVisible();
+  // The rail is hidden below 720, so the status class is the signal that works
+  // at every width without requiring the closed rail to be visible.
+  await page.waitForFunction(() => document.querySelector(".rail-stat-value.tree-ready") !== null);
 }
 
 export async function gotoBoot(page: Page): Promise<void> {

@@ -256,27 +256,51 @@ export function createShell(deps: ShellDeps): Shell {
 
   const tabletMedia = window.matchMedia("(max-width: 1024px)");
   const mobileMedia = window.matchMedia("(max-width: 720px)");
+  const FOCUSABLE =
+    "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
+  const trapTab = (container: HTMLElement, event: KeyboardEvent): void => {
+    if (event.key !== "Tab") {
+      return;
+    }
+    const items = [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+      (element) => element.getClientRects().length > 0,
+    );
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (first === undefined || last === undefined) {
+      event.preventDefault();
+      return;
+    }
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      focusWithoutScroll(last);
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      focusWithoutScroll(first);
+    }
+  };
+
+  /*
+   * Closed rails are translated off-screen, not removed from the document, so
+   * inert keeps their links out of the tab order and the accessibility tree.
+   * While a drawer or the sheet is open it is the only interactive surface.
+   */
   const syncInert = (): void => {
     const modal = leftOpen || rightOpen;
+    topbar.toggleAttribute("inert", modal);
+    main.toggleAttribute("inert", modal);
+    statusbar.toggleAttribute("inert", modal);
+    deps.toast.element.toggleAttribute("inert", modal);
+    if (skip !== null) {
+      skip.toggleAttribute("inert", modal);
+    }
     if (modal) {
-      main.toggleAttribute("inert", true);
-      statusbar.toggleAttribute("inert", true);
-      if (leftOpen) {
-        inspector.toggleAttribute("inert", true);
-      } else {
-        inspector.removeAttribute("inert");
-      }
-      if (rightOpen) {
-        rail.toggleAttribute("inert", true);
-      } else {
-        rail.removeAttribute("inert");
-      }
+      rail.toggleAttribute("inert", !leftOpen);
+      inspector.toggleAttribute("inert", !rightOpen);
     } else {
-      main.removeAttribute("inert");
-      statusbar.removeAttribute("inert");
-      rail.removeAttribute("inert");
-      inspector.removeAttribute("inert");
+      rail.toggleAttribute("inert", mobileMedia.matches);
+      inspector.toggleAttribute("inert", tabletMedia.matches);
     }
   };
 
@@ -296,75 +320,99 @@ export function createShell(deps: ShellDeps): Shell {
     if (rightOpen) {
       inspector.setAttribute("role", "dialog");
       inspector.setAttribute("aria-modal", "true");
+      inspector.setAttribute("aria-label", "details");
     } else {
       inspector.setAttribute("role", "complementary");
       inspector.removeAttribute("aria-modal");
+      inspector.setAttribute("aria-label", "inspector");
     }
     syncInert();
   };
 
+  const openerNow = (): HTMLElement | null => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || active === document.body) {
+      return null;
+    }
+    if (rail.contains(active) || inspector.contains(active)) {
+      return null;
+    }
+    return active;
+  };
+
   function setPanel(which: "left" | "right", open: boolean): void {
+    if (!open) {
+      closePanels();
+      return;
+    }
+    if (which === "left" && !mobileMedia.matches) {
+      return;
+    }
+    if (which === "right" && !tabletMedia.matches) {
+      return;
+    }
+    const opener = openerNow();
     if (which === "left") {
-      if (open && !mobileMedia.matches) {
-        return;
-      }
-      if (open) {
-        leftOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        rightOpen = false;
-      }
-      leftOpen = open;
+      leftOpener = opener;
+      rightOpener = null;
+      leftOpen = true;
+      rightOpen = false;
     } else {
-      if (open && !tabletMedia.matches) {
-        return;
-      }
-      if (open) {
-        rightOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        leftOpen = false;
-      }
-      rightOpen = open;
+      rightOpener = opener;
+      leftOpener = null;
+      rightOpen = true;
+      leftOpen = false;
     }
     syncPanels();
-    if (open) {
-      const target = which === "left" ? railClose : inspectorClose;
-      focusWithoutScroll(target);
-    } else {
-      const opener = which === "left" ? leftOpener : rightOpener;
-      if (which === "left") {
-        leftOpener = null;
-      } else {
-        rightOpener = null;
-      }
-      const fallback = which === "left" ? leftToggle : rightToggle;
-      const target = opener ?? fallback;
-      if (target.isConnected) {
-        focusWithoutScroll(target);
-      }
-    }
+    focusWithoutScroll(which === "left" ? railClose : inspectorClose);
   }
 
   const closePanels = (): void => {
-    if (leftOpen) {
-      leftOpen = false;
+    if (!leftOpen && !rightOpen) {
+      return;
     }
-    if (rightOpen) {
-      rightOpen = false;
-    }
+    const which = leftOpen ? "left" : "right";
+    const opener = which === "left" ? leftOpener : rightOpener;
+    leftOpen = false;
+    rightOpen = false;
+    leftOpener = null;
+    rightOpener = null;
     syncPanels();
+    const fallback = which === "left" ? leftToggle : rightToggle;
+    const restore =
+      opener !== null && opener.isConnected && opener.closest("[inert]") === null
+        ? opener
+        : fallback;
+    focusWithoutScroll(restore);
   };
+
+  rail.addEventListener("keydown", (event) => {
+    if (leftOpen) {
+      trapTab(rail, event);
+    }
+  });
+  inspector.addEventListener("keydown", (event) => {
+    if (rightOpen) {
+      trapTab(inspector, event);
+    }
+  });
 
   scrim.addEventListener("click", closePanels);
   onMedia(tabletMedia, () => {
-    if (!tabletMedia.matches && rightOpen) {
+    if (!tabletMedia.matches) {
       rightOpen = false;
-      syncPanels();
+      rightOpener = null;
     }
+    syncPanels();
   });
   onMedia(mobileMedia, () => {
-    if (!mobileMedia.matches && leftOpen) {
+    if (!mobileMedia.matches) {
       leftOpen = false;
-      syncPanels();
+      leftOpener = null;
     }
+    syncPanels();
   });
+  syncPanels();
 
   // ---- views ------------------------------------------------------------
   const context: ViewContext = {

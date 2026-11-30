@@ -7,7 +7,7 @@ test("boots the production workbench without a runtime error", async ({ page, is
 
   await expect(page.locator(".brand-word")).toHaveText("yangforge");
   await expect(page.locator(".status-id")).not.toHaveText("no schema");
-  await expect(page.locator(".rail-stat-value").first()).toBeVisible();
+  await expect(page.locator(".statusbar .status-value").first()).toBeVisible();
   await expect(page.locator(".statusbar")).toBeVisible();
 
   if (isMobile) {
