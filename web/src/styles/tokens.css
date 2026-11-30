@@ -65,8 +65,10 @@
 
   --z-topbar: 20;
   --z-scrim: 40;
+  /* Above the scrim so a toast is readable, below a panel so it never covers
+     the details sheet. Dialogs live in the top layer above all of these. */
+  --z-toast: 45;
   --z-panel: 50;
-  --z-toast: 60;
   --z-tooltip: 70;
   --z-banner: 80;
 }
