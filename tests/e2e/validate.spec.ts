@@ -9,7 +9,7 @@ test("finds a broken leafref, filters, jumps to the schema, and promotes strict"
   await gotoView(page, "validate");
   await waitValidateReady(page);
 
-  await expect(page.locator(".summary-value").first()).toHaveText("21");
+  await expect(page.locator(".summary-value").first()).toHaveText("22");
   await expect(page.locator(".coverage-strip")).toContainText("unmapped: MIRROR_TABLE");
 
   const broken = page.locator(".finding-row", { hasText: "broken_leafref" }).first();
@@ -17,6 +17,11 @@ test("finds a broken leafref, filters, jumps to the schema, and promotes strict"
   await expect(page.locator(".inspector-path-text")).toContainText("/");
   await expect(page.locator(".inspector-section").first()).toContainText("broken_leafref");
   await expect(page.locator(".inspector-section").first()).toContainText("ACL_RULE");
+  if (isMobile) {
+    await expect(page.locator(".inspector")).toHaveClass(/open/);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".inspector")).not.toHaveClass(/open/);
+  }
 
   const severity = page.getByLabel("filter findings by severity");
   await severity.selectOption("warning");
@@ -30,7 +35,7 @@ test("finds a broken leafref, filters, jumps to the schema, and promotes strict"
   const range = page.locator(".finding-row", { hasText: "range_violation" }).first();
   await range.click();
   if (isMobile) {
-    await page.locator(".rail-toggle-right").click();
+    await expect(page.locator(".inspector")).toHaveClass(/open/);
   }
   await expect(page.locator(".inspector-path-text")).toHaveText("/PORT/Ethernet1/mtu");
   await page.getByRole("button", { name: "open in schema" }).click();
@@ -52,7 +57,7 @@ test("finds a broken leafref, filters, jumps to the schema, and promotes strict"
     "aria-pressed",
     "true",
   );
-  await expect(page.locator(".summary-value").first()).toHaveText("23");
+  await expect(page.locator(".summary-value").first()).toHaveText("24");
   await expect(page.locator(".validate-view .notice")).toBeHidden();
 
   expect(issues).toEqual([]);
