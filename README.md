@@ -44,7 +44,9 @@ documented `503 UI_NOT_BUILT` response.
 
 ## Build
 
-Requires Rust 1.99.0, pinned by `rust-toolchain.toml`.
+Requires Rust 1.99.0, pinned by `rust-toolchain.toml`. The web workspace and
+the end-to-end suite require Node 22.18 or newer (`web/package.json`), and the
+Playwright suite requires its Chromium browser.
 
 ```bash
 cargo build --workspace
@@ -187,6 +189,7 @@ view and both dialogs.
 
 ```bash
 npm ci
+npx playwright install --with-deps chromium
 npx playwright test
 bash scripts/gate-b.sh
 ```
