@@ -368,4 +368,30 @@ test("VF-11: a long finding id keeps its discriminating tail", async ({
   expect(shown.overflow).toBe(false);
 });
 
+test("VF-12: a route change moves focus to the view heading and announces it", async ({
+  page,
+  isMobile,
+}) => {
+  await page.goto("/#/schema");
+  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.locator("#palette-input").fill("go to modules");
+  await expect(page.locator(".palette-option").first()).toContainText("go to modules");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".view-title:visible")).toHaveText("modules");
+  await expect(page.locator(".view-title:visible")).toBeFocused();
+  await expect(page.locator("#live-polite")).toHaveText("modules view");
+
+  if (isMobile) {
+    await page.locator(".rail-toggle-left").click();
+  }
+  await page.locator('.view-link[data-view="validate"]').click();
+  const heading = page.locator(".view-title:visible");
+  await expect(heading).toHaveText("validate");
+  await expect(heading).toBeFocused();
+  await expect(heading).toHaveAttribute("data-programmatic-focus", "");
+  expect(await heading.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe("none");
+});
+
 

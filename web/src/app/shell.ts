@@ -253,6 +253,13 @@ export function createShell(deps: ShellDeps): Shell {
   let rightOpen = false;
   let leftOpener: HTMLElement | null = null;
   let rightOpener: HTMLElement | null = null;
+  let lastInput: "keyboard" | "pointer" = "pointer";
+  document.addEventListener("keydown", () => {
+    lastInput = "keyboard";
+  }, true);
+  document.addEventListener("pointerdown", () => {
+    lastInput = "pointer";
+  }, true);
 
   const tabletMedia = window.matchMedia("(max-width: 1024px)");
   const mobileMedia = window.matchMedia("(max-width: 720px)");
@@ -441,8 +448,9 @@ export function createShell(deps: ShellDeps): Shell {
     main.append(view.element);
   }
   let activeView: View | null = null;
+  let routerSettled = false;
 
-  const switchView = (route: Route, focusMain: boolean): void => {
+  const switchView = (route: Route): void => {
     const next = views.get(route.view);
     if (next === undefined) {
       return;
@@ -471,9 +479,23 @@ export function createShell(deps: ShellDeps): Shell {
     app.dataset["activeView"] = route.view;
     writeStored(STORAGE_KEYS.view, route.view);
     actions.openRoute(route);
-    if (focusMain) {
-      main.focus({ preventScroll: true });
+    if (!routerSettled) {
+      return;
     }
+    // A route change is a context change: move focus to the new heading and
+    // say which view opened. A pointer-driven change suppresses the ring.
+    const heading = next.element.querySelector<HTMLElement>(".view-title");
+    if (heading !== null) {
+      heading.tabIndex = -1;
+      if (lastInput === "pointer") {
+        heading.setAttribute("data-programmatic-focus", "");
+      } else {
+        heading.removeAttribute("data-programmatic-focus");
+      }
+      focusWithoutScroll(heading);
+    }
+    const meta = VIEWS.find((view) => view.id === route.view);
+    announce(`${meta?.label ?? route.view} view`);
   };
 
   // ---- status and chrome ------------------------------------------------
@@ -663,8 +685,9 @@ export function createShell(deps: ShellDeps): Shell {
 
   // ---- router -----------------------------------------------------------
   const router: Router = startRouter(deps.initialRoute, (route) => {
-    switchView(route, false);
+    switchView(route);
   });
+  routerSettled = true;
   router.replace(deps.initialRoute);
 
   // Initial chrome paint and mute persistence.
