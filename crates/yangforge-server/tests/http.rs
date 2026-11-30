@@ -351,6 +351,52 @@ async fn gnmi_get_set_and_clock_are_atomic() {
 }
 
 #[tokio::test]
+async fn a_union_leafref_key_set_is_accepted_and_reported_unverifiable() {
+    let test = test_app();
+    let entry = "sonic-vlan:/sonic-vlan/VLAN_MEMBER/VLAN_MEMBER_LIST[name=Vlan100][port=Ethernet0]";
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"replace": [{
+            "path": "sonic-vlan:/sonic-vlan/VLAN_MEMBER",
+            "value": {"VLAN_MEMBER_LIST": [{
+                "name": "Vlan100",
+                "port": "Ethernet0",
+                "tagging_mode": "untagged"
+            }]}
+        }]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], json!(true));
+    assert!(
+        body["unverifiable"].as_array().is_some_and(|items| items
+            .iter()
+            .any(|item| item.as_str().is_some_and(|text| text.contains("port")))),
+        "{body}"
+    );
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/get",
+        json!({"path": entry, "type": "CONFIG"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let updates = body["notification"][0]["update"]
+        .as_array()
+        .expect("updates");
+    let tagging = updates
+        .iter()
+        .find(|update| {
+            update["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("/tagging_mode"))
+        })
+        .and_then(|update| update.get("value"));
+    assert_eq!(tagging, Some(&json!("untagged")), "{body}");
+}
+
+#[tokio::test]
 async fn request_policy_refuses_foreign_hosts_origins_and_media_types() {
     let test = test_app();
     let (status, _, body) = call(

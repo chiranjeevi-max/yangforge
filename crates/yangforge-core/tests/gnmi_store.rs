@@ -233,6 +233,129 @@ fn replace_of_the_whole_list_swaps_its_entries() {
 }
 
 #[test]
+fn a_union_leafref_key_is_accepted_as_unverifiable() {
+    let schema = sonic_schema();
+    let before = store();
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path("sonic-vlan:/sonic-vlan/VLAN_MEMBER").expect("path"),
+            value: SetValue::Object(vec![(
+                "VLAN_MEMBER_LIST".to_string(),
+                SetValue::Array(vec![SetValue::Object(vec![
+                    ("name".to_string(), SetValue::String("Vlan100".to_string())),
+                    (
+                        "port".to_string(),
+                        SetValue::String("Ethernet0".to_string()),
+                    ),
+                    (
+                        "tagging_mode".to_string(),
+                        SetValue::String("untagged".to_string()),
+                    ),
+                ])]),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let (after, outcome) = apply(&schema, &before, &request).expect("create VLAN_MEMBER");
+    let entry = "sonic-vlan:/sonic-vlan/VLAN_MEMBER/VLAN_MEMBER_LIST[name=Vlan100][port=Ethernet0]";
+    assert_eq!(
+        after
+            .get(&format!("{entry}/port"))
+            .and_then(|entry| entry.value.scalar()),
+        Some("Ethernet0")
+    );
+    assert_eq!(
+        after
+            .get(&format!("{entry}/tagging_mode"))
+            .and_then(|entry| entry.value.scalar()),
+        Some("untagged")
+    );
+    assert!(
+        outcome
+            .unverifiable
+            .iter()
+            .any(|item| item.contains("port")),
+        "the union key must be reported unverifiable: {:?}",
+        outcome.unverifiable
+    );
+}
+
+#[test]
+fn a_union_leafref_key_is_accepted_on_a_named_entry() {
+    let schema = sonic_schema();
+    let before = store();
+    let entry = "sonic-vlan:/sonic-vlan/VLAN_MEMBER/VLAN_MEMBER_LIST[name=Vlan100][port=Ethernet0]";
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path(entry).expect("path"),
+            value: SetValue::Object(vec![(
+                "tagging_mode".to_string(),
+                SetValue::String("untagged".to_string()),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let (after, outcome) = apply(&schema, &before, &request).expect("replace VLAN_MEMBER");
+    assert!(
+        after.get(&format!("{entry}/port")).is_some(),
+        "the path key is the entry identity"
+    );
+    assert!(
+        outcome
+            .unverifiable
+            .iter()
+            .any(|item| item.contains("port")),
+        "the union key must be reported unverifiable: {:?}",
+        outcome.unverifiable
+    );
+}
+
+#[test]
+fn a_union_key_lets_a_bgp_neighbor_be_created() {
+    let schema = sonic_schema();
+    let before = store();
+    let list = "sonic-bgp-neighbor:/sonic-bgp-neighbor/BGP_NEIGHBOR/BGP_NEIGHBOR_LIST";
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path("sonic-bgp-neighbor:/sonic-bgp-neighbor/BGP_NEIGHBOR").expect("path"),
+            value: SetValue::Object(vec![(
+                "BGP_NEIGHBOR_LIST".to_string(),
+                SetValue::Array(vec![SetValue::Object(vec![
+                    (
+                        "vrf_name".to_string(),
+                        SetValue::String("default".to_string()),
+                    ),
+                    (
+                        "neighbor".to_string(),
+                        SetValue::String("10.0.0.1".to_string()),
+                    ),
+                ])]),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let (after, outcome) = apply(&schema, &before, &request).expect("create BGP_NEIGHBOR");
+    let entry = format!("{list}[vrf_name=default][neighbor=10.0.0.1]");
+    assert_eq!(
+        after
+            .get(&format!("{entry}/neighbor"))
+            .and_then(|entry| entry.value.scalar()),
+        Some("10.0.0.1")
+    );
+    assert!(
+        outcome
+            .unverifiable
+            .iter()
+            .any(|item| item.contains("neighbor")),
+        "the union key must be reported unverifiable: {:?}",
+        outcome.unverifiable
+    );
+}
+
+#[test]
 fn deleting_a_leaf_materialises_its_default_on_read() {
     let schema = sonic_schema();
     let before = store();

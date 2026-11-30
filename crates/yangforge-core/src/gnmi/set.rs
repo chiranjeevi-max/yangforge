@@ -159,7 +159,7 @@ pub fn apply(
     for update in &request.update {
         update_leaf(schema, &mut candidate, update, &mut outcome)?;
     }
-    validate_candidate(schema, &candidate)?;
+    validate_candidate(schema, &candidate, &mut outcome)?;
     outcome.noop = outcome.changes.is_empty();
     Ok((candidate, outcome))
 }
@@ -556,17 +556,22 @@ fn list_entry_path(
         let Some(text) = value.lexical() else {
             return Ok(None);
         };
-        if let Some(type_def) = schema.type_of(key_id)
-            && type_def.parse(&text, &schema.types).is_err()
-        {
-            return Err(SetError {
-                class: "invalid_type",
-                path: format!("{base_path}/{name}"),
-                pointer: format!("{base_path}/{name}"),
-                message: format!("key `{name}` is not a valid value"),
-            });
+        if let Some(type_def) = schema.type_of(key_id) {
+            match type_def.parse(&text, &schema.types) {
+                Ok(_) => {}
+                Err(TypeError::Unsupported { reason }) => {
+                    record_unverifiable(outcome, format!("key {name}: {reason}"));
+                }
+                Err(error) => {
+                    return Err(SetError {
+                        class: error.class(),
+                        path: format!("{base_path}/{name}"),
+                        pointer: format!("{base_path}/{name}"),
+                        message: format!("key `{name}` is not a valid value: {}", error.class()),
+                    });
+                }
+            }
         }
-        let _ = outcome;
         values.push(crate::gnmi::path::KeyValue {
             key: name.to_string(),
             value: text,
@@ -704,9 +709,10 @@ fn check_lexical(
     match type_def.parse(text, &schema.types) {
         Ok(_) => Ok(text.to_string()),
         Err(TypeError::Unsupported { reason }) => {
-            outcome
-                .unverifiable
-                .push(format!("{}: {reason}", schema.name(node).unwrap_or("")));
+            record_unverifiable(
+                outcome,
+                format!("{}: {reason}", schema.name(node).unwrap_or("")),
+            );
             Ok(text.to_string())
         }
         Err(error) => Err(format!("{}: {error:?}", error.class())),
@@ -726,7 +732,19 @@ fn type_class(schema: &Schema, node: u32, value: &SetValue) -> &'static str {
     }
 }
 
-fn validate_candidate(schema: &Schema, store: &Datastore) -> Result<(), SetError> {
+/// Records one value the subset cannot verify, without repeating an earlier
+/// record of the same path and reason.
+fn record_unverifiable(outcome: &mut SetOutcome, message: String) {
+    if !outcome.unverifiable.contains(&message) {
+        outcome.unverifiable.push(message);
+    }
+}
+
+fn validate_candidate(
+    schema: &Schema,
+    store: &Datastore,
+    outcome: &mut SetOutcome,
+) -> Result<(), SetError> {
     for (key, entry) in &store.entries {
         let path = parse_path(key).map_err(|error| SetError {
             class: "invalid_path",
@@ -786,7 +804,14 @@ fn validate_candidate(schema: &Schema, store: &Datastore) -> Result<(), SetError
             for value in entry.value.values() {
                 match type_def.parse(value, &schema.types) {
                     Ok(_) => {}
-                    Err(TypeError::Unsupported { .. }) => {}
+                    Err(TypeError::Unsupported { reason }) => {
+                        let name = schema.name(node).unwrap_or("");
+                        if schema.is_key(node) {
+                            record_unverifiable(outcome, format!("key {name}: {reason}"));
+                        } else {
+                            record_unverifiable(outcome, format!("{name}: {reason}"));
+                        }
+                    }
                     Err(error) => {
                         return Err(SetError {
                             class: error.class(),
