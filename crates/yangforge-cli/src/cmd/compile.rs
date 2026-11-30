@@ -1,6 +1,8 @@
 //! `compile`: full compile with node counts and diagnostics.
 
-use crate::cmd::{Failure, compile_units, diagnostic_json, load_units, schema_manifest};
+use crate::cmd::{
+    Failure, compile_failure, compile_units_error, diagnostic_json, load_units, schema_manifest,
+};
 use crate::output::count;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -17,7 +19,26 @@ pub fn run(
         return Err(Failure::input("compile needs at least one directory"));
     }
     let units = load_units(dirs)?;
-    let compiled = compile_units(units.clone(), features)?;
+    let compiled = match compile_units_error(units.clone(), features) {
+        Ok(compiled) => compiled,
+        Err(error) => {
+            if json_output {
+                let value = json!({
+                    "ok": false,
+                    "diagnostics": error.diagnostics.iter().map(diagnostic_json).collect::<Vec<_>>(),
+                    "diagnostics_total": error.total,
+                    "diagnostics_truncated": error.truncated,
+                    "transport": "sse-sim",
+                });
+                println!("{value}");
+            }
+            let mut failure = compile_failure(error);
+            if json_output {
+                failure.message.clear();
+            }
+            return Err(failure);
+        }
+    };
     if let Some(path) = out {
         let manifest = schema_manifest(&compiled, &units)?;
         std::fs::write(path, manifest)

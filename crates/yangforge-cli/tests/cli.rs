@@ -78,6 +78,37 @@ fn compile_writes_a_manifest_tree_can_read() {
 }
 
 #[test]
+fn compile_json_emits_a_json_failure_envelope() {
+    let dir = temp("compile-json-bad");
+    std::fs::create_dir_all(&dir).expect("module directory");
+    std::fs::write(
+        dir.join("bad.yang"),
+        "module bad { yang-version 1.1; namespace \"urn:bad\"; prefix b; bogus0; }\n",
+    )
+    .expect("bad module");
+    let output = run(&["compile", dir.to_str().expect("path"), "--json"]);
+    assert_eq!(code(&output), 1, "{}", text(&output));
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("compile --json writes JSON on failure");
+    assert_eq!(value["ok"], false);
+    let diagnostics = value["diagnostics"]
+        .as_array()
+        .expect("the failure carries a diagnostic array");
+    assert!(!diagnostics.is_empty(), "{value}");
+    assert_eq!(
+        value["diagnostics_total"].as_u64(),
+        Some(diagnostics.len() as u64)
+    );
+    assert_eq!(value["diagnostics_truncated"], false);
+    assert_eq!(diagnostics[0]["code"], "unknown_keyword");
+    assert!(
+        output.stderr.is_empty(),
+        "a JSON failure must not also print diagnostic text: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn validate_exits_2_on_findings_and_strict_promotion() {
     let output = run(&[
         "validate",

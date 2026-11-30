@@ -167,10 +167,18 @@ pub fn load_units_from_schema(path: &Path) -> Result<Vec<LoadUnit>, Failure> {
 
 /// Compiles units, mapping limit diagnostics to exit 4.
 pub fn compile_units(units: Vec<LoadUnit>, features: &[String]) -> Result<Compiled, Failure> {
+    compile_units_error(units, features).map_err(compile_failure)
+}
+
+/// Compiles units, keeping the typed compile error for the caller.
+pub fn compile_units_error(
+    units: Vec<LoadUnit>,
+    features: &[String],
+) -> Result<Compiled, CompileError> {
     let options = CompileOptions {
         features: features.iter().cloned().collect(),
     };
-    compile(&units, &options).map_err(compile_failure)
+    compile(&units, &options)
 }
 
 /// Compiles a schema path.
