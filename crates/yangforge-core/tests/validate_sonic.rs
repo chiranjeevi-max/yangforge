@@ -206,3 +206,22 @@ fn a_duplicate_json_key_fails_closed() {
     assert_eq!(error.pointer, "/PORT/Ethernet0");
     let _ = schema;
 }
+
+#[test]
+fn a_manifest_constraint_survives_an_unsupported_yang_type() {
+    let text = r#"{
+      "BGP_NEIGHBOR": {
+        "default|10.0.0.1": {"local_addr": "not-an-ip"}
+      }
+    }"#;
+    let report = validate_text(text);
+    let finding = report
+        .findings()
+        .iter()
+        .find(|finding| {
+            finding.class == FindingClass::InvalidCidr
+                && finding.field.as_deref() == Some("local_addr")
+        })
+        .unwrap_or_else(|| panic!("cidr: {}", report.to_json()));
+    assert_eq!(finding.pointer, "/BGP_NEIGHBOR/default|10.0.0.1/local_addr");
+}

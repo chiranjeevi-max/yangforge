@@ -298,15 +298,11 @@ fn check_value(
     let Some(type_def) = schema.type_of(node) else {
         return;
     };
-    if let Some(reason) = type_def.is_unverifiable() {
-        if type_def.leafref_path.is_some() {
-            // The leafref existence check reports the target.
-            return;
-        }
-        if reason.contains("leafref") && reference_covered {
-            // The manifest reference performs the existence check.
-            return;
-        }
+    let unsupported = type_def.is_unverifiable();
+    if let Some(reason) = unsupported
+        && type_def.leafref_path.is_none()
+        && !(reason.contains("leafref") && reference_covered)
+    {
         let class = if reason.contains("leafref") {
             FindingClass::LeafrefUnverifiable
         } else {
@@ -329,10 +325,11 @@ fn check_value(
             }
             .build(text),
         );
-        return;
     }
     let mut type_class = None;
-    if let Err(error) = type_def.parse(value, &schema.types) {
+    if unsupported.is_none()
+        && let Err(error) = type_def.parse(value, &schema.types)
+    {
         type_class = Some(push_type_error(
             findings, text, table, key, field, value, pointer, span, node, module, schema, &error,
             type_def,
@@ -343,6 +340,9 @@ fn check_value(
             findings, text, table, key, field, value, pointer, span, node, module, schema,
             constraint, type_def, type_class,
         );
+    }
+    if unsupported.is_some() {
+        return;
     }
     if let Some(constraints) = schema.constraints.get(&node) {
         for constraint in constraints {
