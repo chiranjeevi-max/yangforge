@@ -347,6 +347,13 @@ fn replace_path(
             check_key_conflict(schema, &resolved, members, &update.path)?;
             let prefix = resolved_canonical(schema, &resolved);
             store.remove_subtree(&prefix);
+            // The addressed list entry's keys live below the subtree that was
+            // just removed, and `apply_object` skips key members because they
+            // are identity rather than payload. Re-seed them from the path so
+            // the candidate still names an entry.
+            if schema.kind(node) == Some(NodeKind::List) {
+                seed_path_keys(schema, store, node, &prefix, resolved.keys());
+            }
             outcome.changes.push(Change {
                 op: "replace",
                 path: prefix.clone(),
@@ -580,6 +587,32 @@ fn list_key_node(schema: &Schema, list: u32, name: &str) -> Option<u32> {
         .key_ids(list)
         .into_iter()
         .find(|id| schema.name(*id) == Some(name))
+}
+
+/// Restores the key leaves of a replaced list entry from the request path.
+///
+/// The key is the entry's identity and is not part of the replacement payload;
+/// writing it directly keeps the change list to the payload's own effect.
+fn seed_path_keys(
+    schema: &Schema,
+    store: &mut Datastore,
+    list: u32,
+    prefix: &str,
+    keys: &[crate::gnmi::path::KeyValue],
+) {
+    for key in keys {
+        let Some(key_node) = list_key_node(schema, list, &key.key) else {
+            continue;
+        };
+        store.entries.insert(
+            format!("{prefix}/{}", key.key),
+            Entry {
+                node: key_node,
+                value: StoreValue::Scalar(key.value.clone()),
+                state: false,
+            },
+        );
+    }
 }
 
 fn set_entry(

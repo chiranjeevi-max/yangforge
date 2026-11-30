@@ -132,6 +132,107 @@ fn a_valid_set_updates_one_leaf() {
 }
 
 #[test]
+fn replace_at_a_keyed_list_entry_keeps_the_entry_identity() {
+    let schema = sonic_schema();
+    let before = store();
+    let entry = "sonic-vlan:/sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]";
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path(entry).expect("path"),
+            value: SetValue::Object(vec![(
+                "description".to_string(),
+                SetValue::String("replaced".to_string()),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let (after, outcome) = apply(&schema, &before, &request).expect("replace entry");
+    assert!(
+        outcome
+            .changes
+            .iter()
+            .any(|change| change.op == "replace" && change.path == entry && change.value.is_none()),
+        "the replaced subtree is one change: {:?}",
+        outcome.changes
+    );
+    assert!(
+        !outcome
+            .changes
+            .iter()
+            .any(|change| change.path == format!("{entry}/name")),
+        "the key is identity, not a payload change: {:?}",
+        outcome.changes
+    );
+    assert_eq!(
+        after
+            .get(&format!("{entry}/name"))
+            .and_then(|entry| entry.value.scalar()),
+        Some("Vlan100")
+    );
+    assert_eq!(
+        after
+            .get(&format!("{entry}/description"))
+            .and_then(|entry| entry.value.scalar()),
+        Some("replaced")
+    );
+    assert!(
+        after.get(&format!("{entry}/mtu")).is_none(),
+        "a replace removes the leaves the payload omits"
+    );
+
+    let path = parse_path("sonic-vlan:/sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/*").expect("path");
+    let notifications = get(
+        &schema,
+        &after,
+        &Datastore::new(),
+        &[path],
+        ReadType::Config,
+        0,
+    )
+    .expect("get");
+    assert!(
+        notifications
+            .first()
+            .is_some_and(|notification| !notification.updates.is_empty()),
+        "the replaced entry must still be readable"
+    );
+}
+
+#[test]
+fn replace_of_the_whole_list_swaps_its_entries() {
+    let schema = sonic_schema();
+    let before = store();
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path("sonic-vlan:/sonic-vlan/VLAN").expect("path"),
+            value: SetValue::Object(vec![(
+                "VLAN_LIST".to_string(),
+                SetValue::Array(vec![SetValue::Object(vec![
+                    ("name".to_string(), SetValue::String("Vlan200".to_string())),
+                    ("vlanid".to_string(), SetValue::Number("200".to_string())),
+                ])]),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let (after, _) = apply(&schema, &before, &request).expect("replace list");
+    assert!(
+        after
+            .get("sonic-vlan:/sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/vlanid")
+            .is_none(),
+        "the previous entry is gone"
+    );
+    assert_eq!(
+        after
+            .get("sonic-vlan:/sonic-vlan/VLAN/VLAN_LIST[name=Vlan200]/name")
+            .and_then(|entry| entry.value.scalar()),
+        Some("Vlan200")
+    );
+}
+
+#[test]
 fn deleting_a_leaf_materialises_its_default_on_read() {
     let schema = sonic_schema();
     let before = store();
