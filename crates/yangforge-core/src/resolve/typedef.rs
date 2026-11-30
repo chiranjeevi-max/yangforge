@@ -180,7 +180,18 @@ fn apply_restrictions(
                     None
                 };
                 match parse_intervals(text, &base_intervals, decimal) {
-                    Ok(intervals) => base.ranges = intervals,
+                    Ok(intervals) => {
+                        if intervals.len() > 64 {
+                            program.error(
+                                DiagCode::LimitExceeded,
+                                unit,
+                                child.span,
+                                "range has more than 64 intervals",
+                            );
+                            return None;
+                        }
+                        base.ranges = intervals;
+                    }
                     Err(message) => {
                         program.error(
                             DiagCode::RangeOutOfBase,
@@ -207,7 +218,18 @@ fn apply_restrictions(
                 }
                 let base_intervals = base.length_intervals();
                 match parse_intervals(text, &base_intervals, None) {
-                    Ok(intervals) => base.lengths = intervals,
+                    Ok(intervals) => {
+                        if intervals.len() > 64 {
+                            program.error(
+                                DiagCode::LimitExceeded,
+                                unit,
+                                child.span,
+                                "length has more than 64 intervals",
+                            );
+                            return None;
+                        }
+                        base.lengths = intervals;
+                    }
                     Err(message) => {
                         program.error(
                             DiagCode::LengthOutOfBase,
@@ -235,6 +257,15 @@ fn apply_restrictions(
                 let invert = child.child(Keyword::Modifier).and_then(Statement::argument)
                     == Some("invert-match");
                 let pattern = Pattern::compile(source, invert);
+                if base.patterns.len() >= 32 {
+                    program.error(
+                        DiagCode::LimitExceeded,
+                        unit,
+                        child.span,
+                        "type has more than 32 patterns",
+                    );
+                    return None;
+                }
                 if let Some(unsupported) = &pattern.unsupported {
                     base.unsupported
                         .push(format!("pattern `{source}`: {unsupported}"));

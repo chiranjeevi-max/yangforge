@@ -344,6 +344,19 @@ fn apply_relative_augment<'a>(
     let Some(target_path) = augment.argument() else {
         return;
     };
+    let path_depth = target_path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .count();
+    if path_depth > 32 {
+        program.error(
+            DiagCode::AugmentDepth,
+            unit,
+            augment.span,
+            "augment path exceeds the 32-level limit",
+        );
+        return;
+    }
     let Some(target) = find_relative(arena, nodes, target_path) else {
         program.error(
             DiagCode::AugmentTargetMissing,

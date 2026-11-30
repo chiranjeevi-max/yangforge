@@ -14,6 +14,23 @@ pub(crate) fn collect_top_level<'a>(
     stmt: &'a Statement,
     scope: u32,
 ) {
+    let depth = stmt
+        .argument()
+        .map(|path| {
+            path.split('/')
+                .filter(|segment| !segment.is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    if depth > 32 {
+        program.error(
+            DiagCode::AugmentDepth,
+            unit,
+            stmt.span,
+            "augment path exceeds the 32-level limit",
+        );
+        return;
+    }
     program.augments.push(AugmentRecord {
         module,
         unit,
