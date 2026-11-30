@@ -8,7 +8,11 @@ let sequence = 0;
 function ensureHost(): HTMLElement {
   if (host === null) {
     host = el("div", { class: "tooltip", role: "tooltip", hidden: true });
-    document.body.append(host);
+    // The tooltip is part of the topbar landmark; a role="tooltip" left
+    // directly under body is outside every landmark and fails the region rule
+    // while it is visible.
+    const landmark = document.querySelector("header.topbar") ?? document.body;
+    landmark.append(host);
   }
   return host;
 }
