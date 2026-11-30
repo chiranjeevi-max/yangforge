@@ -14,6 +14,7 @@ pub fn run(
     out: Option<&Path>,
     json_output: bool,
     quiet: bool,
+    limit: usize,
 ) -> Result<(), Failure> {
     if schema_paths.is_empty() {
         return Err(Failure::input("set needs --schema"));
@@ -58,7 +59,8 @@ pub fn run(
             println!("no-op");
         } else {
             let mut table = Table::new(&["op", "path", "value"], &[false, false, false]);
-            for change in &outcome.changes {
+            let retained = limit.max(1);
+            for change in outcome.changes.iter().take(retained) {
                 table.push(vec![
                     change.op.to_string(),
                     change.path.clone(),
@@ -73,6 +75,12 @@ pub fn run(
                 ]);
             }
             print!("{}", table.render());
+            if outcome.changes.len() > retained {
+                println!(
+                    "{} more changes; use --limit or --json",
+                    outcome.changes.len().saturating_sub(retained)
+                );
+            }
         }
         for unverifiable in &outcome.unverifiable {
             eprintln!("unverifiable: {unverifiable}");

@@ -13,6 +13,8 @@ pub fn run(
     path: Option<&str>,
     depth: usize,
     json_output: bool,
+    quiet: bool,
+    limit: usize,
 ) -> Result<(), Failure> {
     let schema = load_schema_only(schema_path)?;
     let roots: Vec<u32> = match path {
@@ -36,21 +38,37 @@ pub fn run(
             &mut rows,
         );
     }
+    let total = rows.len();
+    let retained = limit.max(1).min(total);
     if json_output {
-        let nodes: Vec<serde_json::Value> =
-            rows.iter().map(|(_, _, value)| value.clone()).collect();
+        let nodes: Vec<serde_json::Value> = rows
+            .iter()
+            .take(retained)
+            .map(|(_, _, value)| value.clone())
+            .collect();
         println!(
             "{}",
             json!({
                 "roots": roots.iter().map(|root| schema.display_path(*root)).collect::<Vec<_>>(),
                 "nodes": nodes,
+                "total": total,
+                "truncated": retained < total,
                 "transport": "sse-sim",
             })
         );
         return Ok(());
     }
-    for (_, line, _) in &rows {
+    if quiet {
+        return Ok(());
+    }
+    for (_, line, _) in rows.iter().take(retained) {
         println!("{line}");
+    }
+    if retained < total {
+        println!(
+            "{} more nodes; use --limit to raise the cap",
+            total.saturating_sub(retained)
+        );
     }
     Ok(())
 }

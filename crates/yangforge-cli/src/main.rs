@@ -247,7 +247,10 @@ fn dispatch(
             schema,
             path,
             depth,
-        } => cmd::tree::run(&schema, path.as_deref(), depth, json),
+        } => {
+            check_max_bytes(std::slice::from_ref(&schema), max_bytes)?;
+            cmd::tree::run(&schema, path.as_deref(), depth, json, quiet, limit)
+        }
         Command::Validate {
             schema,
             config,
@@ -255,11 +258,17 @@ fn dispatch(
             format,
             fail_on,
         } => {
-            let format = cmd::validate::Format::parse(&format)
-                .ok_or_else(|| cmd::Failure::input(format!("unknown format `{format}`")))?;
+            let format = if json {
+                cmd::validate::Format::Json
+            } else {
+                cmd::validate::Format::parse(&format)
+                    .ok_or_else(|| cmd::Failure::input(format!("unknown format `{format}`")))?
+            };
             let fail_on = cmd::validate::FailOn::parse(&fail_on)
                 .ok_or_else(|| cmd::Failure::input(format!("unknown --fail-on `{fail_on}`")))?;
-            cmd::validate::run(&schema, &config, strict, format, fail_on, quiet)
+            check_max_bytes(&schema, max_bytes)?;
+            check_max_bytes(std::slice::from_ref(&config), max_bytes)?;
+            cmd::validate::run(&schema, &config, strict, format, fail_on, quiet, limit)
         }
         Command::Diff {
             schema,
@@ -268,22 +277,52 @@ fn dispatch(
             format,
             check_convergence,
         } => {
-            let format = cmd::diff::Format::parse(&format)
-                .ok_or_else(|| cmd::Failure::input(format!("unknown format `{format}`")))?;
-            cmd::diff::run(&schema, &before, &after, format, check_convergence, quiet)
+            let format = if json {
+                cmd::diff::Format::Json
+            } else {
+                cmd::diff::Format::parse(&format)
+                    .ok_or_else(|| cmd::Failure::input(format!("unknown format `{format}`")))?
+            };
+            check_max_bytes(&schema, max_bytes)?;
+            check_max_bytes(&[before.clone(), after.clone()], max_bytes)?;
+            cmd::diff::run(
+                &schema,
+                &before,
+                &after,
+                format,
+                check_convergence,
+                quiet,
+                limit,
+            )
         }
         Command::Get {
             schema,
             datastore,
             path,
             read_type,
-        } => cmd::get::run(&schema, &datastore, &path, &read_type, json, quiet),
+        } => {
+            check_max_bytes(&schema, max_bytes)?;
+            check_max_bytes(std::slice::from_ref(&datastore), max_bytes)?;
+            cmd::get::run(&schema, &datastore, &path, &read_type, json, quiet, limit)
+        }
         Command::Set {
             schema,
             datastore,
             ops,
             out,
-        } => cmd::set::run(&schema, &datastore, &ops, out.as_deref(), json, quiet),
+        } => {
+            check_max_bytes(&schema, max_bytes)?;
+            check_max_bytes(&[datastore.clone(), ops.clone()], max_bytes)?;
+            cmd::set::run(
+                &schema,
+                &datastore,
+                &ops,
+                out.as_deref(),
+                json,
+                quiet,
+                limit,
+            )
+        }
         Command::Stream {
             schema,
             datastore,
@@ -297,6 +336,11 @@ fn dispatch(
             let mode = cmd::stream::Mode::parse(&mode)
                 .ok_or_else(|| cmd::Failure::input(format!("unknown mode `{mode}`")))?;
             let events = events.min(limit.max(1));
+            check_max_bytes(&schema, max_bytes)?;
+            check_max_bytes(std::slice::from_ref(&datastore), max_bytes)?;
+            if let Some(ops) = &ops {
+                check_max_bytes(std::slice::from_ref(ops), max_bytes)?;
+            }
             cmd::stream::run(
                 &schema,
                 &datastore,

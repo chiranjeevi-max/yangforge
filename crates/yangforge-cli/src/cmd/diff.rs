@@ -33,6 +33,7 @@ pub fn run(
     format: Format,
     convergence: bool,
     quiet: bool,
+    limit: usize,
 ) -> Result<(), Failure> {
     if schema_paths.is_empty() {
         return Err(Failure::input("diff needs --schema"));
@@ -53,7 +54,7 @@ pub fn run(
         Format::Markdown => print!("{}", markdown(&plan)),
         Format::Table => {
             if !quiet {
-                print_table(&plan, convergence);
+                print_table(&plan, convergence, limit);
             }
         }
     }
@@ -137,7 +138,7 @@ fn field_value_json(value: &yangforge_core::instance::value::FieldValue) -> serd
     }
 }
 
-fn print_table(plan: &Plan, convergence: bool) {
+fn print_table(plan: &Plan, convergence: bool, limit: usize) {
     println!(
         "plan: {} create, {} update, {} delete, {} edges, {} trimmed; convergence {}",
         count(u64::from(plan.counts.create)),
@@ -155,7 +156,8 @@ fn print_table(plan: &Plan, convergence: bool) {
         &["#", "op", "table", "key", "reason"],
         &[true, false, false, false, false],
     );
-    for (index, operation) in plan.ops.iter().enumerate() {
+    let retained = limit.max(1);
+    for (index, operation) in plan.ops.iter().take(retained).enumerate() {
         table.push(vec![
             (index.saturating_add(1)).to_string(),
             operation.kind.as_str().to_string(),
@@ -165,6 +167,12 @@ fn print_table(plan: &Plan, convergence: bool) {
         ]);
     }
     print!("{}", table.render());
+    if plan.ops.len() > retained {
+        println!(
+            "{} more operations; use --limit or --format json",
+            plan.ops.len().saturating_sub(retained)
+        );
+    }
 }
 
 fn markdown(plan: &Plan) -> String {

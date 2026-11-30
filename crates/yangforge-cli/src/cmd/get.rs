@@ -13,6 +13,7 @@ pub fn run(
     read_type: &str,
     json_output: bool,
     quiet: bool,
+    limit: usize,
 ) -> Result<(), Failure> {
     if schema_paths.is_empty() {
         return Err(Failure::input("get needs --schema"));
@@ -50,8 +51,16 @@ pub fn run(
         return Ok(());
     }
     let mut table = Table::new(&["path", "value", "source"], &[false, true, false]);
+    let retained = limit.max(1);
+    let mut printed = 0usize;
+    let mut total = 0usize;
     for notification in &notifications {
         for update in &notification.updates {
+            total = total.saturating_add(1);
+            if printed >= retained {
+                continue;
+            }
+            printed = printed.saturating_add(1);
             let value = update
                 .values
                 .iter()
@@ -70,6 +79,12 @@ pub fn run(
         }
     }
     print!("{}", table.render());
+    if total > retained {
+        println!(
+            "{} more updates; use --limit or --json",
+            total.saturating_sub(retained)
+        );
+    }
     Ok(())
 }
 

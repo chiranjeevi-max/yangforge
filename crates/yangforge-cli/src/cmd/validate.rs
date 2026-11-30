@@ -52,6 +52,7 @@ pub fn run(
     format: Format,
     fail_on: FailOn,
     quiet: bool,
+    limit: usize,
 ) -> Result<(), Failure> {
     if schema_paths.is_empty() {
         return Err(Failure::input("validate needs --schema"));
@@ -72,7 +73,7 @@ pub fn run(
         Format::Markdown => print!("{}", markdown(&report)),
         Format::Table => {
             if !quiet {
-                print_table(&report);
+                print_table(&report, limit);
             }
         }
     }
@@ -89,7 +90,7 @@ pub fn run(
     Ok(())
 }
 
-fn print_table(report: &yangforge_core::ValidationReport) {
+fn print_table(report: &yangforge_core::ValidationReport, limit: usize) {
     println!(
         "summary: {} error, {} warning, {} info, {} unverifiable; {} findings{}",
         count(report.summary.error),
@@ -114,7 +115,8 @@ fn print_table(report: &yangforge_core::ValidationReport) {
         &["severity", "class", "pointer", "message"],
         &[false, false, false, false],
     );
-    for finding in report.findings.iter().take(200) {
+    let retained = limit.max(1);
+    for finding in report.findings.iter().take(retained) {
         table.push(vec![
             finding.severity.as_str().to_string(),
             finding.class.as_str().to_string(),
@@ -123,10 +125,10 @@ fn print_table(report: &yangforge_core::ValidationReport) {
         ]);
     }
     print!("{}", table.render());
-    if report.findings.len() > 200 {
+    if report.findings.len() > retained {
         println!(
-            "{} more findings; use --format json or GET /api/config/runs/{{id}}/findings",
-            report.findings.len().saturating_sub(200)
+            "{} more findings; use --limit, --format json, or GET /api/config/runs/{{id}}/findings",
+            report.findings.len().saturating_sub(retained)
         );
     }
 }

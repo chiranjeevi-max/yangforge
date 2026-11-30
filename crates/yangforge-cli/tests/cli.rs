@@ -281,6 +281,83 @@ fn stream_emits_the_requested_events() {
 }
 
 #[test]
+fn global_json_limit_and_max_bytes_apply_to_every_command() {
+    let output = run(&[
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/faults.json",
+        "--json",
+    ]);
+    assert_eq!(code(&output), 2, "{}", text(&output));
+    let rendered = text(&output);
+    assert!(rendered.trim_start().starts_with('{'), "{rendered}");
+    assert!(rendered.contains("\"summary\""), "{rendered}");
+
+    let output = run(&[
+        "diff",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--before",
+        "fixtures/diff/create-target-before.json",
+        "--after",
+        "fixtures/diff/create-target-after.json",
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let rendered = text(&output);
+    assert!(rendered.trim_start().starts_with('{'), "{rendered}");
+    assert!(rendered.contains("\"counts\""), "{rendered}");
+
+    let output = run(&[
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/faults.json",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(code(&output), 2, "{}", text(&output));
+    assert!(text(&output).contains("more findings"), "{}", text(&output));
+
+    let output = run(&[
+        "--max-bytes",
+        "5",
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/clean.json",
+    ]);
+    assert_eq!(code(&output), 4, "{}", text(&output));
+
+    let output = run(&[
+        "--max-bytes",
+        "5",
+        "diff",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--before",
+        "fixtures/diff/create-target-before.json",
+        "--after",
+        "fixtures/diff/create-target-after.json",
+    ]);
+    assert_eq!(code(&output), 4, "{}", text(&output));
+}
+
+#[test]
 fn usage_errors_exit_1() {
     let output = run(&["definitely-not-a-command"]);
     assert_eq!(code(&output), 1);
