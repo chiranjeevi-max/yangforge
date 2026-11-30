@@ -9,6 +9,7 @@ import type { StreamEvent, SubscribePath } from "../api/types";
 import { buildCompletionIndex, completePath, type CompletionIndex, type PathCandidate } from "../util/path-complete.ts";
 import { createCanvasHost, type CanvasHost } from "../canvas/dpr.ts";
 import { fitMiddleWith, monoFont, type MeasureFn } from "../canvas/text.ts";
+import { plotTicks, type AxisTick } from "../canvas/ticks.ts";
 import { badge } from "../ui/badge.ts";
 import { button, segmented } from "../ui/button.ts";
 import { createTable } from "../ui/table.ts";
@@ -241,6 +242,9 @@ export function createTelemetryView(context: ViewContext): View {
   let laneLabels: string[] = [];
   let lanePaths: string[] = [];
   let laneIndex: ReadonlyMap<string, number> = new Map();
+  let laneLabelWidth = LANE_LABEL_WIDTH;
+  let axisTicks: AxisTick[] = [];
+  let axisKey = "";
   let railFooter = "";
   let lastSessionKey = "";
   let lastSubscriptionId = "";
@@ -436,16 +440,41 @@ export function createTelemetryView(context: ViewContext): View {
     const ctx = frame.ctx;
     const width = frame.width;
     const height = frame.height;
+    // The lane column shrinks with the rail so the plot keeps a usable width;
+    // labels are re-fitted only when that width actually changes.
+    const nextLabelWidth = Math.min(
+      LANE_LABEL_WIDTH,
+      Math.max(96, Math.round(width * 0.36)),
+    );
+    if (nextLabelWidth !== laneLabelWidth) {
+      laneLabelWidth = nextLabelWidth;
+      laneLabels = lanePaths.map((path) =>
+        fitMiddleWith(measure, path, laneLabelWidth - 24, FONT_10),
+      );
+    }
     const nowNs = session?.clockNs ?? 0;
     const events = session?.events ?? EMPTY_EVENTS;
     const laneCount = Math.max(1, lanePaths.length);
     const laneTop = 22;
     const laneArea = Math.max(24, height - laneTop - 18);
     const laneH = Math.max(8, Math.min(30, laneArea / laneCount));
-    const railLeft = LANE_LABEL_WIDTH;
+    const railLeft = laneLabelWidth;
     const railRight = width - 20;
     const railWidth = Math.max(80, railRight - railLeft);
     const windowStart = nowNs - WINDOW_NS;
+
+    const ticksKey = `${String(railLeft)}:${String(railRight)}`;
+    if (ticksKey !== axisKey) {
+      axisKey = ticksKey;
+      ctx.font = FONT_10;
+      axisTicks = plotTicks(
+        GRID_LABELS,
+        railLeft,
+        railRight,
+        (label) => ctx.measureText(label).width,
+      );
+      host.root.dataset["axis"] = axisTicks.map((tick) => tick.label).join(" ");
+    }
 
     ctx.strokeStyle = "#1e242a";
     ctx.lineWidth = 1;
@@ -457,19 +486,11 @@ export function createTelemetryView(context: ViewContext): View {
     }
     ctx.stroke();
     ctx.font = FONT_10;
-    ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#7a868d";
-    for (let index = 0; index < GRID_LABELS.length; index += 1) {
-      const label = GRID_LABELS[index] ?? "";
-      if (index === GRID_LABELS.length - 1) {
-        ctx.textAlign = "right";
-        ctx.fillText(label, railRight, laneTop - 15);
-      } else {
-        ctx.textAlign = "left";
-        const x = railLeft + (railWidth * index) / (GRID_LABELS.length - 1);
-        ctx.fillText(label, x, laneTop - 15);
-      }
+    for (const tick of axisTicks) {
+      ctx.textAlign = tick.align;
+      ctx.fillText(tick.label, tick.x, laneTop - 15);
     }
 
     for (let lane = 0; lane < lanePaths.length; lane += 1) {
@@ -483,7 +504,7 @@ export function createTelemetryView(context: ViewContext): View {
       ctx.font = FONT_10;
       ctx.textAlign = "left";
       ctx.fillStyle = "#98a2a8";
-      ctx.fillText(label, 12, y + 0.5, LANE_LABEL_WIDTH - 20);
+      ctx.fillText(label, 12, y + 0.5, laneLabelWidth - 20);
     }
 
     const selectedSeq = store.getState().selection.eventSeq;
@@ -533,7 +554,10 @@ export function createTelemetryView(context: ViewContext): View {
     if (session === null) {
       ctx.fillStyle = "#7a868d";
       ctx.textAlign = "left";
-      ctx.fillText("no subscription \u00b7 choose a path and start", railLeft, laneTop + 18);
+      const lineHeight = 14;
+      const instructionTop = laneTop + 16;
+      ctx.fillText("no subscription", railLeft, instructionTop);
+      ctx.fillText("choose a path and start", railLeft, instructionTop + lineHeight);
     } else {
       ctx.fillText(railFooter, railLeft, height - 8);
     }
@@ -593,7 +617,7 @@ export function createTelemetryView(context: ViewContext): View {
     if (sessionKey !== lastSessionKey) {
       lastSessionKey = sessionKey;
       lanePaths = data.subscription.paths.map((item: SubscribePath) => item.path);
-      laneLabels = lanePaths.map((path) => fitMiddleWith(measure, path, LANE_LABEL_WIDTH - 24, FONT_10));
+      laneLabels = lanePaths.map((path) => fitMiddleWith(measure, path, laneLabelWidth - 24, FONT_10));
       const index = new Map<string, number>();
       for (let lane = 0; lane < lanePaths.length; lane += 1) {
         const lanePath = lanePaths[lane];

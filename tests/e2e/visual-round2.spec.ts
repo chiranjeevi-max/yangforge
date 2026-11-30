@@ -308,4 +308,20 @@ test("VF-06: the selected completion detail clears AA on its tinted surface", as
   await page.keyboard.press("Escape");
 });
 
+test("VF-07: the rail compacts its ticks when the plot narrows", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "the desktop project can host the 320 px viewport");
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/#/telemetry");
+  await page.locator(".stream-canvas").waitFor();
+  await expect(page.locator(".stream-canvas")).toHaveAttribute("data-axis", /now/);
+  const axis = (await page.locator(".stream-canvas").getAttribute("data-axis")) ?? "";
+  const labels = axis.split(" ").filter((label) => label.length > 0);
+  expect(labels).toContain("now");
+  expect(labels).not.toContain("-10s");
+  expect(labels.length).toBeLessThan(7);
+});
+
 
