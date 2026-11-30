@@ -849,14 +849,16 @@
   white-space: nowrap;
 }
 
+/* ink-3 is 4.20:1 on the selected tint and 4.44:1 on the hover surface;
+   the detail and the state mark step to ink-2 so both surfaces clear AA. */
 .combo-detail {
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--fs-9);
   white-space: nowrap;
 }
 
 .combo-mark {
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-family: var(--mono);
   font-size: var(--fs-9);
 }

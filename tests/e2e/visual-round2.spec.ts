@@ -260,4 +260,52 @@ test("VF-05: the stream button keeps its visible text in its accessible name", a
   await page.getByRole("button", { name: "stop" }).click();
 });
 
+test("VF-06: the selected completion detail clears AA on its tinted surface", async ({
+  page,
+}) => {
+  await page.goto("/#/telemetry");
+  await page.waitForFunction(() => document.querySelector(".rail-stat-value.tree-ready") !== null);
+  await page.locator("#telemetry-path").fill("sonic-port:/sonic-port/PORT/");
+  const first = page.locator("#telemetry-combo-list .combo-option").first();
+  await expect(first).toBeVisible();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+
+  const ratio = await page.evaluate(() => {
+    const option = document.querySelector('.combo-option[aria-selected="true"]');
+    const detail = option?.querySelector(".combo-detail");
+    const list = option?.closest(".combo-list");
+    if (option === null || detail === null || list === null) {
+      return 0;
+    }
+    const parse = (value: string): number[] => {
+      const match = /rgba?\(([^)]+)\)/.exec(value);
+      if (match === null) {
+        return [0, 0, 0, 0];
+      }
+      const parts = (match[1] ?? "").split(",").map((part) => Number.parseFloat(part.trim()));
+      return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
+    };
+    const base = parse(getComputedStyle(list).backgroundColor);
+    const tint = parse(getComputedStyle(option).backgroundColor);
+    const alpha = tint[3] ?? 1;
+    const background = [0, 1, 2].map(
+      (index) => (tint[index] ?? 0) * alpha + (base[index] ?? 0) * (1 - alpha),
+    );
+    const foreground = parse(getComputedStyle(detail).color);
+    const luminance = (rgb: number[]): number => {
+      const channel = (value: number): number => {
+        const scaled = value / 255;
+        return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(rgb[0] ?? 0) + 0.7152 * channel(rgb[1] ?? 0) + 0.0722 * channel(rgb[2] ?? 0);
+    };
+    const light = Math.max(luminance(foreground), luminance(background));
+    const dark = Math.min(luminance(foreground), luminance(background));
+    return (light + 0.05) / (dark + 0.05);
+  });
+  expect(ratio).toBeGreaterThanOrEqual(4.5);
+  await expectNoSeriousA11y(page, "autocomplete selected");
+  await page.keyboard.press("Escape");
+});
+
 
