@@ -10,6 +10,7 @@ use crate::schema::node::{NodeKind, flags};
 use crate::schema::pattern::{Match, Pattern};
 use crate::schema::types::{BaseType, TypeDef, TypeError};
 use crate::schema::xpath;
+use crate::schema::xpath::XPathSupport;
 use crate::schema::{Constraint, Schema};
 use crate::span::Span;
 use crate::validate::cidr::parse_cidr;
@@ -472,6 +473,10 @@ impl XPathCheck<'_> {
 
     fn check(&mut self, constraint_node: u32, constraint: &Constraint) {
         let xpath = self.xpath;
+        if let XPathSupport::Unsupported(error) = &constraint.support {
+            self.push_unsupported(constraint_node, constraint, &error.to_string());
+            return;
+        }
         let Ok(expression) = xpath::parse(&constraint.expression) else {
             self.push_unsupported(constraint_node, constraint, "the expression is unsupported");
             return;
