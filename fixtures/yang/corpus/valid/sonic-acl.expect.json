@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/sonic-acl.yang",
+  "kind": "valid",
+  "module": "sonic-acl",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "SONiC ACL",
+  "note": "Two SONiC-shaped ACL tables with a two-key list."
+}

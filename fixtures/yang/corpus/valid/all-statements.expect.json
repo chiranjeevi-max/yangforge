@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/all-statements.yang",
+  "kind": "valid",
+  "module": "all-statements",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §14",
+  "note": "Every statement form named in ARCHITECTURE 3.2."
+}

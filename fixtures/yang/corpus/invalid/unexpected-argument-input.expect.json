@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/unexpected-argument-input.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "unexpected_argument",
+  "line": 6,
+  "column": 17,
+  "clause": "RFC 7950 §7.14.2",
+  "note": "input carries an argument."
+}

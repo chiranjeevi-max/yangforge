@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/mandatory-choice.yang",
+  "kind": "valid",
+  "module": "mandatory-choice",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.9.3",
+  "note": "A mandatory choice with two cases."
+}

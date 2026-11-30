@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/decimal.yang",
+  "kind": "valid",
+  "module": "decimals",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.3.4",
+  "note": "A decimal64 with fraction-digits and a range."
+}

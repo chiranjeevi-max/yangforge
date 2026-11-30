@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/enumeration.yang",
+  "kind": "valid",
+  "module": "enumerations",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.6",
+  "note": "Enumeration values and defaults."
+}

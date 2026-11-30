@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/include-submodule.yang",
+  "kind": "valid",
+  "module": "includes",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.1.6",
+  "note": "A module that includes a submodule."
+}

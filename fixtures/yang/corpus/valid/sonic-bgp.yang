@@ -1,0 +1,36 @@
+module sonic-bgp-neighbor {
+  yang-version 1.1;
+  namespace "urn:sonic:bgp:neighbor";
+  prefix sbgp;
+
+  container sonic-bgp-neighbor {
+    container BGP_NEIGHBOR {
+      list BGP_NEIGHBOR_LIST {
+        key "vrf_name neighbor_ip";
+        leaf vrf_name {
+          type string;
+          default "default";
+        }
+        leaf neighbor_ip {
+          type string;
+        }
+        leaf asn {
+          type uint32;
+        }
+        leaf hold_time {
+          type uint16 {
+            range "3..65535";
+          }
+          default "180";
+        }
+        leaf ebgp_multihop {
+          type boolean;
+          default "false";
+        }
+        leaf local_addr {
+          type string;
+        }
+      }
+    }
+  }
+}

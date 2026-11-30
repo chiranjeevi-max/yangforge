@@ -1,0 +1,17 @@
+module leafrefs {
+  yang-version 1.1;
+  namespace "urn:yangforge:leafrefs";
+  prefix lr;
+
+  container c {
+    leaf name {
+      type string;
+    }
+    leaf alias {
+      type leafref {
+        path "../name";
+        require-instance false;
+      }
+    }
+  }
+}

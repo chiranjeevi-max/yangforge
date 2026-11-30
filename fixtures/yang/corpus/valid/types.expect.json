@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/types.yang",
+  "kind": "valid",
+  "module": "types",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9",
+  "note": "Every built-in type and its restrictions."
+}

@@ -1,0 +1,4 @@
+module m {
+  namespace "urn:ÿ";
+  prefix m;
+}

@@ -1,0 +1,39 @@
+module sonic-port {
+  yang-version 1.1;
+  namespace "urn:sonic:port";
+  prefix sport;
+
+  container sonic-port {
+    container PORT {
+      list PORT_LIST {
+        key "port_name";
+        leaf port_name {
+          type string {
+            pattern "Ethernet[0-9]+";
+          }
+        }
+        leaf admin_status {
+          type enumeration {
+            enum up;
+            enum down;
+          }
+          default up;
+        }
+        leaf mtu {
+          type uint16 {
+            range "1514..9216";
+          }
+          default "9100";
+        }
+        leaf speed {
+          type uint32;
+        }
+        leaf description {
+          type string {
+            length "0..255";
+          }
+        }
+      }
+    }
+  }
+}

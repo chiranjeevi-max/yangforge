@@ -1,0 +1,5 @@
+module m {
+  yang-version 2;
+  namespace "u";
+  prefix m;
+}

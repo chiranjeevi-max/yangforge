@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/sonic-vlan.yang",
+  "kind": "valid",
+  "module": "sonic-vlan",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "SONiC VLAN",
+  "note": "A SONiC-shaped VLAN table with a member leaf-list."
+}

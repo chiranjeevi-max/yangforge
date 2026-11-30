@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/identityref-no-base.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "missing_substatement",
+  "line": 6,
+  "column": 12,
+  "clause": "RFC 7950 §9.10.2",
+  "note": "An identityref with no base."
+}

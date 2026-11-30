@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/sonic-bgp.yang",
+  "kind": "valid",
+  "module": "sonic-bgp-neighbor",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "SONiC BGP",
+  "note": "A SONiC-shaped BGP neighbour table."
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/sonic-port.yang",
+  "kind": "valid",
+  "module": "sonic-port",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "SONiC PORT",
+  "note": "A SONiC-shaped port table."
+}

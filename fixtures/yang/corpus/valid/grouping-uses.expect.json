@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/grouping-uses.yang",
+  "kind": "valid",
+  "module": "reusable",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.12",
+  "note": "Grouping, uses, and refine."
+}

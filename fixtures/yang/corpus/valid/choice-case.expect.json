@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/choice-case.yang",
+  "kind": "valid",
+  "module": "choices",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.9",
+  "note": "Choice, case, and shorthand data nodes."
+}

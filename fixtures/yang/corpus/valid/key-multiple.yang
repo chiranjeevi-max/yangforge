@@ -1,0 +1,21 @@
+module keys {
+  yang-version 1.1;
+  namespace "urn:yangforge:keys";
+  prefix k;
+
+  container c {
+    list entry {
+      key "vrf name";
+      unique "name";
+      leaf vrf {
+        type string;
+      }
+      leaf name {
+        type string;
+      }
+      leaf value {
+        type string;
+      }
+    }
+  }
+}

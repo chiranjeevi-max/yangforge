@@ -1,0 +1,134 @@
+module m {
+  yang-version 1.1;
+  namespace "urn:test:m";
+  prefix m;
+
+  container c0 {
+    container c1 {
+      container c2 {
+        container c3 {
+          container c4 {
+            container c5 {
+              container c6 {
+                container c7 {
+                  container c8 {
+                    container c9 {
+                      container c10 {
+                        container c11 {
+                          container c12 {
+                            container c13 {
+                              container c14 {
+                                container c15 {
+                                  container c16 {
+                                    container c17 {
+                                      container c18 {
+                                        container c19 {
+                                          container c20 {
+                                            container c21 {
+                                              container c22 {
+                                                container c23 {
+                                                  container c24 {
+                                                    container c25 {
+                                                      container c26 {
+                                                        container c27 {
+                                                          container c28 {
+                                                            container c29 {
+                                                              container c30 {
+                                                                container c31 {
+                                                                  container c32 {
+                                                                    container c33 {
+                                                                      container c34 {
+                                                                        container c35 {
+                                                                          container c36 {
+                                                                            container c37 {
+                                                                              container c38 {
+                                                                                container c39 {
+                                                                                  container c40 {
+                                                                                    container c41 {
+                                                                                      container c42 {
+                                                                                        container c43 {
+                                                                                          container c44 {
+                                                                                            container c45 {
+                                                                                              container c46 {
+                                                                                                container c47 {
+                                                                                                  container c48 {
+                                                                                                    container c49 {
+                                                                                                      container c50 {
+                                                                                                        container c51 {
+                                                                                                          container c52 {
+                                                                                                            container c53 {
+                                                                                                              container c54 {
+                                                                                                                container c55 {
+                                                                                                                  container c56 {
+                                                                                                                    container c57 {
+                                                                                                                      container c58 {
+                                                                                                                        container c59 {
+                                                                                                                          container c60 {
+                                                                                                                            container c61 {
+                                                                                                                              container c62 {
+                                                                                                                                container c63 {
+                                                                                                                                  }
+                                                                                                                                }
+                                                                                                                              }
+                                                                                                                            }
+                                                                                                                          }
+                                                                                                                        }
+                                                                                                                      }
+                                                                                                                    }
+                                                                                                                  }
+                                                                                                                }
+                                                                                                              }
+                                                                                                            }
+                                                                                                          }
+                                                                                                        }
+                                                                                                      }
+                                                                                                    }
+                                                                                                  }
+                                                                                                }
+                                                                                              }
+                                                                                            }
+                                                                                          }
+                                                                                        }
+                                                                                      }
+                                                                                    }
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+}

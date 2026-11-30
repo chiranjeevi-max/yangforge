@@ -1,0 +1,16 @@
+module strings {
+  yang-version 1.1;
+  namespace "urn:yangforge:strings";
+  prefix s;
+
+  leaf name {
+    type string {
+      length "1..64";
+      pattern "[A-Za-z][A-Za-z0-9_-]*";
+      pattern ".*[^ ]" {
+        modifier invert-match;
+        error-message "must not end with a space";
+      }
+    }
+  }
+}

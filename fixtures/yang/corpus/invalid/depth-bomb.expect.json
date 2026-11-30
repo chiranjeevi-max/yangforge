@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/depth-bomb.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "statement_depth",
+  "line": 69,
+  "column": 129,
+  "clause": "ARCHITECTURE §4.4",
+  "note": "A statement chain past the 64-level cap."
+}

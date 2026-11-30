@@ -1,0 +1,21 @@
+module ranges {
+  yang-version 1.1;
+  namespace "urn:yangforge:ranges";
+  prefix r;
+
+  leaf port {
+    type uint16 {
+      range "1..1023 | 1025..65535";
+    }
+  }
+  leaf percent {
+    type uint8 {
+      range "0..100";
+    }
+  }
+  leaf signed {
+    type int32 {
+      range "-2147483648..2147483647";
+    }
+  }
+}

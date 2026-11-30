@@ -1,0 +1,49 @@
+module openconfig-shaped {
+  yang-version 1.1;
+  namespace "urn:openconfig:shaped";
+  prefix oc;
+
+  identity OPENCONFIG;
+  identity OPENCONFIG_INTERFACE_TYPE {
+    base OPENCONFIG;
+  }
+  identity ETHERNET {
+    base OPENCONFIG_INTERFACE_TYPE;
+  }
+
+  container interfaces {
+    list interface {
+      key "name";
+      leaf name {
+        type string;
+      }
+      leaf type {
+        type identityref {
+          base OPENCONFIG_INTERFACE_TYPE;
+        }
+      }
+      container config {
+        leaf enabled {
+          type boolean;
+          default "true";
+        }
+        leaf mtu {
+          type uint16;
+        }
+      }
+      container state {
+        config false;
+        leaf oper-status {
+          type enumeration {
+            enum UP;
+            enum DOWN;
+            enum TESTING;
+          }
+        }
+        leaf counters {
+          type uint64;
+        }
+      }
+    }
+  }
+}

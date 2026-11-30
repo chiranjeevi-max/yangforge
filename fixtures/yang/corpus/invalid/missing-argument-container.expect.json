@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/missing-argument-container.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "missing_argument",
+  "line": 6,
+  "column": 21,
+  "clause": "RFC 7950 §7.5",
+  "note": "A leaf statement has no argument."
+}

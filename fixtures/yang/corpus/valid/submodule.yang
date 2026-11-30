@@ -1,0 +1,13 @@
+submodule shared-types {
+  yang-version 1.1;
+  belongs-to main-module {
+    prefix mm;
+  }
+
+  typedef percent {
+    type uint8 {
+      range "0..100";
+    }
+    description "A percentage.";
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/duplicate-yang-version.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "duplicate_substatement",
+  "line": 3,
+  "column": 3,
+  "clause": "RFC 7950 §7.1.1",
+  "note": "A second yang-version statement."
+}

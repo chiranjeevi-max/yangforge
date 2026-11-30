@@ -1,0 +1,34 @@
+module reusable {
+  yang-version 1.1;
+  namespace "urn:yangforge:reusable";
+  prefix re;
+
+  grouping address {
+    leaf ip {
+      type string;
+    }
+    leaf prefix-length {
+      type uint8 {
+        range "0..128";
+      }
+    }
+  }
+
+  grouping endpoint {
+    uses address;
+    leaf port {
+      type uint16;
+    }
+  }
+
+  container peers {
+    list peer {
+      key "ip";
+      uses endpoint {
+        refine "port" {
+          default "179";
+        }
+      }
+    }
+  }
+}

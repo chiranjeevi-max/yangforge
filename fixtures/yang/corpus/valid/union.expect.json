@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/union.yang",
+  "kind": "valid",
+  "module": "unions",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.12",
+  "note": "A typedef whose type is a union of three members."
+}

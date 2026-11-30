@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/concat-unquoted-right.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "unquoted_concat",
+  "line": 6,
+  "column": 19,
+  "clause": "RFC 7950 §6.1.3",
+  "note": "A quoted operand is joined to an unquoted word."
+}

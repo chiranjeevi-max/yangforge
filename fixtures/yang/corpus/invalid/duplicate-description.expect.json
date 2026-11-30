@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/duplicate-description.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "duplicate_substatement",
+  "line": 9,
+  "column": 5,
+  "clause": "RFC 7950 §7.21.3",
+  "note": "A second description under one leaf."
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/modifier-bad.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "invalid_argument",
+  "line": 6,
+  "column": 49,
+  "clause": "RFC 7950 §9.4.6",
+  "note": "modifier is not invert-match."
+}

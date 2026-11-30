@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Test with proptest corpus
+        run: PROPTEST_CASES=2000 cargo test --workspace --features proptest-corpus
+      - name: Panic scan
+        run: bash scripts/check-no-panics.sh
+      - name: No-any scan
+        run: bash scripts/check-no-any.sh
+      - name: Motion property scan
+        run: node scripts/check-motion-props.mjs
+      - name: Generated fixture check
+        run: cargo run -q -p yangforge-fixtures --bin gen-fixtures -- --out fixtures --check
+      - name: Corpus verification
+        run: cargo run -q -p yangforge-fixtures --bin verify-yang -- --dir fixtures/yang

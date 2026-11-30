@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/uri.yang",
+  "kind": "valid",
+  "module": "uri",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.1.2",
+  "note": "A namespace URI with punctuation inside a quoted string."
+}

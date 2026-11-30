@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/unknown-keyword.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "unknown_keyword",
+  "line": 6,
+  "column": 17,
+  "clause": "RFC 7950 §14",
+  "note": "An unknown keyword in a legal statement position."
+}

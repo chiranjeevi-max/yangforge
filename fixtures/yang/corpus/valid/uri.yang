@@ -1,0 +1,9 @@
+module uri {
+  yang-version 1.1;
+  namespace "https://example.invalid/yang/uri?x=1&y=2";
+  prefix uri;
+
+  leaf x {
+    type string;
+  }
+}

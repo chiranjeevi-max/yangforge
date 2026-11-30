@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/key-outside-list.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "statement_not_allowed",
+  "line": 6,
+  "column": 17,
+  "clause": "RFC 7950 §7.8.2",
+  "note": "key outside list."
+}

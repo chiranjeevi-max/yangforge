@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/empty-module.yang",
+  "kind": "valid",
+  "module": "empty-module",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.1",
+  "note": "Header only; no yang-version raises an info."
+}

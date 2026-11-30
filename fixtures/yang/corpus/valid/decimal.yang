@@ -1,0 +1,12 @@
+module decimals {
+  yang-version 1.1;
+  namespace "urn:yangforge:decimals";
+  prefix dec;
+
+  leaf ratio {
+    type decimal64 {
+      fraction-digits 6;
+      range "0.000001..100.000000";
+    }
+  }
+}

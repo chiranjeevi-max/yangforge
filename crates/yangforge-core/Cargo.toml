@@ -1,0 +1,15 @@
+[package]
+name = "yangforge-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+proptest = { workspace = true, optional = true }
+
+[features]
+proptest-corpus = ["dep:proptest"]
+
+[lints]
+workspace = true

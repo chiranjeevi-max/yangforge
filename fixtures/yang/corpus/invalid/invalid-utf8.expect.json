@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/invalid-utf8.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "invalid_utf8",
+  "line": 2,
+  "column": 18,
+  "clause": "RFC 7950 §6.1.1",
+  "note": "An invalid UTF-8 byte in the source."
+}

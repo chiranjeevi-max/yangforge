@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/features.yang",
+  "kind": "valid",
+  "module": "features",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.20.2",
+  "note": "Feature declarations and if-feature expressions."
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/concat-eof.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "unterminated_concat",
+  "line": 6,
+  "column": 19,
+  "clause": "RFC 7950 §6.1.3",
+  "note": "A plus is followed by a closing brace."
+}

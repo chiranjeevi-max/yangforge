@@ -1,0 +1,15 @@
+module unicode {
+  yang-version 1.1;
+  namespace "urn:yangforge:unicode";
+  prefix uni;
+
+  // Résumé: the lexer counts scalars, not bytes.
+  description "München — 東京 — ok";
+
+  container c {
+    leaf x {
+      type string;
+      description "naïve café";
+    }
+  }
+}

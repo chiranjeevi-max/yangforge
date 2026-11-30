@@ -1,0 +1,23 @@
+module extensions {
+  yang-version 1.1;
+  namespace "urn:yangforge:extensions";
+  prefix ext;
+
+  extension note {
+    argument text {
+      yin-element true;
+    }
+  }
+
+  acme:annotation "top-level";
+
+  container c {
+    acme:annotation "nested" {
+      acme:detail "value";
+    }
+    leaf x {
+      type string;
+      acme:annotation "leaf";
+    }
+  }
+}

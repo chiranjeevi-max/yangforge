@@ -1,0 +1,21 @@
+module unions {
+  yang-version 1.1;
+  namespace "urn:yangforge:unions";
+  prefix u;
+
+  typedef number {
+    type union {
+      type int32;
+      type decimal64 {
+        fraction-digits 2;
+      }
+      type string {
+        pattern '-?[0-9]+(\.[0-9]+)?';
+      }
+    }
+  }
+
+  leaf value {
+    type number;
+  }
+}

@@ -1,0 +1,34 @@
+module deviations {
+  yang-version 1.1;
+  namespace "urn:yangforge:deviations";
+  prefix d;
+
+  container c {
+    leaf x {
+      type string;
+      mandatory true;
+    }
+  }
+
+  deviation "/d:c/d:x" {
+    description "Do not support x.";
+    reference "internal";
+    deviate not-supported;
+  }
+
+  deviation "/d:c/d:x" {
+    deviate add {
+      default "fallback";
+      must "../d:y";
+    }
+    deviate replace {
+      type string {
+        length "0..16";
+      }
+      config false;
+    }
+    deviate delete {
+      default "old";
+    }
+  }
+}

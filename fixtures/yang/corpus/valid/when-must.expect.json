@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/when-must.yang",
+  "kind": "valid",
+  "module": "constraints",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.21",
+  "note": "when and must on a leaf."
+}

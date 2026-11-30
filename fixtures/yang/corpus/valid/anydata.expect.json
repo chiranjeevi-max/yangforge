@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/anydata.yang",
+  "kind": "valid",
+  "module": "opaque",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.10",
+  "note": "anydata and anyxml as typed opaque nodes."
+}

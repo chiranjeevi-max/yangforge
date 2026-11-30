@@ -1,0 +1,125 @@
+module all-statements {
+  yang-version 1.1;
+  namespace "urn:yangforge:all";
+  prefix all;
+
+  import ietf-yang-types {
+    prefix yang;
+    revision-date 2013-07-15;
+  }
+  include all-submodule;
+
+  organization "yangforge";
+  contact "ops@example.invalid";
+  description "Every statement form in one module.";
+  reference "RFC 7950";
+
+  revision 2026-11-30 {
+    description "Initial revision.";
+    reference "internal";
+  }
+
+  feature advanced;
+  identity interface-kind;
+  identity ethernet {
+    base interface-kind;
+  }
+
+  typedef counter64 {
+    type uint64 {
+      range "0..18446744073709551615";
+    }
+    default "0";
+  }
+
+  grouping endpoint {
+    leaf name {
+      type string;
+    }
+    leaf kind {
+      type identityref {
+        base interface-kind;
+      }
+      mandatory true;
+    }
+  }
+
+  container interfaces {
+    list interface {
+      key "name";
+      leaf name {
+        type string;
+      }
+      leaf kind {
+        type identityref {
+          base interface-kind;
+        }
+      }
+      leaf-list tag {
+        type string;
+        ordered-by user;
+      }
+      container state {
+        config false;
+        leaf in-octets {
+          type counter64;
+        }
+      }
+    }
+  }
+
+  container peers {
+    uses endpoint {
+      refine "name" {
+        mandatory true;
+      }
+      augment "kind" {
+        leaf mtu {
+          type uint16 {
+            range "68..9216";
+          }
+          default "1500";
+        }
+      }
+    }
+  }
+
+  augment "/all:interfaces/all:interface" {
+    when "../all:kind = 'ethernet'";
+    leaf description {
+      type string {
+        length "0..255";
+        pattern "[ -~]*";
+      }
+      must "string-length(.) <= 255";
+    }
+  }
+
+  rpc reset {
+    input {
+      leaf interface {
+        type leafref {
+          path "/all:interfaces/all:interface/all:name";
+          require-instance true;
+        }
+      }
+    }
+    output {
+      leaf accepted {
+        type boolean;
+      }
+    }
+  }
+
+  notification link-change {
+    leaf interface {
+      type string;
+    }
+  }
+
+  deviation "/all:interfaces/all:interface/all:kind" {
+    deviate add {
+      mandatory true;
+    }
+  }
+}

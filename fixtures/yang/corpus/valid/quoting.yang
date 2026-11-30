@@ -1,0 +1,22 @@
+module quoting {
+  yang-version 1.1;
+  namespace "urn:yangforge:quoting";
+  prefix q;
+
+  description
+    "A double-quoted string "
+    + 'with a single-quoted '
+    + "segment.";
+  reference 'backslash \d+ stays literal';
+
+  container c {
+    leaf plus {
+      type string;
+      default a+b;
+    }
+    leaf empty {
+      type string;
+      default "";
+    }
+  }
+}

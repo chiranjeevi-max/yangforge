@@ -1,0 +1,8 @@
+module m {
+  yang-version 1.1;
+  namespace "urn:test:m";
+  prefix m;
+
+  container c { leaf x { type string; } }
+  deviation "/m:c/m:x" { deviate merge { } }
+}

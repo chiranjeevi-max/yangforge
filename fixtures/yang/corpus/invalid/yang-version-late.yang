@@ -1,0 +1,5 @@
+module m {
+  namespace "urn:test:m";
+  yang-version 1.1;
+  prefix m;
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/deviate-bad.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "invalid_argument",
+  "line": 7,
+  "column": 34,
+  "clause": "RFC 7950 §7.20.3.2",
+  "note": "deviate is not one of the four values."
+}

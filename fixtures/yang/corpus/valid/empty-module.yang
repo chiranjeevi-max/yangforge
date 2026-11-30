@@ -1,0 +1,4 @@
+module empty-module {
+  namespace "urn:yangforge:empty";
+  prefix empty;
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/presence.yang",
+  "kind": "valid",
+  "module": "presence",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.5.1",
+  "note": "A presence container."
+}

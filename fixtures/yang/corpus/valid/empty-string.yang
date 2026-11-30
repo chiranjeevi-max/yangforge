@@ -1,0 +1,15 @@
+module empty-string {
+  yang-version 1.1;
+  namespace "urn:yangforge:empty-string";
+  prefix es;
+
+  description "";
+
+  container c {
+    leaf x {
+      type string;
+      default "";
+      units "";
+    }
+  }
+}

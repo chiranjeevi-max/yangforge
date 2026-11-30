@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/duplicate-type.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "duplicate_substatement",
+  "line": 8,
+  "column": 5,
+  "clause": "RFC 7950 §7.6.1",
+  "note": "A second type under one leaf."
+}

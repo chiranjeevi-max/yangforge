@@ -1,0 +1,18 @@
+module features {
+  yang-version 1.1;
+  namespace "urn:yangforge:features";
+  prefix f;
+
+  feature fast-path;
+  feature slow-path {
+    if-feature "fast-path";
+  }
+
+  container c {
+    if-feature "fast-path and not slow-path";
+    leaf x {
+      type string;
+      if-feature "slow-path or fast-path";
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/module-belongs-to.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "statement_not_allowed",
+  "line": 5,
+  "column": 3,
+  "clause": "RFC 7950 §7.1",
+  "note": "A module header cannot contain belongs-to."
+}

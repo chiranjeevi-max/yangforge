@@ -1,0 +1,5 @@
+submodule s {
+  yang-version 1.1;
+  prefix s;
+  belongs-to parent { prefix p; }
+}

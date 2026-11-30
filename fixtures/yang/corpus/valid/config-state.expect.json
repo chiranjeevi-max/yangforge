@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/config-state.yang",
+  "kind": "valid",
+  "module": "partitions",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.21.1",
+  "note": "Config and state containers with mandatory and default."
+}

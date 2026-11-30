@@ -1,0 +1,12 @@
+module presence {
+  yang-version 1.1;
+  namespace "urn:yangforge:presence";
+  prefix pr;
+
+  container service {
+    presence "Enables the service.";
+    leaf name {
+      type string;
+    }
+  }
+}

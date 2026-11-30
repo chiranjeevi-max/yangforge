@@ -1,0 +1,16 @@
+module extension-nested {
+  yang-version 1.1;
+  namespace "urn:yangforge:extension-nested";
+  prefix en;
+
+  acme:outer "one" {
+    acme:inner "two" {
+      acme:leaf "three";
+    }
+    acme:sibling "four";
+  }
+
+  container c {
+    acme:marker;
+  }
+}

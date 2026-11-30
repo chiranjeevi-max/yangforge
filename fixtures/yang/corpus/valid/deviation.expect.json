@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/deviation.yang",
+  "kind": "valid",
+  "module": "deviations",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.20.3",
+  "note": "Deviation with add, replace, delete, and not-supported."
+}

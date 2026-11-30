@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/key-leaf-when.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "key_leaf_restriction",
+  "line": 9,
+  "column": 7,
+  "clause": "RFC 7950 §7.8.2",
+  "note": "A key leaf carrying when."
+}

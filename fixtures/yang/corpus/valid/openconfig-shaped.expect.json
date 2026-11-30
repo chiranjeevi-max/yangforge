@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/openconfig-shaped.yang",
+  "kind": "valid",
+  "module": "openconfig-shaped",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "OpenConfig interfaces",
+  "note": "An OpenConfig-shaped interface tree with identities."
+}

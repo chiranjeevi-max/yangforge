@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/submodule-prefix.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "statement_not_allowed",
+  "line": 3,
+  "column": 3,
+  "clause": "RFC 7950 §7.2",
+  "note": "A submodule header takes belongs-to, not a top-level prefix."
+}

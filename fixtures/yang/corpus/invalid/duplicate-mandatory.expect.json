@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/duplicate-mandatory.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "duplicate_substatement",
+  "line": 9,
+  "column": 5,
+  "clause": "RFC 7950 §7.6.4",
+  "note": "A second mandatory under one leaf."
+}

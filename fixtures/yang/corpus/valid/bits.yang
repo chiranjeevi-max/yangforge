@@ -1,0 +1,17 @@
+module bitfields {
+  yang-version 1.1;
+  namespace "urn:yangforge:bitfields";
+  prefix bf;
+
+  leaf flags {
+    type bits {
+      bit urgent {
+        position 0;
+      }
+      bit encrypted {
+        position 1;
+      }
+      bit compressed;
+    }
+  }
+}

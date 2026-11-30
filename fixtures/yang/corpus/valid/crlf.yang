@@ -1,0 +1,8 @@
+module crlf {
+  yang-version 1.1;
+  namespace "urn:yangforge:crlf";
+  prefix crlf;
+
+  description "line one
+               line two";
+}

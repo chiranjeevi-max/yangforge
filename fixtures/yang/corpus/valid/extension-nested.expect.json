@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/extension-nested.yang",
+  "kind": "valid",
+  "module": "extension-nested",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.17.2",
+  "note": "Nested prefixed statements and a prefixed statement with no argument."
+}

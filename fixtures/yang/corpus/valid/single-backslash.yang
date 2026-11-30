@@ -1,0 +1,8 @@
+module single-backslash {
+  yang-version 1.1;
+  namespace "urn:yangforge:single-backslash";
+  prefix sb;
+
+  description 'regex: \d+\.\d+ and a quote " here';
+  reference 'no escape processing: \n stays two characters';
+}

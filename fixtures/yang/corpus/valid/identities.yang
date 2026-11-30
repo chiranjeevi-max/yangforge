@@ -1,0 +1,15 @@
+module identities {
+  yang-version 1.1;
+  namespace "urn:yangforge:identities";
+  prefix id;
+
+  identity crypto;
+  identity hash {
+    base crypto;
+  }
+  identity sha256 {
+    base hash;
+    base crypto;
+    description "Multiple bases are allowed in YANG 1.1.";
+  }
+}

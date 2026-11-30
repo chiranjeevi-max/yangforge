@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/fraction-digits-19.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "invalid_argument",
+  "line": 6,
+  "column": 45,
+  "clause": "RFC 7950 §9.3.4",
+  "note": "fraction-digits above the range."
+}

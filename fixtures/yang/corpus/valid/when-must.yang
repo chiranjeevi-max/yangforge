@@ -1,0 +1,17 @@
+module constraints {
+  yang-version 1.1;
+  namespace "urn:yangforge:constraints";
+  prefix con;
+
+  container c {
+    leaf enabled {
+      type boolean;
+      default "false";
+    }
+    leaf detail {
+      when "../enabled = 'true'";
+      type string;
+      must "string-length(.) <= 64";
+    }
+  }
+}

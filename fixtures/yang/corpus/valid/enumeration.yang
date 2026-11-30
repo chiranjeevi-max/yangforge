@@ -1,0 +1,24 @@
+module enumerations {
+  yang-version 1.1;
+  namespace "urn:yangforge:enumerations";
+  prefix en;
+
+  typedef mode {
+    type enumeration {
+      enum active;
+      enum standby {
+        value 10;
+        description "Warm standby.";
+      }
+      enum disabled {
+        value 20;
+      }
+    }
+    default active;
+  }
+
+  leaf current {
+    type mode;
+    default standby;
+  }
+}

@@ -1,0 +1,7 @@
+module escapes {
+  yang-version 1.1;
+  namespace "urn:yangforge:escapes";
+  prefix esc;
+
+  description "tab:\there\nquote:\"here\"\nbackslash:\\done";
+}

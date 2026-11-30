@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/ranges.yang",
+  "kind": "valid",
+  "module": "ranges",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.2.4",
+  "note": "Multiple range intervals over signed and unsigned integers."
+}

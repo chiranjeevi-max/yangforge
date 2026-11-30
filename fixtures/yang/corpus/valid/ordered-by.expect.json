@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/ordered-by.yang",
+  "kind": "valid",
+  "module": "ordering",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.7.7",
+  "note": "ordered-by on a list and a leaf-list."
+}

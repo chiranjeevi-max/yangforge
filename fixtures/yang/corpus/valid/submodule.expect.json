@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/submodule.yang",
+  "kind": "valid",
+  "module": "shared-types",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.2",
+  "note": "A submodule with belongs-to and a typedef."
+}

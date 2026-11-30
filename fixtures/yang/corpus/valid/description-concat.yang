@@ -1,0 +1,12 @@
+module description-concat {
+  yang-version 1.1;
+  namespace "urn:yangforge:concat";
+  prefix dc;
+
+  description
+    "first part "
+    // a comment between operands
+    + "second part "
+    /* block comment */
+    + "third part";
+}

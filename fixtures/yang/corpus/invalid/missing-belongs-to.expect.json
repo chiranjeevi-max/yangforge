@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/missing-belongs-to.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "missing_substatement",
+  "line": 1,
+  "column": 1,
+  "clause": "RFC 7950 §7.2.2",
+  "note": "A submodule with no belongs-to."
+}

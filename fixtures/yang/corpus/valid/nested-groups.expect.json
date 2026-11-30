@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/nested-groups.yang",
+  "kind": "valid",
+  "module": "nested-groups",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.12.3",
+  "note": "Nested typedefs, groupings, and uses."
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/module-no-name.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "missing_argument",
+  "line": 1,
+  "column": 8,
+  "clause": "RFC 7950 §7.1",
+  "note": "The module keyword has no name."
+}

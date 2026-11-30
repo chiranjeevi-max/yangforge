@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/quoted-keyword.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "expected_keyword",
+  "line": 6,
+  "column": 3,
+  "clause": "RFC 7950 §14",
+  "note": "A quoted string where a keyword is required."
+}

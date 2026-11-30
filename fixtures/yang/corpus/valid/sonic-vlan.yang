@@ -1,0 +1,30 @@
+module sonic-vlan {
+  yang-version 1.1;
+  namespace "urn:sonic:vlan";
+  prefix svlan;
+
+  container sonic-vlan {
+    container VLAN {
+      list VLAN_LIST {
+        key "vlan_name";
+        leaf vlan_name {
+          type string {
+            pattern "Vlan[0-9]+";
+          }
+        }
+        leaf vlan_id {
+          type uint16 {
+            range "1..4094";
+          }
+        }
+        leaf description {
+          type string;
+        }
+        leaf-list members {
+          type string;
+          ordered-by user;
+        }
+      }
+    }
+  }
+}

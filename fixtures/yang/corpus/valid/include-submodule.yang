@@ -1,0 +1,13 @@
+module includes {
+  yang-version 1.1;
+  namespace "urn:yangforge:includes";
+  prefix inc;
+
+  include includes-part;
+
+  container c {
+    leaf x {
+      type string;
+    }
+  }
+}

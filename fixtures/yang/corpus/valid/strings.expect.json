@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/strings.yang",
+  "kind": "valid",
+  "module": "strings",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.4.5",
+  "note": "Length, pattern, and modifier invert-match."
+}

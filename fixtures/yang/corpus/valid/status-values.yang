@@ -1,0 +1,22 @@
+module statuses {
+  yang-version 1.1;
+  namespace "urn:yangforge:statuses";
+  prefix st;
+
+  feature current-feature {
+    status current;
+  }
+  feature deprecated-feature {
+    status deprecated;
+  }
+  identity old {
+    status obsolete;
+  }
+  container c {
+    status current;
+    leaf x {
+      type string;
+      status deprecated;
+    }
+  }
+}

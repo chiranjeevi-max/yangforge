@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/leafref.yang",
+  "kind": "valid",
+  "module": "leafrefs",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.9",
+  "note": "A leafref with path and require-instance false."
+}

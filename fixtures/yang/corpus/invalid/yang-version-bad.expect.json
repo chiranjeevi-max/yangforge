@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/yang-version-bad.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "invalid_argument",
+  "line": 2,
+  "column": 16,
+  "clause": "RFC 7950 §7.1.1",
+  "note": "An unsupported yang-version value."
+}

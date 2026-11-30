@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/union-type-wrong-type.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "statement_not_allowed",
+  "line": 6,
+  "column": 26,
+  "clause": "RFC 7950 §9.12",
+  "note": "A member type outside union."
+}

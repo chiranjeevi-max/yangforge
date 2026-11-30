@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/minimal.yang",
+  "kind": "valid",
+  "module": "minimal",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.1",
+  "note": "A module with one container and one leaf."
+}

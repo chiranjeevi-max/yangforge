@@ -1,0 +1,15 @@
+// leading line comment
+module comments {
+  yang-version 1.1;
+  /* block comment
+     with a /* nested opener that is content */
+  namespace "urn:yangforge:comments";
+  prefix c; // trailing comment
+
+  container c {
+    leaf x {
+      type string; /* inline */
+    }
+  }
+}
+// trailing line comment

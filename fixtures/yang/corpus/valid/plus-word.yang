@@ -1,0 +1,10 @@
+module plus-word {
+  yang-version 1.1;
+  namespace "urn:yangforge:plus-word";
+  prefix pw;
+
+  leaf expression {
+    type string;
+    default a+b+c;
+  }
+}

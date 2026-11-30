@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/long-identifier.yang",
+  "kind": "valid",
+  "module": "long-identifier",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §6.2",
+  "note": "A 64-character identifier."
+}

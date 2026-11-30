@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/bits.yang",
+  "kind": "valid",
+  "module": "bitfields",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §9.7",
+  "note": "Bits with explicit and automatic positions."
+}

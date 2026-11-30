@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/module-name-number.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "invalid_argument",
+  "line": 1,
+  "column": 8,
+  "clause": "RFC 7950 §6.2",
+  "note": "A module name that starts with a digit."
+}

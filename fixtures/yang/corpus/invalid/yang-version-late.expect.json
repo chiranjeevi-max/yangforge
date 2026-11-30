@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/yang-version-late.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "yang_version_not_first",
+  "line": 3,
+  "column": 3,
+  "clause": "RFC 7950 §7.1.1",
+  "note": "yang-version after namespace."
+}

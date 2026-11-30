@@ -1,0 +1,18 @@
+module multiline {
+  yang-version 1.1;
+  namespace "urn:yangforge:multiline";
+  prefix ml;
+
+  description
+    "This is a long
+     description with
+       an indented line.";
+
+  container c {
+    leaf text {
+      type string;
+      description "first line
+                   second line";
+    }
+  }
+}

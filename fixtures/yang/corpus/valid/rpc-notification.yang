@@ -1,0 +1,45 @@
+module operations {
+  yang-version 1.1;
+  namespace "urn:yangforge:operations";
+  prefix op;
+
+  container c {
+    action ping {
+      input {
+        leaf target {
+          type string;
+        }
+      }
+      output {
+        leaf rtt {
+          type uint32;
+        }
+      }
+    }
+    notification alarm {
+      leaf severity {
+        type uint8;
+      }
+    }
+  }
+
+  rpc reboot {
+    input {
+      leaf delay {
+        type uint16;
+        default "0";
+      }
+    }
+    output {
+      leaf accepted {
+        type boolean;
+      }
+    }
+  }
+
+  notification boot {
+    leaf image {
+      type string;
+    }
+  }
+}

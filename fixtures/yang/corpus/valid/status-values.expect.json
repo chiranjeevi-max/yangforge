@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/status-values.yang",
+  "kind": "valid",
+  "module": "statuses",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.21.2",
+  "note": "current, deprecated, and obsolete status values."
+}

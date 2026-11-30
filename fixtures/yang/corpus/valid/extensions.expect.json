@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/extensions.yang",
+  "kind": "valid",
+  "module": "extensions",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.17",
+  "note": "A defined extension and opaque prefixed statements."
+}

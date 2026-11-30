@@ -1,0 +1,53 @@
+module sonic-acl {
+  yang-version 1.1;
+  namespace "urn:sonic:acl";
+  prefix sacl;
+
+  container sonic-acl {
+    container ACL_TABLE {
+      list ACL_TABLE_LIST {
+        key "aclname";
+        leaf aclname {
+          type string;
+        }
+        leaf policy {
+          type enumeration {
+            enum L3;
+            enum L3V6;
+            enum MIRROR;
+          }
+        }
+        leaf-list ports {
+          type string;
+        }
+      }
+    }
+    container ACL_RULE {
+      list ACL_RULE_LIST {
+        key "aclname rule_name";
+        leaf aclname {
+          type string;
+        }
+        leaf rule_name {
+          type string;
+        }
+        leaf priority {
+          type uint32;
+        }
+        leaf packet_action {
+          type enumeration {
+            enum permit;
+            enum deny;
+            enum redirect;
+          }
+        }
+        leaf src_ip {
+          type string;
+        }
+        leaf dst_ip {
+          type string;
+        }
+      }
+    }
+  }
+}

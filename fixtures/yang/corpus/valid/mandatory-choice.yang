@@ -1,0 +1,21 @@
+module mandatory-choice {
+  yang-version 1.1;
+  namespace "urn:yangforge:mandatory-choice";
+  prefix mc;
+
+  container c {
+    choice mode {
+      mandatory true;
+      case active {
+        leaf interval {
+          type uint16;
+        }
+      }
+      case passive {
+        leaf timeout {
+          type uint16;
+        }
+      }
+    }
+  }
+}

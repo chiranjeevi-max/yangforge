@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/unexpected-body.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "unexpected_body",
+  "line": 6,
+  "column": 37,
+  "clause": "RFC 7950 §7.21.1",
+  "note": "A leaf-only keyword with a body."
+}

@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "invalid/unknown-keyword-root.yang",
+  "kind": "invalid",
+  "module": null,
+  "class": "unknown_keyword",
+  "line": 6,
+  "column": 3,
+  "clause": "RFC 7950 §14",
+  "note": "An unknown keyword at the module body."
+}

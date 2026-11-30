@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/rpc-notification.yang",
+  "kind": "valid",
+  "module": "operations",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.14",
+  "note": "rpc, action, input, output, and notification."
+}

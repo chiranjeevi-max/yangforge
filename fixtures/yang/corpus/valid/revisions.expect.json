@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/revisions.yang",
+  "kind": "valid",
+  "module": "revisions",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.1.9",
+  "note": "Two revisions and a revision-date import."
+}
