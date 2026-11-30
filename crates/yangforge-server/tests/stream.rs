@@ -9,12 +9,13 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tower::ServiceExt;
 use yangforge_server::{AppState, Config, router};
 
 struct TestApp {
-    _state: AppState,
+    state: AppState,
     app: axum::Router,
 }
 
@@ -32,7 +33,7 @@ fn test_app() -> TestApp {
     };
     let state = AppState::load(config).expect("state");
     let app = router(state.clone());
-    TestApp { _state: state, app }
+    TestApp { state, app }
 }
 
 async fn post(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -316,6 +317,225 @@ fn a_counter_samples_from_the_clock_start_not_the_epoch() {
             samples,
             vec![110_000, 120_000, 130_000],
             "one sample per 100 ms of clock time: {text}"
+        );
+    });
+}
+
+#[test]
+fn a_closed_subscription_frees_its_slot() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        for _ in 0..64 {
+            let (status, body) = subscribe(
+                &test.app,
+                json!({"subscription": [{
+                    "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                    "mode": "SAMPLE",
+                    "sample_interval": 100
+                }]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let id = body["subscription"].as_str().expect("id").to_string();
+            let subscription = {
+                let map = test
+                    .state
+                    .inner
+                    .subscriptions
+                    .lock()
+                    .expect("subscription map");
+                map.get(&id).cloned().expect("subscription")
+            };
+            subscription.lock().expect("subscription").total_events = 1_000_000;
+        }
+        let (status, body) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 100})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        {
+            let map = test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map");
+            assert_eq!(map.len(), 64);
+            for subscription in map.values() {
+                let sub = subscription.lock().expect("subscription");
+                assert_eq!(
+                    sub.closed.as_ref().map(|close| close.code),
+                    Some("stream_event_limit")
+                );
+            }
+        }
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                "mode": "ON_CHANGE"
+            }]}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a closed subscription must release its slot: {body}"
+        );
+        assert_eq!(
+            test.state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map")
+                .len(),
+            1
+        );
+    });
+}
+
+#[test]
+fn an_expired_subscription_is_closed_and_reaped() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                "mode": "ON_CHANGE"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let expiry = body["expiry_tick"].as_u64().expect("expiry tick");
+        assert_eq!(expiry, test.state.tick().saturating_add(3_600_000));
+        let subscription = {
+            let map = test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map");
+            map.get(&id).cloned().expect("subscription")
+        };
+        subscription.lock().expect("subscription").expiry_tick = test.state.tick();
+        let (status, body) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 10})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            subscription
+                .lock()
+                .expect("subscription")
+                .closed
+                .as_ref()
+                .map(|close| close.code),
+            Some("stream_expired")
+        );
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                "mode": "ON_CHANGE"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            !test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map")
+                .contains_key(&id),
+            "the expired subscription is gone"
+        );
+    });
+}
+
+#[test]
+fn a_disconnected_reader_keeps_the_subscription_for_reconnect() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                "mode": "ON_CHANGE"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let response = events_request(&test.app, &id, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        drop(response);
+        let map = test
+            .state
+            .inner
+            .subscriptions
+            .lock()
+            .expect("subscription map");
+        let subscription = map.get(&id).expect("the ring stays for a reconnect");
+        assert!(
+            !subscription
+                .lock()
+                .expect("subscription")
+                .reader
+                .load(Ordering::Acquire)
+        );
+    });
+}
+
+#[test]
+fn ending_the_reader_of_a_closed_subscription_releases_the_slot() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                "mode": "SAMPLE",
+                "sample_interval": 100
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let subscription = {
+            let map = test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map");
+            map.get(&id).cloned().expect("subscription")
+        };
+        subscription.lock().expect("subscription").total_events = 1_000_000;
+        let (status, body) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 100})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            subscription
+                .lock()
+                .expect("subscription")
+                .closed
+                .as_ref()
+                .map(|close| close.code),
+            Some("stream_event_limit")
+        );
+        let response = events_request(&test.app, &id, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        drop(response);
+        assert!(
+            !test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map")
+                .contains_key(&id),
+            "ending a closed stream must release the slot"
         );
     });
 }

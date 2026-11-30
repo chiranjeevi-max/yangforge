@@ -118,6 +118,8 @@ pub struct Subscription {
     pub last_values: BTreeMap<String, Vec<yangforge_core::gnmi::Rendered>>,
     /// Tick of the last emitted event.
     pub last_event_tick: u64,
+    /// Tick after which the subscription is expired.
+    pub expiry_tick: u64,
     /// Last emitted interval ordinal per subscription path.
     pub last_sample_ordinal: BTreeMap<String, u64>,
     /// Wakes the SSE writer.
@@ -128,7 +130,8 @@ pub struct Subscription {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamClose {
     /// `stream_gap`, `stream_overflow`, `stream_rate_limit`,
-    /// `stream_event_limit`, `stream_consumed`, or `subscription_too_large`.
+    /// `stream_event_limit`, `stream_expired`, `stream_consumed`, or
+    /// `subscription_too_large`.
     pub code: &'static str,
     /// Human-readable message.
     pub message: String,

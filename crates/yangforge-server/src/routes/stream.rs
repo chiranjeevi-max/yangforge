@@ -31,6 +31,8 @@ const CHANNEL: usize = 1_024;
 const EVENT_LIMIT: u64 = 1_000_000;
 /// The maximum value bytes for one subscription path.
 const VALUE_LIMIT: usize = 8 * 1024;
+/// Ten hours of 10 ms ticks, the lifetime pinned in the subscribe response.
+const EXPIRY_TICKS: u64 = 3_600_000;
 
 /// `POST /api/gnmi/subscribe`.
 pub async fn subscribe(State(state): State<AppState>, body: JsonBody) -> Response {
@@ -41,18 +43,6 @@ pub async fn subscribe(State(state): State<AppState>, body: JsonBody) -> Respons
 }
 
 fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    {
-        let map = match state.inner.subscriptions.lock() {
-            Ok(map) => map,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if map.len() >= 64 {
-            return Err(
-                ApiError::limit("subscription_limit: 64 subscriptions already exist")
-                    .with_details(json!({"class": "subscription_limit", "limit": 64})),
-            );
-        }
-    }
     let prefix = match body.get("prefix").and_then(Value::as_str) {
         Some(text) if !text.is_empty() => Some(parse_one(text)?),
         _ => None,
@@ -162,6 +152,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         reader: AtomicBool::new(false),
         last_values: BTreeMap::new(),
         last_event_tick: state.tick(),
+        expiry_tick: state.tick().saturating_add(EXPIRY_TICKS),
         last_sample_ordinal: BTreeMap::new(),
         notify,
     };
@@ -200,6 +191,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     }
     let history_start_seq = subscription.history_start_seq;
     let first_seq = subscription.seq;
+    let expiry_tick = subscription.expiry_tick;
     let mode_list: Vec<Value> = validated
         .paths
         .iter()
@@ -214,13 +206,19 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         })
         .collect();
     let arc = Arc::new(std::sync::Mutex::new(subscription));
-    match state.inner.subscriptions.lock() {
-        Ok(mut map) => {
-            map.insert(id.clone(), arc);
+    {
+        let mut map = lock_subscriptions(&state);
+        // The cap is checked after expired and closed subscriptions release
+        // their slots, and the check and insert share one lock scope so a
+        // concurrent burst cannot exceed the cap.
+        reap_subscriptions(&mut map, state.tick(), true);
+        if map.len() >= 64 {
+            return Err(
+                ApiError::limit("subscription_limit: 64 subscriptions already exist")
+                    .with_details(json!({"class": "subscription_limit", "limit": 64})),
+            );
         }
-        Err(poisoned) => {
-            poisoned.into_inner().insert(id.clone(), arc);
-        }
+        map.insert(id.clone(), arc);
     }
     Ok(json!({
         "transport": "sse-sim",
@@ -230,9 +228,74 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         "paths": mode_list,
         "first_seq": first_seq,
         "history_start_seq": history_start_seq,
-        "expiry_tick": state.tick().saturating_add(3_600_000),
+        "expiry_tick": expiry_tick,
         "transport_note": "gNMI-shaped JSON over Server-Sent Events",
     }))
+}
+
+/// The subscription map, behind one lock so the cap check, reaping, and insert
+/// are atomic.
+type SubscriptionMap = BTreeMap<String, Arc<std::sync::Mutex<Subscription>>>;
+
+fn lock_subscriptions(state: &AppState) -> std::sync::MutexGuard<'_, SubscriptionMap> {
+    match state.inner.subscriptions.lock() {
+        Ok(map) => map,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn lock_subscription(
+    subscription: &Arc<std::sync::Mutex<Subscription>>,
+) -> std::sync::MutexGuard<'_, Subscription> {
+    match subscription.lock() {
+        Ok(sub) => sub,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Ends one subscription, waking its reader so the typed close is delivered.
+fn close_subscription(
+    subscription: &mut Subscription,
+    code: &'static str,
+    message: String,
+    detail: Value,
+) {
+    if subscription.closed.is_some() {
+        return;
+    }
+    subscription.closed = Some(StreamClose {
+        code,
+        message,
+        detail,
+    });
+    let _ = subscription.notify.send(());
+}
+
+/// Expires subscriptions past their pinned expiry tick.
+///
+/// With `remove_closed` the map releases every ended or expired subscription
+/// so its slot can be reused; a reader that already holds the `Arc` can still
+/// deliver the close.
+fn reap_subscriptions(map: &mut SubscriptionMap, tick: u64, remove_closed: bool) {
+    let mut reap = Vec::new();
+    for (id, subscription) in map.iter() {
+        let mut sub = lock_subscription(subscription);
+        if sub.closed.is_none() && tick >= sub.expiry_tick {
+            let expiry = sub.expiry_tick;
+            close_subscription(
+                &mut sub,
+                "stream_expired",
+                "the subscription reached its expiry tick".to_string(),
+                json!({"expiry_tick": expiry, "tick": tick}),
+            );
+        }
+        if remove_closed && sub.closed.is_some() {
+            reap.push(id.clone());
+        }
+    }
+    for id in reap {
+        map.remove(&id);
+    }
 }
 
 fn parse_one(text: &str) -> Result<GnmiPath, ApiError> {
@@ -392,11 +455,12 @@ fn push_event(
         return;
     }
     if subscription.total_events >= EVENT_LIMIT {
-        subscription.closed = Some(StreamClose {
-            code: "stream_event_limit",
-            message: format!("subscription reached {EVENT_LIMIT} events"),
-            detail: json!({"events": subscription.total_events}),
-        });
+        close_subscription(
+            subscription,
+            "stream_event_limit",
+            format!("subscription reached {EVENT_LIMIT} events"),
+            json!({"events": subscription.total_events}),
+        );
         return;
     }
     subscription.seq = subscription.seq.saturating_add(1);
@@ -412,11 +476,12 @@ fn push_event(
         reason: emit.reason,
     };
     if event.value_bytes() > VALUE_LIMIT {
-        subscription.closed = Some(StreamClose {
-            code: "subscription_too_large",
-            message: format!("one event exceeds the {VALUE_LIMIT}-byte value bound"),
-            detail: json!({"bytes": event.value_bytes(), "limit": VALUE_LIMIT}),
-        });
+        close_subscription(
+            subscription,
+            "subscription_too_large",
+            format!("one event exceeds the {VALUE_LIMIT}-byte value bound"),
+            json!({"bytes": event.value_bytes(), "limit": VALUE_LIMIT}),
+        );
         return;
     }
     let event = Arc::new(event);
@@ -430,14 +495,15 @@ fn push_event(
     subscription.ring.push_back(Arc::clone(&event));
     if subscription.channel.len() >= CHANNEL {
         subscription.dropped = subscription.dropped.saturating_add(1);
-        subscription.closed = Some(StreamClose {
-            code: "stream_overflow",
-            message: "the SSE writer is stalled; the channel is full".to_string(),
-            detail: json!({
+        close_subscription(
+            subscription,
+            "stream_overflow",
+            "the SSE writer is stalled; the channel is full".to_string(),
+            json!({
                 "dropped": subscription.dropped,
                 "channel": CHANNEL,
             }),
-        });
+        );
         return;
     }
     subscription.channel.push_back(event);
@@ -453,15 +519,9 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
     let datastore = state.datastore();
     let state_store = state.state_store();
     let now = state.now_ns();
-    let map = match state.inner.subscriptions.lock() {
-        Ok(map) => map,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let map = lock_subscriptions(state);
     for subscription in map.values() {
-        let mut sub = match subscription.lock() {
-            Ok(sub) => sub,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut sub = lock_subscription(subscription);
         if sub.closed.is_some() {
             continue;
         }
@@ -531,15 +591,10 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
     let elapsed = elapsed_ms(now);
     let datastore = state.datastore();
     let state_store = state.state_store();
-    let map = match state.inner.subscriptions.lock() {
-        Ok(map) => map,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut map = lock_subscriptions(state);
+    reap_subscriptions(&mut map, state.tick(), false);
     for subscription in map.values() {
-        let mut sub = match subscription.lock() {
-            Ok(sub) => sub,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut sub = lock_subscription(subscription);
         if sub.closed.is_some() {
             continue;
         }
@@ -661,10 +716,7 @@ pub async fn events(
     headers: HeaderMap,
 ) -> Response {
     let subscription = {
-        let map = match state.inner.subscriptions.lock() {
-            Ok(map) => map,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let map = lock_subscriptions(&state);
         map.get(&id).cloned()
     };
     let Some(subscription) = subscription else {
@@ -680,10 +732,7 @@ pub async fn events(
                 .and_then(|value| value.parse::<u64>().ok())
         });
     {
-        let sub = match subscription.lock() {
-            Ok(sub) => sub,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let sub = lock_subscription(&subscription);
         if sub.reader.swap(true, Ordering::AcqRel) {
             return ApiError::new(
                 StatusCode::CONFLICT,
@@ -695,10 +744,7 @@ pub async fn events(
         }
     }
     let (notify, pending, gap) = {
-        let sub = match subscription.lock() {
-            Ok(sub) => sub,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let sub = lock_subscription(&subscription);
         let notify = sub.notify.subscribe();
         let mut pending = VecDeque::new();
         let mut gap = None;
@@ -724,10 +770,7 @@ pub async fn events(
         (notify, pending, gap)
     };
     let cursor = last_id.unwrap_or_else(|| {
-        let sub = match subscription.lock() {
-            Ok(sub) => sub,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let sub = lock_subscription(&subscription);
         sub.history_start_seq.saturating_sub(1)
     });
     let reader = ReaderState {
@@ -737,7 +780,9 @@ pub async fn events(
         cursor,
         gap,
         _guard: ReaderGuard {
+            id: id.clone(),
             subscription: Arc::clone(&subscription),
+            state: state.clone(),
         },
         done: false,
     };
@@ -820,16 +865,33 @@ struct ReaderState {
 }
 
 struct ReaderGuard {
+    id: String,
     subscription: Arc<std::sync::Mutex<Subscription>>,
+    state: AppState,
 }
 
 impl Drop for ReaderGuard {
     fn drop(&mut self) {
-        let sub = match self.subscription.lock() {
-            Ok(sub) => sub,
-            Err(poisoned) => poisoned.into_inner(),
+        let closed = {
+            let sub = lock_subscription(&self.subscription);
+            sub.reader.store(false, Ordering::Release);
+            sub.closed.is_some()
         };
-        sub.reader.store(false, Ordering::Release);
+        if !closed {
+            // A reader that disconnects is not a cancelled subscription: the
+            // ring stays for a `Last-Event-ID` reconnect.
+            return;
+        }
+        // The map lock is taken after the subscription lock is released: the
+        // reaper and the insert path take map then subscription, so reversing
+        // that order here would deadlock.
+        let mut map = lock_subscriptions(&self.state);
+        if map
+            .get(&self.id)
+            .is_some_and(|entry| Arc::ptr_eq(entry, &self.subscription))
+        {
+            map.remove(&self.id);
+        }
     }
 }
 
@@ -881,24 +943,16 @@ fn values_json(values: &[Rendered]) -> Value {
 /// `DELETE /api/gnmi/subscribe/{id}`.
 pub async fn cancel(State(state): State<AppState>, RoutePath(id): RoutePath<String>) -> Response {
     let removed = {
-        let mut map = match state.inner.subscriptions.lock() {
-            Ok(map) => map,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut map = lock_subscriptions(&state);
         match map.remove(&id) {
             Some(subscription) => {
-                let mut sub = match subscription.lock() {
-                    Ok(sub) => sub,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                if sub.closed.is_none() {
-                    sub.closed = Some(StreamClose {
-                        code: "cancelled",
-                        message: "the subscription was cancelled".to_string(),
-                        detail: json!({"subscription": id}),
-                    });
-                }
-                let _ = sub.notify.send(());
+                let mut sub = lock_subscription(&subscription);
+                close_subscription(
+                    &mut sub,
+                    "cancelled",
+                    "the subscription was cancelled".to_string(),
+                    json!({"subscription": id}),
+                );
                 true
             }
             None => false,
