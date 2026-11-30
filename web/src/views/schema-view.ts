@@ -591,6 +591,11 @@ export function createSchemaView(context: ViewContext): View {
     }
     renderedStart = start;
     renderedEnd = end;
+    const focused = document.activeElement;
+    const focusedIndex =
+      focused instanceof HTMLElement && mirror.contains(focused)
+        ? focused.dataset["index"] ?? null
+        : null;
     const fragment = document.createDocumentFragment();
     for (let index = start; index < end; index += 1) {
       const node = layout.nodes[index];
@@ -600,6 +605,16 @@ export function createSchemaView(context: ViewContext): View {
       fragment.append(mirrorRow(node, index));
     }
     mirrorInner.replaceChildren(fragment);
+    // A scroll-driven slice can replace the row that has focus; restore it so
+    // the roving tabindex never falls back to the document body.
+    if (focusedIndex !== null) {
+      const row = mirrorInner.querySelector<HTMLElement>(
+        `[data-index="${CSS.escape(focusedIndex)}"]`,
+      );
+      if (row !== null) {
+        focusWithoutScroll(row);
+      }
+    }
   }
 
   function updateMirrorSelection(): void {

@@ -188,6 +188,39 @@ test("VF-03: the closed inspector is inert at 1024 as well", async ({
   }
 });
 
+test("VF-03: a scroll slice keeps the focused tree row", async ({ page, isMobile }) => {
+  await page.goto("/#/schema");
+  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
+  const firstRow = page.locator(".schema-view .tree-row").first();
+  await firstRow.focus();
+  if (isMobile) {
+    await page.keyboard.press("*");
+  } else {
+    await page.getByRole("button", { name: "expand", exact: true }).click();
+  }
+  if (await page.locator(".outline-toggle").isVisible()) {
+    await page.locator(".outline-toggle").click();
+  }
+  await expect(page.locator(".schema-outline")).toBeVisible();
+  const row = page.locator(".schema-view .tree-row").nth(5);
+  await row.focus();
+  const index = await row.getAttribute("data-index");
+  expect(index).not.toBeNull();
+  await page.evaluate(() => {
+    const mirror = document.querySelector(".tree-mirror");
+    if (mirror !== null) {
+      mirror.scrollTop += 22;
+      mirror.dispatchEvent(new Event("scroll"));
+    }
+  });
+  await page.waitForTimeout(150);
+  const focused = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement ? active.dataset["index"] ?? null : null;
+  });
+  expect(focused).toBe(index);
+});
+
 test("VF-04: wide tables scroll from the keyboard and pin their key column", async ({
   page,
   isMobile,
