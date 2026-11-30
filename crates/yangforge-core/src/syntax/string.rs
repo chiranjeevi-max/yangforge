@@ -110,7 +110,7 @@ fn strip_indent(line: &str, quote_column: u32) -> String {
         match ch {
             ' ' => stripped = stripped.saturating_add(1),
             '\t' => {
-                let width = 8u32.saturating_sub(stripped % 8);
+                let width = 8u32;
                 let remaining = quote_column.saturating_sub(stripped);
                 if width <= remaining {
                     stripped = stripped.saturating_add(width);
@@ -191,6 +191,11 @@ mod tests {
     fn a_tab_past_the_quote_column_keeps_its_remainder() {
         let raw = "\n\tindented";
         assert_eq!(normalize_double(raw, 5), "\n   indented");
+    }
+
+    #[test]
+    fn a_tab_in_the_indent_counts_as_eight_spaces() {
+        assert_eq!(normalize_double("a\n  \t  b", 9), "a\n   b");
     }
 
     #[test]

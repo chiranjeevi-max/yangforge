@@ -30,6 +30,24 @@ fn tabs_in_the_indent_expand_to_eight_columns() {
 }
 
 #[test]
+fn a_tab_in_the_examined_indent_counts_as_eight_spaces() {
+    assert_eq!(normalize_double("a\n  \t  b", 9), "a\n   b");
+    let source = "module m {\n  yang-version 1.1;\n  namespace \"u\";\n  prefix m;\n  contact \"a\n  \t  b\";\n}\n";
+    let report = parse_module("m.yang", source);
+    assert!(report.is_ok(), "{:?}", report.diagnostics());
+    let Some(module) = report.module() else {
+        return;
+    };
+    assert_eq!(
+        module
+            .root
+            .child(Keyword::Contact)
+            .and_then(|statement| statement.argument()),
+        Some("a\n b")
+    );
+}
+
+#[test]
 fn all_four_escapes_are_substituted() {
     assert_eq!(normalize_double(r#"a\tb\nc\"d\\e"#, 1), "a\tb\nc\"d\\e");
 }

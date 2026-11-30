@@ -44,7 +44,7 @@ A module is UTF-8 without a BOM, at most 4 MiB; the whole load is at most 256 mo
 | identifier | `[A-Za-z_][A-Za-z0-9_.-]*`, at most 64 characters | longer, or starting with a digit |
 | keyword | an identifier, or `prefix:identifier` for an extension statement | a second colon |
 
-Spans are byte offsets plus 1-based line and column; a tab advances the column to the next multiple of 8, and the same width is used by the string-indentation rule. Errors are capped at 200 per module and 1,000 per compile, each cap recorded as `truncated` with the total.
+Spans are byte offsets plus 1-based line and column; a tab in the source advances the column to the next multiple of 8, while a tab in the whitespace examined by the string-indentation rule counts as eight spaces (RFC 7950 §6.1.3). Errors are capped at 200 per module and 1,000 per compile, each cap recorded as `truncated` with the total.
 ### 3.2 Statement forms
 ```
 module    = "module" identifier "{" *statement "}"
