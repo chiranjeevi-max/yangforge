@@ -89,6 +89,12 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose -p yangforge -f docker/compose.yaml down -v --remove-orphans
+      - name: Verify teardown
+        if: always()
+        run: |
+          test -z "$(docker ps -a --format '{{.Names}}' | grep '^yangforge[-_]' || true)"
+          test -z "$(docker network ls --format '{{.Name}}' | grep '^yangforge' || true)"
+          test -z "$(docker volume ls --format '{{.Name}}' | grep '^yangforge_' || true)"
 
   e2e:
     name: Playwright and axe
