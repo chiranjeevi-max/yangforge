@@ -1832,6 +1832,13 @@
       "fnv1a64": "acb3acfb8db971b6",
       "module": "stress-1000",
       "revision": null
+    },
+    {
+      "path": "config_db/large-12k.json",
+      "bytes": 756902,
+      "fnv1a64": "c00ba565e0ce9b1e",
+      "module": null,
+      "revision": null
     }
   ]
 }

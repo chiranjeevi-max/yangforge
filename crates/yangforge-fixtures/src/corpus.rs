@@ -307,13 +307,23 @@ fn build_index(
         })
         .collect();
     let stress = stress_bytes();
-    let generated = vec![IndexFile {
-        path: STRESS_PATH.to_string(),
-        bytes: u64::try_from(stress.len()).unwrap_or(u64::MAX),
-        fnv1a64: fnv_hex(&stress),
-        module: Some("stress-1000".to_string()),
-        revision: None,
-    }];
+    let snapshot = crate::snapshots::large();
+    let generated = vec![
+        IndexFile {
+            path: STRESS_PATH.to_string(),
+            bytes: u64::try_from(stress.len()).unwrap_or(u64::MAX),
+            fnv1a64: fnv_hex(&stress),
+            module: Some("stress-1000".to_string()),
+            revision: None,
+        },
+        IndexFile {
+            path: "config_db/large-12k.json".to_string(),
+            bytes: u64::try_from(snapshot.len()).unwrap_or(u64::MAX),
+            fnv1a64: fnv_hex(snapshot.as_bytes()),
+            module: None,
+            revision: None,
+        },
+    ];
     Ok(CorpusIndex {
         format: INDEX_FORMAT.to_string(),
         cases: index_cases,
