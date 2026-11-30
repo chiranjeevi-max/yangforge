@@ -134,7 +134,14 @@ function rank(needle: string, label: string): number {
 }
 
 function toCandidate(node: SchemaNodeRow): PathCandidate {
-  const detail = node.type === null ? node.kind : `${node.kind} \u00b7 ${node.type}`;
+  // A list cannot be walked as a path step without its key; name it here so
+  // the row is actionable before the user types the opening bracket.
+  const keyHint = node.kind === "list" && node.keys.length > 0
+    ? ` \u00b7 [${node.keys.join(", ")}]`
+    : "";
+  const detail = node.type === null
+    ? `${node.kind}${keyHint}`
+    : `${node.kind} \u00b7 ${node.type}${keyHint}`;
   return {
     path: node.gnmi_path,
     label: node.name,

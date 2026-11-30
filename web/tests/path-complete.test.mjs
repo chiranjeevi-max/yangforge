@@ -48,6 +48,13 @@ test("a trailing slash lists children and a typed segment filters them", () => {
   assert.equal(filtered[0].path, "sonic-port:/sonic-port/PORT/PORT_LIST");
 });
 
+test("a list row names the key the path step requires", () => {
+  const children = completePath(index, "sonic-port:/sonic-port/PORT/");
+  assert.equal(children[0]?.detail, "list \u00b7 [name]");
+  const vlans = completePath(index, "sonic-vlan:/sonic-vlan/VLAN/");
+  assert.equal(vlans[0]?.detail, "list \u00b7 [VLAN_NAME]");
+});
+
 test("an open bracket lists key names with an opening value", () => {
   const keys = completePath(index, "sonic-port:/sonic-port/PORT/PORT_LIST[");
   assert.equal(keys.length, 1);

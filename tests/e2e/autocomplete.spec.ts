@@ -17,6 +17,9 @@ test("completes an origin, a child, and resolves the chosen path", async ({ page
 
   await input.fill("sonic-port:/sonic-port/PORT/");
   await expect(options.filter({ hasText: "PORT_LIST" }).first()).toBeVisible();
+  await expect(
+    options.filter({ hasText: "PORT_LIST" }).first().locator(".combo-detail"),
+  ).toHaveText("list \u00b7 [name]");
   await page.keyboard.press("Enter");
   await expect(input).toHaveValue("sonic-port:/sonic-port/PORT/PORT_LIST");
   await expect(page.locator("#telemetry-combo-list")).toBeHidden();
