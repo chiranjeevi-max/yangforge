@@ -346,6 +346,113 @@ module above-probe {
 }
 
 #[test]
+fn a_constraint_on_an_absent_container_is_not_evaluated_at_the_row() {
+    let text = r#"
+module absent-probe {
+  yang-version 1.1;
+  namespace "urn:absent-probe";
+  prefix ab;
+  container probe {
+    list ROWS {
+      key "name";
+      leaf name { type string; }
+      leaf text { type string; }
+      container sub {
+        must "nested = '9100'";
+        when "nested = '9100'";
+        leaf nested { type string; }
+      }
+    }
+  }
+}
+"#;
+    let schema = match compile(
+        &[LoadUnit {
+            filename: "absent-probe.yang".to_string(),
+            text: text.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(compiled) => compiled.schema,
+        Err(error) => panic!("compile: {error}"),
+    };
+    let binding = Binding {
+        format: FORMAT.to_string(),
+        module: "absent-probe".to_string(),
+        table: "ROWS".to_string(),
+        schema_path: "/absent-probe:probe/ROWS".to_string(),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: BTreeMap::new(),
+        },
+        fields: [
+            ("text".to_string(), "text".to_string()),
+            ("nested".to_string(), "nested".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+        constraints: BTreeMap::<String, ConstraintSpec>::new(),
+        refs: Vec::new(),
+        rank: 10,
+    };
+    let bindings = BindingSet::new(vec![binding]).expect("bindings");
+
+    let absent_text = r#"{"ROWS": {"r1": {"text": "x"}}}"#;
+    let absent =
+        project("config_db.json", absent_text.as_bytes(), &bindings).expect("project absent");
+    let absent_report = validate(&schema, &bindings, &absent, false);
+    assert!(
+        absent_report.findings().is_empty(),
+        "an absent optional container carries no constraint to evaluate: {}",
+        absent_report.to_json()
+    );
+    assert_eq!(
+        absent_report.summary.error,
+        0,
+        "{}",
+        absent_report.to_json()
+    );
+
+    let present_text = r#"{"ROWS": {"r1": {"nested": "9000"}}}"#;
+    let present =
+        project("config_db.json", present_text.as_bytes(), &bindings).expect("project present");
+    let present_report = validate(&schema, &bindings, &present, false);
+    let sub_findings: Vec<(FindingClass, String)> = present_report
+        .findings()
+        .iter()
+        .filter(|finding| {
+            finding
+                .schema_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("/ROWS/sub"))
+        })
+        .map(|finding| (finding.class, finding.message.clone()))
+        .collect();
+    assert_eq!(
+        sub_findings,
+        vec![
+            (
+                FindingClass::MustViolation,
+                "must `nested = '9100'` is false".to_string()
+            ),
+            (
+                FindingClass::WhenViolation,
+                "when `nested = '9100'` is false".to_string()
+            ),
+        ],
+        "a present container still evaluates its own constraints: {}",
+        present_report.to_json()
+    );
+    assert_eq!(
+        present_report.summary.error,
+        2,
+        "{}",
+        present_report.to_json()
+    );
+}
+
+#[test]
 fn supported_must_and_when_are_evaluated_and_unsupported_ancestors_are_reported() {
     let schema = compile_probe();
     let bindings = BindingSet::new(vec![probe_binding()]).expect("bindings");

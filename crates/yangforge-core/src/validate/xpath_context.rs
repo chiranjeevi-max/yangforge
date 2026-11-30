@@ -156,8 +156,12 @@ impl<'a> ValidationXPath<'a> {
             .push(node);
     }
 
-    /// The instance node for a constrained schema node, walking to the nearest
-    /// materialised ancestor for a choice or case.
+    /// The instance node for a constrained schema node.
+    ///
+    /// A choice or case is not a data node, so its constraint is evaluated at
+    /// its nearest data ancestor. Every other node must have an instance
+    /// recorded for the row: walking past an absent container would evaluate
+    /// its constraint at the parent row, which RFC 7950 §8.1 does not require.
     pub(crate) fn node_for(
         &self,
         table: &str,
@@ -165,29 +169,27 @@ impl<'a> ValidationXPath<'a> {
         schema_node: u32,
         value: Option<&str>,
     ) -> Option<XNode> {
-        let mut current = Some(schema_node);
-        while let Some(id) = current {
+        let mut current = schema_node;
+        loop {
             if matches!(
-                self.schema.kind(id),
+                self.schema.kind(current),
                 Some(NodeKind::Choice | NodeKind::Case)
             ) {
-                current = data_parent(self.schema, id);
+                current = data_parent(self.schema, current)?;
                 continue;
             }
-            if let Some(nodes) = self.values.get(&(table.to_string(), key.to_string(), id)) {
-                let found = value
-                    .and_then(|value| {
-                        nodes.iter().copied().find(|node| {
-                            self.nodes.get(*node).and_then(|node| node.value.as_deref())
-                                == Some(value)
-                        })
+            let nodes = self
+                .values
+                .get(&(table.to_string(), key.to_string(), current))?;
+            let found = value
+                .and_then(|value| {
+                    nodes.iter().copied().find(|node| {
+                        self.nodes.get(*node).and_then(|node| node.value.as_deref()) == Some(value)
                     })
-                    .or_else(|| nodes.first().copied())?;
-                return Some(XNode(found));
-            }
-            current = data_parent(self.schema, id);
+                })
+                .or_else(|| nodes.first().copied())?;
+            return Some(XNode(found));
         }
-        None
     }
 
     /// Whether every path step in an expression resolves through a bound

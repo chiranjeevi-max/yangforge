@@ -523,11 +523,6 @@ impl XPathCheck<'_> {
         }
         let Some(context) = xpath.node_for(self.table, self.key, constraint_node, self.value)
         else {
-            self.push_unsupported(
-                constraint_node,
-                constraint,
-                "the context node is not materialised",
-            );
             return;
         };
         match xpath::evaluate_at(&expression, xpath, context) {
