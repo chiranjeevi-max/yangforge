@@ -783,13 +783,25 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     if !bytes.len().is_multiple_of(4) {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks(4) {
+    let chunks = bytes.len() / 4;
+    let mut out = Vec::with_capacity(chunks * 3);
+    for (chunk_index, chunk) in bytes.chunks(4).enumerate() {
         if chunk.len() != 4 {
             return None;
         }
+        let padding = match chunk.iter().position(|byte| *byte == b'=') {
+            Some(position) => {
+                if chunk.get(position..)?.iter().any(|byte| *byte != b'=') {
+                    return None;
+                }
+                4usize.saturating_sub(position)
+            }
+            None => 0,
+        };
+        if padding > 2 || (padding > 0 && chunk_index.saturating_add(1) != chunks) {
+            return None;
+        }
         let mut values = [0u8; 4];
-        let mut padding = 0usize;
         for (index, byte) in chunk.iter().enumerate() {
             let value = match byte {
                 b'A'..=b'Z' => byte.saturating_sub(b'A'),
@@ -797,18 +809,12 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
                 b'0'..=b'9' => byte.saturating_sub(b'0').saturating_add(52),
                 b'+' => 62,
                 b'/' => 63,
-                b'=' if index >= 2 => {
-                    padding = padding.saturating_add(1);
-                    0
-                }
+                b'=' => 0,
                 _ => return None,
             };
             if let Some(slot) = values.get_mut(index) {
                 *slot = value;
             }
-        }
-        if padding > 2 {
-            return None;
         }
         let (Some(first), Some(second), Some(third), Some(fourth)) = (
             values.first().copied(),
@@ -941,6 +947,16 @@ mod tests {
         assert!(value.parse("AAE=", &[]).is_ok());
         assert!(value.parse("AAEC", &[]).is_err());
         assert!(value.parse("not base64", &[]).is_err());
+    }
+
+    #[test]
+    fn base64_padding_is_only_at_the_end() {
+        let value = TypeDef::builtin(BaseType::Binary, span());
+        assert!(value.parse("AA==", &[]).is_ok());
+        assert!(value.parse("AA=A", &[]).is_err());
+        assert!(value.parse("AAA=AA==", &[]).is_err());
+        assert!(value.parse("A===", &[]).is_err());
+        assert!(value.parse("=AAA", &[]).is_err());
     }
 
     #[test]
