@@ -120,6 +120,9 @@ fn plan_error(error: PlanError) -> ApiError {
         PlanError::InvalidInput { pointer, message } => {
             ApiError::invalid(format!("invalid input at `{pointer}`: {message}"))
         }
+        PlanError::LimitExceeded { pointer, message } => {
+            ApiError::limit(format!("limit_exceeded at `{pointer}`: {message}"))
+        }
     }
 }
 

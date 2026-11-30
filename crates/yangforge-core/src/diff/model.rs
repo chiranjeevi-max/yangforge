@@ -171,6 +171,13 @@ pub enum PlanError {
         /// Reason.
         message: String,
     },
+    /// The input exceeds a documented config_db bound.
+    LimitExceeded {
+        /// Pointer.
+        pointer: String,
+        /// Reason, including the exact count.
+        message: String,
+    },
 }
 
 impl std::fmt::Display for PlanError {
@@ -203,6 +210,9 @@ impl std::fmt::Display for PlanError {
             ),
             Self::InvalidInput { pointer, message } => {
                 write!(formatter, "invalid_input at `{pointer}`: {message}")
+            }
+            Self::LimitExceeded { pointer, message } => {
+                write!(formatter, "limit_exceeded at `{pointer}`: {message}")
             }
         }
     }

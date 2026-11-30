@@ -3,6 +3,7 @@
 use crate::json::pointer::join_pointer;
 use crate::json::value::{JsonDoc, JsonKind, JsonMember, JsonValue};
 use crate::span::{Position, Span, position_at};
+use std::collections::HashSet;
 use std::fmt;
 
 /// Maximum JSON nesting retained by the reader (architecture section 4.4).
@@ -566,6 +567,7 @@ impl Reader<'_> {
         self.require_token('{', JsonErrorCode::UnexpectedToken, "expected an object")?;
         self.skip_whitespace();
         let mut members: Vec<JsonMember> = Vec::new();
+        let mut names: HashSet<String> = HashSet::new();
         if self.peek() == Some('}') {
             self.bump();
             return Ok(JsonValue {
@@ -577,7 +579,7 @@ impl Reader<'_> {
             self.skip_whitespace();
             let name_position = self.position;
             let (name, name_span) = self.parse_string()?;
-            if members.iter().any(|member| member.name == name) {
+            if !names.insert(name.clone()) {
                 self.path.push(name.clone());
                 let error = self.error(
                     JsonErrorCode::DuplicateKey,

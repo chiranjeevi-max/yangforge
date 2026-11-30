@@ -16,6 +16,20 @@ use crate::instance::value::FieldValue;
 use crate::schema::Schema;
 use std::collections::{BTreeMap, BTreeSet};
 
+fn plan_input_error(error: crate::configdb::SnapshotError) -> PlanError {
+    if error.class == "limit_exceeded" {
+        PlanError::LimitExceeded {
+            pointer: error.pointer,
+            message: error.message,
+        }
+    } else {
+        PlanError::InvalidInput {
+            pointer: error.pointer,
+            message: error.message,
+        }
+    }
+}
+
 /// Builds the ordered plan between two config_db snapshots.
 pub fn diff(
     before_bytes: &[u8],
@@ -23,17 +37,8 @@ pub fn diff(
     bindings: &BindingSet,
     schema: &Schema,
 ) -> Result<Plan, PlanError> {
-    let before = project("before.json", before_bytes, bindings).map_err(|error| {
-        PlanError::InvalidInput {
-            pointer: error.pointer,
-            message: error.message,
-        }
-    })?;
-    let after =
-        project("after.json", after_bytes, bindings).map_err(|error| PlanError::InvalidInput {
-            pointer: error.pointer,
-            message: error.message,
-        })?;
+    let before = project("before.json", before_bytes, bindings).map_err(plan_input_error)?;
+    let after = project("after.json", after_bytes, bindings).map_err(plan_input_error)?;
     if before
         .issues
         .iter()

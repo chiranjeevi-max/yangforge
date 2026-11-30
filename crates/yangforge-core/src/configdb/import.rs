@@ -4,6 +4,7 @@ use crate::binding::{Binding, BindingSet, RefKind};
 use crate::instance::tree::{Instance, Row, Table};
 use crate::instance::value::FieldValue;
 use crate::json::{JsonDoc, JsonError, JsonKind, join_pointer, parse};
+use crate::limits::MAX_CONFIG_DB_ROWS;
 use crate::span::Span;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -131,6 +132,14 @@ pub fn project(
             message: "config_db root must be an object".to_string(),
         });
     };
+    let rows = members
+        .iter()
+        .filter_map(|member| member.value.as_object())
+        .map(|rows| u64::try_from(rows.len()).unwrap_or(u64::MAX))
+        .fold(0u64, u64::saturating_add);
+    if let Some(error) = row_limit_error(rows, doc.root.span) {
+        return Err(error);
+    }
     for member in members {
         coverage.tables_total = coverage.tables_total.saturating_add(1);
         let table_pointer = format!("/{}", crate::json::escape_token(&member.name));
@@ -353,6 +362,15 @@ fn normalize_key(binding: &Binding, key: &str) -> KeyResult {
     Ok((normalized, canonical))
 }
 
+fn row_limit_error(rows: u64, span: Span) -> Option<SnapshotError> {
+    (rows > MAX_CONFIG_DB_ROWS).then(|| SnapshotError {
+        class: "limit_exceeded",
+        pointer: "/".to_string(),
+        span,
+        message: format!("{rows} rows exceed the {MAX_CONFIG_DB_ROWS}-row limit"),
+    })
+}
+
 fn snapshot_json_error(error: JsonError) -> SnapshotError {
     SnapshotError {
         class: error.code.as_str(),
@@ -375,4 +393,20 @@ pub fn is_member_reference(kind: RefKind) -> bool {
 /// Every table that has a binding.
 pub fn bound_tables(bindings: &BindingSet) -> Vec<&str> {
     bindings.bindings.keys().map(String::as_str).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_limit_error;
+    use crate::limits::MAX_CONFIG_DB_ROWS;
+    use crate::span::Span;
+
+    #[test]
+    fn the_row_budget_is_refused_before_projection() {
+        assert!(row_limit_error(MAX_CONFIG_DB_ROWS, Span::new(0, 1, 1, 1)).is_none());
+        let error =
+            row_limit_error(MAX_CONFIG_DB_ROWS + 1, Span::new(0, 1, 1, 1)).expect("limit error");
+        assert_eq!(error.class, "limit_exceeded");
+        assert!(error.message.contains("200001"), "{}", error.message);
+    }
 }

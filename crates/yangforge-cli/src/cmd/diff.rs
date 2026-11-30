@@ -84,6 +84,9 @@ fn plan_failure(error: PlanError) -> Failure {
         PlanError::InvalidInput { pointer, message } => {
             Failure::input(format!("invalid input at {pointer}: {message}"))
         }
+        PlanError::LimitExceeded { pointer, message } => {
+            Failure::limit(format!("limit_exceeded at {pointer}: {message}"))
+        }
     }
 }
 

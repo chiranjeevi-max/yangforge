@@ -270,8 +270,13 @@ pub fn load_datastore(
         }
         return Ok(store);
     }
-    let projected = project("config_db.json", text.as_bytes(), bindings)
-        .map_err(|error| Failure::input(error.to_string()))?;
+    let projected = project("config_db.json", text.as_bytes(), bindings).map_err(|error| {
+        if error.class == "limit_exceeded" {
+            Failure::limit(error.to_string())
+        } else {
+            Failure::input(error.to_string())
+        }
+    })?;
     from_instance(schema, bindings, &projected.instance)
         .map_err(|error| Failure::input(error.to_string()))
 }

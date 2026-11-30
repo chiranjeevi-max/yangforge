@@ -13,6 +13,9 @@ pub const MAX_LOAD_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum modules in one load (256).
 pub const MAX_MODULES_PER_LOAD: usize = 256;
 
+/// Maximum rows in one config_db snapshot (200,000).
+pub const MAX_CONFIG_DB_ROWS: u64 = 200_000;
+
 /// Maximum statement nesting depth, including the module body (64).
 pub const MAX_STATEMENT_DEPTH: u32 = 64;
 
@@ -43,9 +46,9 @@ pub const MAX_IDENTIFIER_BYTES: usize = 64;
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_ARGUMENT_BYTES, MAX_DIAGNOSTICS_PER_COMPILE, MAX_DIAGNOSTICS_PER_MODULE,
-        MAX_IDENTIFIER_BYTES, MAX_LOAD_BYTES, MAX_MODULE_BYTES, MAX_MODULES_PER_LOAD,
-        MAX_SCHEMA_NODES, MAX_STATEMENT_DEPTH, MAX_STATEMENTS_PER_COMPILE,
+        MAX_ARGUMENT_BYTES, MAX_CONFIG_DB_ROWS, MAX_DIAGNOSTICS_PER_COMPILE,
+        MAX_DIAGNOSTICS_PER_MODULE, MAX_IDENTIFIER_BYTES, MAX_LOAD_BYTES, MAX_MODULE_BYTES,
+        MAX_MODULES_PER_LOAD, MAX_SCHEMA_NODES, MAX_STATEMENT_DEPTH, MAX_STATEMENTS_PER_COMPILE,
         MAX_STATEMENTS_PER_MODULE,
     };
 
@@ -54,6 +57,7 @@ mod tests {
         assert_eq!(MAX_MODULE_BYTES, 4_194_304);
         assert_eq!(MAX_LOAD_BYTES, 67_108_864);
         assert_eq!(MAX_MODULES_PER_LOAD, 256);
+        assert_eq!(MAX_CONFIG_DB_ROWS, 200_000);
         assert_eq!(MAX_STATEMENT_DEPTH, 64);
         assert_eq!(MAX_STATEMENTS_PER_MODULE, 2_000_000);
         assert_eq!(MAX_STATEMENTS_PER_COMPILE, 5_000_000);

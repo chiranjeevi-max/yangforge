@@ -59,8 +59,13 @@ pub fn run(
     let schema = load_schema_many(schema_paths)?;
     let bindings = bindings();
     let text = read_snapshot(config)?;
-    let projected = project("config_db.json", text.as_bytes(), &bindings)
-        .map_err(|error| Failure::input(error.to_string()))?;
+    let projected = project("config_db.json", text.as_bytes(), &bindings).map_err(|error| {
+        if error.class == "limit_exceeded" {
+            Failure::limit(error.to_string())
+        } else {
+            Failure::input(error.to_string())
+        }
+    })?;
     let report = validate(&schema, &bindings, &projected, strict);
     match format {
         Format::Json => println!("{}", report.to_json()),

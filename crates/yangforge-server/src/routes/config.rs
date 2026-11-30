@@ -90,19 +90,23 @@ fn validate_text(
     text: &str,
     strict: bool,
 ) -> Result<ValidationReport, ApiError> {
-    let projected = project("config_db.json", text.as_bytes(), bindings).map_err(|error| {
-        ApiError::validation(format!(
-            "{}: {} at `{}`",
-            error.class, error.message, error.pointer
-        ))
-        .with_details(json!({
-            "class": error.class,
-            "pointer": error.pointer,
-            "line": error.span.line,
-            "column": error.span.column,
-        }))
-    })?;
+    let projected =
+        project("config_db.json", text.as_bytes(), bindings).map_err(project_api_error)?;
     Ok(run_validate(schema, bindings, &projected, strict))
+}
+
+fn project_api_error(error: yangforge_core::SnapshotError) -> ApiError {
+    let details = json!({
+        "class": error.class,
+        "pointer": error.pointer,
+        "line": error.span.line,
+        "column": error.span.column,
+    });
+    let message = format!("{}: {} at `{}`", error.class, error.message, error.pointer);
+    if error.class == "limit_exceeded" {
+        return ApiError::limit(message).with_details(details);
+    }
+    ApiError::validation(message).with_details(details)
 }
 
 fn coverage_json(report: &ValidationReport) -> Value {
@@ -250,8 +254,8 @@ async fn import_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     let permit = state.acquire_work()?;
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let projected = project("config_db.json", text.as_bytes(), &bindings)
-            .map_err(|error| ApiError::validation(format!("{}: {}", error.class, error.message)))?;
+        let projected =
+            project("config_db.json", text.as_bytes(), &bindings).map_err(project_api_error)?;
         Ok::<Value, ApiError>(json!({
             "format": "yangforge.instance.v1",
             "tables": instance_tables(&projected.instance),
@@ -344,7 +348,7 @@ fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             body.to_string().as_bytes(),
             &state.inner.bindings,
         )
-        .map_err(|error| ApiError::validation(format!("{}: {}", error.class, error.message)))?;
+        .map_err(project_api_error)?;
         projected.instance
     };
     let text = export::to_json(&instance);
