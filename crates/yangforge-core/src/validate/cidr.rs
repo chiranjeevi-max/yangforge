@@ -106,6 +106,13 @@ fn parse_ipv4(address: &str, prefix: Option<&str>) -> Result<Cidr, CidrError> {
 }
 
 fn parse_ipv6(address: &str, prefix: Option<&str>) -> Result<Cidr, CidrError> {
+    if address.contains('%') {
+        return Err(CidrError {
+            family: Some(6),
+            at: 0,
+            message: "an IPv6 address has no zone id".to_string(),
+        });
+    }
     let (head, tail) = match address.split_once("::") {
         Some((head, tail)) => (head, Some(tail)),
         None => (address, None),
@@ -118,23 +125,45 @@ fn parse_ipv6(address: &str, prefix: Option<&str>) -> Result<Cidr, CidrError> {
         });
     }
     let mut groups: Vec<u16> = Vec::new();
-    for part in head.split(':').filter(|part| !part.is_empty()) {
-        groups.push(parse_group(part)?);
-    }
-    let mut tail_groups: Vec<u16> = Vec::new();
-    if let Some(tail) = tail {
-        for part in tail.split(':').filter(|part| !part.is_empty()) {
+    if !head.is_empty() {
+        let parts: Vec<&str> = head.split(':').collect();
+        for (index, part) in parts.iter().enumerate() {
+            if part.is_empty() {
+                return Err(empty_ipv6_group());
+            }
             if part.contains('.') {
+                if tail.is_some() || index.saturating_add(1) != parts.len() {
+                    return Err(embedded_position_error());
+                }
                 let embedded = parse_embedded_ipv4(part)?;
-                tail_groups.push((embedded >> 16) as u16);
-                tail_groups.push((embedded & 0xffff) as u16);
+                groups.push((embedded >> 16) as u16);
+                groups.push((embedded & 0xffff) as u16);
             } else {
-                tail_groups.push(parse_group(part)?);
+                groups.push(parse_group(part)?);
             }
         }
     }
-    let total = groups.len().saturating_add(tail_groups.len());
-    if tail.is_some() {
+    let mut tail_groups: Vec<u16> = Vec::new();
+    if let Some(tail) = tail {
+        if !tail.is_empty() {
+            let parts: Vec<&str> = tail.split(':').collect();
+            for (index, part) in parts.iter().enumerate() {
+                if part.is_empty() {
+                    return Err(empty_ipv6_group());
+                }
+                if part.contains('.') {
+                    if index.saturating_add(1) != parts.len() {
+                        return Err(embedded_position_error());
+                    }
+                    let embedded = parse_embedded_ipv4(part)?;
+                    tail_groups.push((embedded >> 16) as u16);
+                    tail_groups.push((embedded & 0xffff) as u16);
+                } else {
+                    tail_groups.push(parse_group(part)?);
+                }
+            }
+        }
+        let total = groups.len().saturating_add(tail_groups.len());
         if total > 7 {
             return Err(CidrError {
                 family: Some(6),
@@ -142,13 +171,14 @@ fn parse_ipv6(address: &str, prefix: Option<&str>) -> Result<Cidr, CidrError> {
                 message: "`::` must stand for at least one group".to_string(),
             });
         }
-    } else if total != 8 {
+    } else if groups.len() != 8 {
         return Err(CidrError {
             family: Some(6),
             at: 0,
             message: "an IPv6 address has eight groups".to_string(),
         });
     }
+    let total = groups.len().saturating_add(tail_groups.len());
     let missing = 8usize.saturating_sub(total);
     let mut all = groups;
     all.extend(std::iter::repeat_n(0u16, missing));
@@ -181,6 +211,22 @@ fn parse_ipv6(address: &str, prefix: Option<&str>) -> Result<Cidr, CidrError> {
     })
 }
 
+fn empty_ipv6_group() -> CidrError {
+    CidrError {
+        family: Some(6),
+        at: 0,
+        message: "an IPv6 group must not be empty".to_string(),
+    }
+}
+
+fn embedded_position_error() -> CidrError {
+    CidrError {
+        family: Some(6),
+        at: 0,
+        message: "embedded IPv4 must be the low 32 bits".to_string(),
+    }
+}
+
 fn parse_group(part: &str) -> Result<u16, CidrError> {
     if part.is_empty() || part.len() > 4 || !part.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(CidrError {
@@ -197,13 +243,13 @@ fn parse_group(part: &str) -> Result<u16, CidrError> {
 }
 
 fn parse_embedded_ipv4(part: &str) -> Result<u32, CidrError> {
-    let parsed = parse_ipv4(part, None)?;
+    parse_ipv4(part, None)?;
     let mut octets = [0u8; 4];
-    let parts: Vec<&str> = part.split('.').collect();
-    for (index, value) in parts.iter().enumerate() {
-        octets[index] = value.parse::<u8>().unwrap_or(0);
+    for (index, value) in part.split('.').enumerate() {
+        if let Some(slot) = octets.get_mut(index) {
+            *slot = value.parse::<u8>().unwrap_or(0);
+        }
     }
-    let _ = parsed;
     Ok(u32::from_be_bytes(octets))
 }
 
@@ -276,8 +322,19 @@ mod tests {
         let Ok(host) = host else { return };
         assert!(!host.host_bits_set);
         assert!(parse_cidr("2001::db8::1", Some(6)).is_err());
+        assert!(parse_cidr(":::", Some(6)).is_err());
+        assert!(parse_cidr("2001:db8::1:", Some(6)).is_err());
+        assert!(parse_cidr("2001:db8:::1", Some(6)).is_err());
+        assert!(parse_cidr("2001:db8:1", Some(6)).is_err());
+        assert!(parse_cidr("2001:db8:1:2:3:4:5:6:7", Some(6)).is_err());
         assert!(parse_cidr("2001:db8::1/129", Some(6)).is_err());
+        assert!(parse_cidr("::", Some(6)).is_ok());
+        assert!(parse_cidr("::1", Some(6)).is_ok());
+        assert!(parse_cidr("2001:db8::", Some(6)).is_ok());
+        assert!(parse_cidr("2001:db8:0:0:0:0:2:1", Some(6)).is_ok());
+        assert!(parse_cidr("0:0:0:0:0:ffff:192.0.2.1", Some(6)).is_ok());
         assert!(parse_cidr("::ffff:192.0.2.1/128", Some(6)).is_ok());
+        assert!(parse_cidr("fe80::1%eth0", Some(6)).is_err());
     }
 
     #[test]
