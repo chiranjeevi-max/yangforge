@@ -166,6 +166,8 @@ pub struct Finding {
     pub message: String,
     /// Which constraint produced the finding.
     pub source: ConstraintSource,
+    /// Whether the finding points at a parent because a mandatory child is absent.
+    pub missing: bool,
 }
 
 /// A finding under construction.
@@ -218,6 +220,7 @@ impl<'a> FindingBuilder<'a> {
             excerpt: excerpt(text, self.span),
             message: self.message,
             source,
+            missing: self.class == FindingClass::MissingMandatory,
         }
     }
 }
@@ -401,6 +404,7 @@ mod tests {
             excerpt: String::new(),
             message: "x".to_string(),
             source: super::ConstraintSource::Yang,
+            missing: false,
         }
     }
 

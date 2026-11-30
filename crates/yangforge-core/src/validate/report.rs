@@ -88,6 +88,7 @@ impl ValidationReport {
             excerpt: String::new(),
             message: message.to_string(),
             source: class.source(),
+            missing: class == FindingClass::MissingMandatory,
         };
         findings.push(finding);
         Self::from_findings(&findings, Coverage::default(), false)
@@ -195,7 +196,11 @@ fn finding_json(finding: &Finding) -> String {
     ));
     out.push_str(&format!("\"excerpt\":{},", json_string(&finding.excerpt)));
     out.push_str(&format!("\"message\":{},", json_string(&finding.message)));
-    out.push_str(&format!("\"source\":\"{}\"", finding.source.as_str()));
+    out.push_str(&format!(
+        "\"source\":\"{}\",\"missing\":{}",
+        finding.source.as_str(),
+        finding.missing
+    ));
     out.push('}');
     out
 }

@@ -137,6 +137,7 @@ fn finding_json(finding: &Finding) -> Value {
         "excerpt": finding.excerpt,
         "message": finding.message,
         "source": finding.source.as_str(),
+        "missing": finding.missing,
     })
 }
 

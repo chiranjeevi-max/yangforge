@@ -191,6 +191,8 @@ fn a_missing_mandatory_leaf_points_at_the_row() {
         .unwrap_or_else(|| panic!("mandatory: {}", report.to_json()));
     assert_eq!(finding.pointer, "/PORT/Ethernet0");
     assert_eq!(finding.field.as_deref(), Some("speed"));
+    assert!(finding.missing);
+    assert!(report.to_json().contains("\"missing\":true"));
 }
 
 #[test]
