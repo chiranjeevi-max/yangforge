@@ -902,10 +902,6 @@ export function createTelemetryView(context: ViewContext): View {
       startButton.disabled = state.telemetry.status === "loading";
       stopButton.disabled = true;
     }
-    startButton.setAttribute(
-      "aria-label",
-      state.telemetry.status === "ready" ? "start a new subscription" : "start stream",
-    );
   }
 
   store.subscribe((state) => {

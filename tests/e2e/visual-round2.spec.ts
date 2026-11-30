@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { waitSchemaReady } from "./helpers";
+import { expectNoSeriousA11y, waitSchemaReady } from "./helpers";
 
 test("VF-01: required schema states stay visible below 600", async ({ page, isMobile }) => {
   test.skip(!isMobile, "narrow widths are the mobile project");
@@ -235,6 +235,29 @@ test("VF-04: wide tables scroll from the keyboard and pin their key column", asy
     () => document.querySelector(".findings-table-scroll")?.scrollTop ?? 0,
   );
   expect(scrolledTop).toBeGreaterThan(initial.top);
+});
+
+test("VF-05: the stream button keeps its visible text in its accessible name", async ({
+  page,
+}) => {
+  await page.goto("/#/telemetry");
+  await page.locator("#telemetry-path").fill(
+    "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+  );
+  await page.getByRole("button", { name: "start stream" }).click();
+  await expect(page.locator(".stream-badge-box .badge").first()).toHaveText("open", {
+    timeout: 25_000,
+  });
+
+  const start = page.locator(".telemetry-start .btn-primary");
+  await expect(start).toContainText("start stream");
+  const name = await start.evaluate((node) => node.getAttribute("aria-label"));
+  const visible = (await start.innerText()).trim().toLowerCase();
+  if (name !== null) {
+    expect(name.toLowerCase()).toContain(visible);
+  }
+  await expectNoSeriousA11y(page, "telemetry stream open");
+  await page.getByRole("button", { name: "stop" }).click();
 });
 
 
