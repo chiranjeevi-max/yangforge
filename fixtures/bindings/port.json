@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-port",
+  "table": "PORT",
+  "schema_path": "/sonic-port:sonic-port/PORT/PORT_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["name"],
+    "defaults": {}
+  },
+  "fields": {"admin_status": "admin_status", "alias": "alias", "autoneg": "autoneg", "description": "description", "fec": "fec", "index": "index", "interface_type": "interface_type", "lanes": "lanes", "mtu": "mtu", "pfc_asym": "pfc_asym", "speed": "speed", "tpid": "tpid"},
+  "constraints": {"index": {"range": "0..256"}, "mtu": {"range": "1..9216"}, "speed": {"range": "1..400000"}},
+  "refs": [],
+  "rank": 10
+}

@@ -1,0 +1,5 @@
+{
+  "PORT": {"Ethernet0": {"lanes": "1", "speed": "1000"}},
+  "VLAN": {"Vlan100": {"vlanid": "100"}},
+  "VLAN_MEMBER": {"Vlan100|Ethernet0": {"tagging_mode": "tagged"}}
+}

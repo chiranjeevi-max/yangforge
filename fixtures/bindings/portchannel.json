@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-portchannel",
+  "table": "PORTCHANNEL",
+  "schema_path": "/sonic-portchannel:sonic-portchannel/PORTCHANNEL/PORTCHANNEL_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["name"],
+    "defaults": {}
+  },
+  "fields": {"admin_status": "admin_status", "description": "description", "lacp_key": "lacp_key", "min_links": "min_links", "mtu": "mtu", "tpid": "tpid"},
+  "constraints": {"mtu": {"range": "1..9216"}},
+  "refs": [],
+  "rank": 11
+}

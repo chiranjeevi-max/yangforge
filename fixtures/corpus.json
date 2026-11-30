@@ -145,6 +145,17 @@
       "clause": "RFC 7950 §9.6"
     },
     {
+      "name": "error-app-tag-valid",
+      "kind": "valid",
+      "path": "yang/corpus/valid/error-app-tag-valid.yang",
+      "expect": "yang/corpus/valid/error-app-tag-valid.expect.json",
+      "bytes": 271,
+      "fnv1a64": "62dfdcf735b79257",
+      "expect_fnv1a64": "26953a5d099a409c",
+      "class": null,
+      "clause": "RFC 7950 §7.5.4.1"
+    },
+    {
       "name": "escapes",
       "kind": "valid",
       "path": "yang/corpus/valid/escapes.yang",
@@ -343,6 +354,17 @@
       "clause": "RFC 7950 §7.5.1"
     },
     {
+      "name": "quote-escaped-in-double",
+      "kind": "valid",
+      "path": "yang/corpus/valid/quote-escaped-in-double.yang",
+      "expect": "yang/corpus/valid/quote-escaped-in-double.expect.json",
+      "bytes": 188,
+      "fnv1a64": "c146767319d822f1",
+      "expect_fnv1a64": "6103c17aa9b48810",
+      "class": null,
+      "clause": "RFC 7950 §6.1.3"
+    },
+    {
       "name": "quoting",
       "kind": "valid",
       "path": "yang/corpus/valid/quoting.yang",
@@ -517,6 +539,17 @@
       "expect_fnv1a64": "aa30e51202b676e5",
       "class": null,
       "clause": "RFC 7950 §9.12"
+    },
+    {
+      "name": "unquoted-single-slash",
+      "kind": "valid",
+      "path": "yang/corpus/valid/unquoted-single-slash.yang",
+      "expect": "yang/corpus/valid/unquoted-single-slash.expect.json",
+      "bytes": 178,
+      "fnv1a64": "c946874723d55a4c",
+      "expect_fnv1a64": "256bb8b31a88ee1a",
+      "class": null,
+      "clause": "RFC 7950 §6.1.3"
     },
     {
       "name": "uri",
@@ -1333,6 +1366,39 @@
       "clause": "RFC 7950 §7.5.1"
     },
     {
+      "name": "quote-in-default",
+      "kind": "invalid",
+      "path": "yang/corpus/invalid/quote-in-default.yang",
+      "expect": "yang/corpus/invalid/quote-in-default.expect.json",
+      "bytes": 172,
+      "fnv1a64": "092520c856ccb013",
+      "expect_fnv1a64": "aadebb1001b77224",
+      "class": "missing_terminator",
+      "clause": "RFC 7950 §6.1.3"
+    },
+    {
+      "name": "quote-in-unquoted-single",
+      "kind": "invalid",
+      "path": "yang/corpus/invalid/quote-in-unquoted-single.yang",
+      "expect": "yang/corpus/invalid/quote-in-unquoted-single.expect.json",
+      "bytes": 154,
+      "fnv1a64": "765398aa664546b1",
+      "expect_fnv1a64": "09e019d70f38c6ef",
+      "class": "missing_terminator",
+      "clause": "RFC 7950 §6.1.3"
+    },
+    {
+      "name": "quote-in-unquoted",
+      "kind": "invalid",
+      "path": "yang/corpus/invalid/quote-in-unquoted.yang",
+      "expect": "yang/corpus/invalid/quote-in-unquoted.expect.json",
+      "bytes": 140,
+      "fnv1a64": "cc0eb6d71940ad17",
+      "expect_fnv1a64": "dc354700b0a49dbd",
+      "class": "missing_terminator",
+      "clause": "RFC 7950 §6.1.3"
+    },
+    {
       "name": "quoted-keyword",
       "kind": "invalid",
       "path": "yang/corpus/invalid/quoted-keyword.yang",
@@ -1566,6 +1632,13 @@
   ],
   "real": [
     {
+      "path": "yang/real/ietf-inet-types@2013-07-15.yang",
+      "bytes": 16830,
+      "fnv1a64": "98f3274929e1d05e",
+      "module": "ietf-inet-types",
+      "revision": "2013-07-15"
+    },
+    {
       "path": "yang/real/ietf-interfaces@2018-02-20.yang",
       "bytes": 39365,
       "fnv1a64": "55ea1de3a377203a",
@@ -1578,6 +1651,167 @@
       "fnv1a64": "7393c9ffda47423f",
       "module": "ietf-yang-types",
       "revision": "2013-07-15"
+    },
+    {
+      "path": "yang/sonic/sonic-acl.yang",
+      "bytes": 5184,
+      "fnv1a64": "ba1b1337d6f683f4",
+      "module": "sonic-acl",
+      "revision": "2019-07-01"
+    },
+    {
+      "path": "yang/sonic/sonic-bgp-common.yang",
+      "bytes": 14330,
+      "fnv1a64": "521fd603f6f0db68",
+      "module": "sonic-bgp-common",
+      "revision": "2021-02-26"
+    },
+    {
+      "path": "yang/sonic/sonic-bgp-global.yang",
+      "bytes": 17617,
+      "fnv1a64": "d0cf564c47357be1",
+      "module": "sonic-bgp-global",
+      "revision": "2021-02-26"
+    },
+    {
+      "path": "yang/sonic/sonic-bgp-neighbor.yang",
+      "bytes": 5316,
+      "fnv1a64": "cb20147ed6f139dd",
+      "module": "sonic-bgp-neighbor",
+      "revision": "2021-02-26"
+    },
+    {
+      "path": "yang/sonic/sonic-bgp-peergroup.yang",
+      "bytes": 2835,
+      "fnv1a64": "15dbd08786091070",
+      "module": "sonic-bgp-peergroup",
+      "revision": "2021-02-26"
+    },
+    {
+      "path": "yang/sonic/sonic-extension.yang",
+      "bytes": 262,
+      "fnv1a64": "8c0d9898fcdc5695",
+      "module": "sonic-extension",
+      "revision": "2019-07-01"
+    },
+    {
+      "path": "yang/sonic/sonic-loopback-interface.yang",
+      "bytes": 3019,
+      "fnv1a64": "5062744c53fb4d91",
+      "module": "sonic-loopback-interface",
+      "revision": "2021-04-05"
+    },
+    {
+      "path": "yang/sonic/sonic-port.yang",
+      "bytes": 2611,
+      "fnv1a64": "e76a08c31921b369",
+      "module": "sonic-port",
+      "revision": "2019-07-01"
+    },
+    {
+      "path": "yang/sonic/sonic-portchannel.yang",
+      "bytes": 6272,
+      "fnv1a64": "5c841f9b6bb786f7",
+      "module": "sonic-portchannel",
+      "revision": "2021-06-13"
+    },
+    {
+      "path": "yang/sonic/sonic-route-map.yang",
+      "bytes": 12206,
+      "fnv1a64": "4c9b2d770786e43b",
+      "module": "sonic-route-map",
+      "revision": "2021-02-26"
+    },
+    {
+      "path": "yang/sonic/sonic-routing-policy-sets.yang",
+      "bytes": 6704,
+      "fnv1a64": "415e2de5d492e7e2",
+      "module": "sonic-routing-policy-sets",
+      "revision": "2021-02-26"
+    },
+    {
+      "path": "yang/sonic/sonic-types.yang",
+      "bytes": 4149,
+      "fnv1a64": "cc14087c8f48d7a4",
+      "module": "sonic-types",
+      "revision": "2019-07-01"
+    },
+    {
+      "path": "yang/sonic/sonic-vlan.yang",
+      "bytes": 4449,
+      "fnv1a64": "932ae9fae79162b9",
+      "module": "sonic-vlan",
+      "revision": "2021-04-22"
+    },
+    {
+      "path": "yang/sonic/sonic-vrf.yang",
+      "bytes": 1261,
+      "fnv1a64": "791790473c4ef315",
+      "module": "sonic-vrf",
+      "revision": "2021-03-30"
+    },
+    {
+      "path": "yang/openconfig/iana-if-type.yang",
+      "bytes": 37062,
+      "fnv1a64": "3f41d0752ba547de",
+      "module": "iana-if-type",
+      "revision": "2017-01-19"
+    },
+    {
+      "path": "yang/openconfig/openconfig-extensions.yang",
+      "bytes": 7331,
+      "fnv1a64": "2e91bdf5b922427a",
+      "module": "openconfig-extensions",
+      "revision": "2022-10-05"
+    },
+    {
+      "path": "yang/openconfig/openconfig-if-aggregate.yang",
+      "bytes": 5651,
+      "fnv1a64": "71001bfad928b0ae",
+      "module": "openconfig-if-aggregate",
+      "revision": "2022-06-28"
+    },
+    {
+      "path": "yang/openconfig/openconfig-if-ethernet.yang",
+      "bytes": 18329,
+      "fnv1a64": "d158ee7f8d530f27",
+      "module": "openconfig-if-ethernet",
+      "revision": "2022-04-20"
+    },
+    {
+      "path": "yang/openconfig/openconfig-interfaces.yang",
+      "bytes": 33900,
+      "fnv1a64": "e051b667fdc523ef",
+      "module": "openconfig-interfaces",
+      "revision": "2021-04-06"
+    },
+    {
+      "path": "yang/openconfig/openconfig-types.yang",
+      "bytes": 12172,
+      "fnv1a64": "b53ea6ae6d87f0a3",
+      "module": "openconfig-types",
+      "revision": "2019-04-16"
+    },
+    {
+      "path": "yang/openconfig/openconfig-vlan-types.yang",
+      "bytes": 8448,
+      "fnv1a64": "79aaf571a2713e8c",
+      "module": "openconfig-vlan-types",
+      "revision": "2022-05-24"
+    },
+    {
+      "path": "yang/openconfig/openconfig-vlan.yang",
+      "bytes": 28708,
+      "fnv1a64": "866fb0318fb0645a",
+      "module": "openconfig-vlan",
+      "revision": "2021-07-28"
+    },
+    {
+      "path": "yang/openconfig/openconfig-yang-types.yang",
+      "bytes": 7072,
+      "fnv1a64": "efc65cb243d5cc13",
+      "module": "openconfig-yang-types",
+      "revision": "2021-07-14"
     }
   ],
   "generated": [

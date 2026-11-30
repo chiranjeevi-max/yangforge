@@ -1,1 +1,9 @@
 msrv = "1.99"
+
+# The panic-free rule in ARCHITECTURE.md applies to production code outside
+# #[cfg(test)]; scripts/check-no-panics.sh enforces exactly that. Test bodies
+# use expect() and panic!() to fail with a useful message, so the restriction
+# lints are limited to non-test code.
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true

@@ -1,6 +1,9 @@
 //! Writes the generated fixtures and checks that committed bytes still match.
 
+use crate::bindings;
 use crate::corpus::{CaseKind, Corpus, STRESS_PATH, stress_bytes};
+use crate::golden;
+use crate::snapshots;
 use crate::{FixtureError, read, write};
 use std::path::Path;
 
@@ -15,47 +18,75 @@ pub struct Summary {
     pub real: usize,
     /// Generated files.
     pub generated: usize,
+    /// Binding manifests.
+    pub bindings: usize,
+    /// Config_db snapshots and diff pairs.
+    pub snapshots: usize,
+    /// Golden reports and plans.
+    pub goldens: usize,
 }
 
-/// Writes `corpus.json` and the stress module under `root`.
+/// Writes `corpus.json`, the stress module, bindings, snapshots, and goldens.
 pub fn generate(root: &Path) -> Result<Summary, FixtureError> {
     let corpus = Corpus::load(&root.join("yang"))?;
     let index = corpus.index_bytes()?;
     write(&root.join("corpus.json"), &index)?;
     write(&root.join(STRESS_PATH), &stress_bytes())?;
-    Ok(summary(&corpus))
+    let bindings_written = bindings::generate(root)?;
+    let snapshots_written = snapshots::generate(root)?;
+    let goldens_written = golden::generate(root)?;
+    Ok(Summary {
+        valid: corpus
+            .cases
+            .iter()
+            .filter(|case| case.kind == CaseKind::Valid)
+            .count(),
+        invalid: corpus
+            .cases
+            .iter()
+            .filter(|case| case.kind == CaseKind::Invalid)
+            .count(),
+        real: corpus.real.len(),
+        generated: corpus.index.generated.len(),
+        bindings: bindings_written,
+        snapshots: snapshots_written,
+        goldens: goldens_written,
+    })
 }
 
-/// Compares the generated files under `root` with the bytes they should hold.
+/// Compares every generated file under `root` with the bytes it should hold.
 pub fn check(root: &Path) -> Result<Summary, FixtureError> {
     let corpus = Corpus::load(&root.join("yang"))?;
     let index = corpus.index_bytes()?;
     let mut problems = Vec::new();
     compare(&root.join("corpus.json"), &index, &mut problems);
     compare(&root.join(STRESS_PATH), &stress_bytes(), &mut problems);
+    let bindings_checked = bindings::check(root)
+        .map_err(|error| FixtureError::Mismatch(format!("bindings: {error}")))?;
+    let snapshots_checked = snapshots::check(root)
+        .map_err(|error| FixtureError::Mismatch(format!("snapshots: {error}")))?;
+    let goldens_checked =
+        golden::check(root).map_err(|error| FixtureError::Mismatch(format!("goldens: {error}")))?;
     if problems.is_empty() {
-        Ok(summary(&corpus))
+        Ok(Summary {
+            valid: corpus
+                .cases
+                .iter()
+                .filter(|case| case.kind == CaseKind::Valid)
+                .count(),
+            invalid: corpus
+                .cases
+                .iter()
+                .filter(|case| case.kind == CaseKind::Invalid)
+                .count(),
+            real: corpus.real.len(),
+            generated: corpus.index.generated.len(),
+            bindings: bindings_checked,
+            snapshots: snapshots_checked,
+            goldens: goldens_checked,
+        })
     } else {
         Err(FixtureError::Mismatch(problems.join("\n")))
-    }
-}
-
-fn summary(corpus: &Corpus) -> Summary {
-    let valid = corpus
-        .cases
-        .iter()
-        .filter(|case| case.kind == CaseKind::Valid)
-        .count();
-    let invalid = corpus
-        .cases
-        .iter()
-        .filter(|case| case.kind == CaseKind::Invalid)
-        .count();
-    Summary {
-        valid,
-        invalid,
-        real: corpus.real.len(),
-        generated: corpus.index.generated.len(),
     }
 }
 

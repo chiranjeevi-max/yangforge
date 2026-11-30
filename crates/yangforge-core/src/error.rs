@@ -107,6 +107,100 @@ pub enum DiagCode {
     TooManyErrors,
     /// `yang-version 1` or an absent version loads with YANG 1.1 semantics.
     LegacyYangVersion,
+    /// An import names a module that is not in the load.
+    ImportNotFound,
+    /// An import names a revision that is not in the load.
+    RevisionNotFound,
+    /// Two loaded modules share a name and revision.
+    ModuleConflict,
+    /// Two loaded modules share a namespace URI.
+    DuplicateNamespace,
+    /// Two imports in one module declare the same prefix.
+    DuplicatePrefix,
+    /// A prefixed name uses a prefix the module did not import.
+    UnknownPrefix,
+    /// The import graph contains a cycle.
+    ImportCycle,
+    /// An included submodule is not in the load.
+    SubmoduleNotFound,
+    /// The include graph contains a cycle.
+    SubmoduleCycle,
+    /// A submodule's `belongs-to` does not name its including module.
+    BelongsToMismatch,
+    /// The file name and the module name disagree.
+    FilenameMismatch,
+    /// A name resolves to two definitions in one scope.
+    DuplicateDefinition,
+    /// A `uses` expansion repeats a grouping.
+    GroupingCycle,
+    /// A `uses` expansion exceeds the 64-level bound.
+    GroupingDepth,
+    /// A `uses` names a grouping that is not visible.
+    GroupingNotFound,
+    /// A typedef chain repeats.
+    TypedefCycle,
+    /// A typedef chain exceeds the 32-level bound.
+    TypedefDepth,
+    /// A type names a typedef that is not visible.
+    TypedefNotFound,
+    /// An identity base chain repeats.
+    IdentityCycle,
+    /// An identity base chain exceeds the 32-level bound.
+    IdentityDepth,
+    /// An identity base is not defined.
+    IdentityNotFound,
+    /// A leafref path repeats through its target.
+    LeafrefCycle,
+    /// A leafref chain exceeds the 16-level bound.
+    LeafrefDepth,
+    /// A leafref path names no schema node.
+    LeafrefTargetMissing,
+    /// A leafref path names a container, list, or choice.
+    LeafrefTargetKind,
+    /// A leafref is a non-sole union member.
+    LeafrefUnsupported,
+    /// An augment targets a node a later augment creates.
+    AugmentLateTarget,
+    /// An augment target does not exist after every augment ran.
+    AugmentTargetMissing,
+    /// A deviation target does not exist in the compiled schema.
+    DeviationTargetMissing,
+    /// An augment target is excluded by a feature or deviation.
+    AugmentTargetDisabled,
+    /// An augment path exceeds the 32-level bound.
+    AugmentDepth,
+    /// Two augments add the same child to one parent.
+    DuplicateChild,
+    /// A refine path names no node in the expanded copy.
+    RefineTargetMissing,
+    /// A range restriction is not a subset of the base type.
+    RangeOutOfBase,
+    /// A length restriction is not a subset of the base type.
+    LengthOutOfBase,
+    /// Two enums declare one value.
+    EnumValueDuplicate,
+    /// Two bits declare one position.
+    BitPositionDuplicate,
+    /// A default value does not satisfy its type.
+    DefaultInvalid,
+    /// A key leaf carries a default.
+    KeyDefault,
+    /// A `config true` node sits under `config false`.
+    ConfigUnderState,
+    /// A pattern uses a construct outside the documented subset.
+    PatternUnsupported,
+    /// A `must` or `when` expression uses a construct outside the subset.
+    XPathUnsupported,
+    /// An `if-feature` expression exceeds the 32-level bound.
+    IfFeatureDepth,
+    /// An `if-feature` names a feature that is not defined.
+    UnknownFeature,
+    /// The compiled schema exceeds a section 5.4 bound.
+    SchemaTooLarge,
+    /// A load or compile bound from section 11 was exceeded.
+    LimitExceeded,
+    /// A statement is parsed but has no semantics in the modelled subset.
+    UnsupportedStatement,
     /// A span or token invariant failed; this is a bug, not bad input.
     InternalInvariant,
 }
@@ -148,6 +242,53 @@ impl DiagCode {
         Self::StatementCount,
         Self::TooManyErrors,
         Self::LegacyYangVersion,
+        Self::ImportNotFound,
+        Self::RevisionNotFound,
+        Self::ModuleConflict,
+        Self::DuplicateNamespace,
+        Self::DuplicatePrefix,
+        Self::UnknownPrefix,
+        Self::ImportCycle,
+        Self::SubmoduleNotFound,
+        Self::SubmoduleCycle,
+        Self::BelongsToMismatch,
+        Self::FilenameMismatch,
+        Self::DuplicateDefinition,
+        Self::GroupingCycle,
+        Self::GroupingDepth,
+        Self::GroupingNotFound,
+        Self::TypedefCycle,
+        Self::TypedefDepth,
+        Self::TypedefNotFound,
+        Self::IdentityCycle,
+        Self::IdentityDepth,
+        Self::IdentityNotFound,
+        Self::LeafrefCycle,
+        Self::LeafrefDepth,
+        Self::LeafrefTargetMissing,
+        Self::LeafrefTargetKind,
+        Self::LeafrefUnsupported,
+        Self::AugmentLateTarget,
+        Self::AugmentTargetMissing,
+        Self::DeviationTargetMissing,
+        Self::AugmentTargetDisabled,
+        Self::AugmentDepth,
+        Self::DuplicateChild,
+        Self::RefineTargetMissing,
+        Self::RangeOutOfBase,
+        Self::LengthOutOfBase,
+        Self::EnumValueDuplicate,
+        Self::BitPositionDuplicate,
+        Self::DefaultInvalid,
+        Self::KeyDefault,
+        Self::ConfigUnderState,
+        Self::PatternUnsupported,
+        Self::XPathUnsupported,
+        Self::IfFeatureDepth,
+        Self::UnknownFeature,
+        Self::SchemaTooLarge,
+        Self::LimitExceeded,
+        Self::UnsupportedStatement,
         Self::InternalInvariant,
     ];
 
@@ -188,6 +329,53 @@ impl DiagCode {
             Self::StatementCount => "statement_count",
             Self::TooManyErrors => "too_many_errors",
             Self::LegacyYangVersion => "legacy_yang_version",
+            Self::ImportNotFound => "import_not_found",
+            Self::RevisionNotFound => "revision_not_found",
+            Self::ModuleConflict => "module_conflict",
+            Self::DuplicateNamespace => "duplicate_namespace",
+            Self::DuplicatePrefix => "duplicate_prefix",
+            Self::UnknownPrefix => "unknown_prefix",
+            Self::ImportCycle => "import_cycle",
+            Self::SubmoduleNotFound => "submodule_not_found",
+            Self::SubmoduleCycle => "submodule_cycle",
+            Self::BelongsToMismatch => "belongs_to_mismatch",
+            Self::FilenameMismatch => "filename_mismatch",
+            Self::DuplicateDefinition => "duplicate_definition",
+            Self::GroupingCycle => "grouping_cycle",
+            Self::GroupingDepth => "grouping_depth",
+            Self::GroupingNotFound => "grouping_not_found",
+            Self::TypedefCycle => "typedef_cycle",
+            Self::TypedefDepth => "typedef_depth",
+            Self::TypedefNotFound => "typedef_not_found",
+            Self::IdentityCycle => "identity_cycle",
+            Self::IdentityDepth => "identity_depth",
+            Self::IdentityNotFound => "identity_not_found",
+            Self::LeafrefCycle => "leafref_cycle",
+            Self::LeafrefDepth => "leafref_depth",
+            Self::LeafrefTargetMissing => "leafref_target_missing",
+            Self::LeafrefTargetKind => "leafref_target_kind",
+            Self::LeafrefUnsupported => "leafref_unsupported",
+            Self::AugmentLateTarget => "augment_late_target",
+            Self::AugmentTargetMissing => "augment_target_missing",
+            Self::DeviationTargetMissing => "deviation_target_missing",
+            Self::AugmentTargetDisabled => "augment_target_disabled",
+            Self::AugmentDepth => "augment_depth",
+            Self::DuplicateChild => "duplicate_child",
+            Self::RefineTargetMissing => "refine_target_missing",
+            Self::RangeOutOfBase => "range_out_of_base",
+            Self::LengthOutOfBase => "length_out_of_base",
+            Self::EnumValueDuplicate => "enum_value_duplicate",
+            Self::BitPositionDuplicate => "bit_position_duplicate",
+            Self::DefaultInvalid => "default_invalid",
+            Self::KeyDefault => "key_default",
+            Self::ConfigUnderState => "config_under_state",
+            Self::PatternUnsupported => "pattern_unsupported",
+            Self::XPathUnsupported => "xpath_unsupported",
+            Self::IfFeatureDepth => "if_feature_depth",
+            Self::UnknownFeature => "unknown_feature",
+            Self::SchemaTooLarge => "schema_too_large",
+            Self::LimitExceeded => "limit_exceeded",
+            Self::UnsupportedStatement => "unsupported_statement",
             Self::InternalInvariant => "internal_invariant",
         }
     }

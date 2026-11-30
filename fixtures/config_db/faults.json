@@ -1,0 +1,44 @@
+{
+    "PORT": {
+    "Ethernet1": {"lanes": "1", "speed": "1000", "mtu": "99999"},
+    "Ethernet2": {"lanes": "1", "speed": "1000", "fec": "bad"},
+    "Ethernet3": {"lanes": "1"},
+    "Ethernet4": {"lanes": "1", "speed": "1000", "bogus": "x"},
+    "Ethernet5": {"lanes": "1", "speed": "1000", "mtu": 9000},
+    "PortChannel100": {"lanes": "1", "speed": "1000"}
+  },
+  "PORTCHANNEL": {
+    "PortChannel100": {"min_links": "1", "admin_status": "up"}
+  },
+  "VLAN": {
+    "Vlan5000": {"vlanid": "5000"},
+    "Vlan101": {"vlanid": "101"},
+    "Vlan102": {"vlanid": "101"},
+    "Vlan103": {"vlanid": "104"}
+  },
+  "VLAN_MEMBER": {
+    "Vlan9999|Ethernet404": {"tagging_mode": "tagged"},
+    "Vlan100|Ethernet0|extra": {"tagging_mode": "tagged"},
+    "": {}
+  },
+  "ACL_TABLE": {
+    "DATAACL": {"type": "L3", "ports": ["Ethernet404"]},
+    "AMBIG": {"type": "L3", "ports": ["PortChannel100"]}
+  },
+  "ACL_RULE": {
+    "DATAACL|RULE_BAD": {
+      "PACKET_ACTION": "FORWARD",
+      "PRIORITY": "10",
+      "SRC_IP": "10.0.0.0/33"
+    },
+    "MISSING|RULE_X": {"PACKET_ACTION": "FORWARD"}
+  },
+  "BGP_NEIGHBOR": {
+    "not-an-ip": {"asn": "65001"},
+    "default|10.0.0.1": {"asn": "65001"},
+    "10.0.0.1": {"asn": "65002"}
+  },
+  "MIRROR_TABLE": {
+    "MIRROR0": {"src_ip": "10.0.0.1"}
+  }
+}

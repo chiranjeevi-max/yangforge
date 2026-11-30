@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-vlan",
+  "table": "VLAN",
+  "schema_path": "/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["name"],
+    "defaults": {}
+  },
+  "fields": {"admin_status": "admin_status", "description": "description", "mtu": "mtu", "vlanid": "vlanid"},
+  "constraints": {"mtu": {"range": "1..9216"}, "vlanid": {"range": "1..4094"}},
+  "refs": [],
+  "rank": 20
+}

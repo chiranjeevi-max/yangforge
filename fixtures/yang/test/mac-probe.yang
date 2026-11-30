@@ -1,0 +1,15 @@
+module mac-probe {
+  yang-version 1.1;
+  namespace "urn:yangforge:mac-probe";
+  prefix mac-probe;
+
+  container mac-probe {
+    container MAC_PROBE {
+      list MAC_PROBE_LIST {
+        key "name";
+        leaf name { type string; }
+        leaf address { type string; }
+      }
+    }
+  }
+}

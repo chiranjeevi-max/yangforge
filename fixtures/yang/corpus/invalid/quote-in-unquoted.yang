@@ -1,0 +1,7 @@
+module quote-in-unquoted {
+  yang-version 1.1;
+  namespace "urn:yangforge:corpus:quote-in-unquoted";
+  prefix q;
+
+  description foo"bar";
+}

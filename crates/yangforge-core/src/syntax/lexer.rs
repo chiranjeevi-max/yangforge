@@ -248,7 +248,11 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         let start_offset = self.offset();
         while let Some(ch) = self.peek() {
-            if matches!(ch, ' ' | '\t' | '\n' | '\r' | ';' | '{' | '}') {
+            // RFC 7950 section 6.1.3: an unquoted string cannot contain a
+            // single or double quote. Ending the word here keeps the quoted
+            // text a separate token, so the parser rejects the statement
+            // instead of accepting a word the grammar forbids.
+            if matches!(ch, ' ' | '\t' | '\n' | '\r' | ';' | '{' | '}' | '\'' | '"') {
                 break;
             }
             if self.at_delimiter_sequence() {
@@ -542,6 +546,16 @@ mod tests {
         let tokens = kinds("/a/b c");
         assert_eq!(tokens[0], TokenKind::Word("/a/b"));
         assert_eq!(tokens[1], TokenKind::Word("c"));
+    }
+
+    #[test]
+    fn an_unquoted_word_stops_at_either_quote() {
+        let double = kinds("foo\"bar\"");
+        assert_eq!(double[0], TokenKind::Word("foo"));
+        assert!(matches!(&double[1], TokenKind::Quoted(_)));
+        let single = kinds("foo'bar'");
+        assert_eq!(single[0], TokenKind::Word("foo"));
+        assert!(matches!(&single[1], TokenKind::Quoted(_)));
     }
 
     #[test]

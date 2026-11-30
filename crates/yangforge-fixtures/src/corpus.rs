@@ -238,37 +238,39 @@ fn check_orphan_expectations(corpus_root: &Path) -> Result<(), FixtureError> {
 }
 
 fn load_real(yang_root: &Path) -> Result<Vec<RealModule>, FixtureError> {
-    let dir = yang_root.join("real");
-    let paths = yang_files(&dir)?;
-    if paths.is_empty() {
-        return Err(FixtureError::Invalid(format!(
-            "{}: no vendored modules",
-            dir.display()
-        )));
-    }
     let mut modules = Vec::new();
-    for path in paths {
-        let bytes = read(&path)?;
-        let report = parse_module_bytes(&path.display().to_string(), &bytes);
-        let Some(module) = report.module() else {
-            let first = report
-                .diagnostics()
-                .first()
-                .map_or_else(|| "no diagnostic".to_string(), ToString::to_string);
+    for directory in ["real", "sonic", "openconfig"] {
+        let dir = yang_root.join(directory);
+        let paths = yang_files(&dir)?;
+        if paths.is_empty() {
             return Err(FixtureError::Invalid(format!(
-                "{}: vendored module does not parse: {first}",
-                path.display()
+                "{}: no vendored modules",
+                dir.display()
             )));
-        };
-        modules.push(RealModule {
-            path,
-            bytes,
-            module: module.name.clone(),
-            revision: module
-                .revisions
-                .first()
-                .map(|revision| revision.date.clone()),
-        });
+        }
+        for path in paths {
+            let bytes = read(&path)?;
+            let report = parse_module_bytes(&path.display().to_string(), &bytes);
+            let Some(module) = report.module() else {
+                let first = report
+                    .diagnostics()
+                    .first()
+                    .map_or_else(|| "no diagnostic".to_string(), ToString::to_string);
+                return Err(FixtureError::Invalid(format!(
+                    "{}: vendored module does not parse: {first}",
+                    path.display()
+                )));
+            };
+            modules.push(RealModule {
+                path,
+                bytes,
+                module: module.name.clone(),
+                revision: module
+                    .revisions
+                    .first()
+                    .map(|revision| revision.date.clone()),
+            });
+        }
     }
     Ok(modules)
 }

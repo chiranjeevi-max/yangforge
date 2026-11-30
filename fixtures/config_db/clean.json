@@ -1,0 +1,52 @@
+{
+  "PORT": {
+    "Ethernet0": {
+      "alias": "e0",
+      "lanes": "1,2,3,4",
+      "speed": "100000",
+      "mtu": "9100",
+      "admin_status": "up",
+      "fec": "rs",
+      "autoneg": "on",
+      "tpid": "0x8100"
+    }
+  },
+  "PORTCHANNEL": {
+    "PortChannel100": {
+      "min_links": "1",
+      "description": "lag",
+      "mtu": "9100",
+      "admin_status": "up",
+      "lacp_key": "auto",
+      "tpid": "0x8100"
+    }
+  },
+  "VLAN": {
+    "Vlan100": {
+      "vlanid": "100",
+      "description": "v100",
+      "mtu": "9100",
+      "admin_status": "up"
+    }
+  },
+  "VLAN_MEMBER": {
+    "Vlan100|Ethernet0": {"tagging_mode": "tagged"}
+  },
+  "ACL_TABLE": {
+    "DATAACL": {
+      "policy_desc": "data",
+      "type": "L3",
+      "stage": "INGRESS",
+      "ports": ["Ethernet0"]
+    }
+  },
+  "ACL_RULE": {
+    "DATAACL|RULE_1": {
+      "PACKET_ACTION": "FORWARD",
+      "IP_TYPE": "IPV4",
+      "PRIORITY": "100",
+      "SRC_IP": "10.0.0.0/8",
+      "DST_IP": "192.0.2.1/32"
+    }
+  }
+}

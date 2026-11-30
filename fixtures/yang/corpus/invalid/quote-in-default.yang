@@ -1,0 +1,10 @@
+module quote-in-default {
+  yang-version 1.1;
+  namespace "urn:yangforge:corpus:quote-in-default";
+  prefix q;
+
+  leaf value {
+    type string;
+    default foo"bar";
+  }
+}

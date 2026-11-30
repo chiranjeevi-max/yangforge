@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-vlan",
+  "table": "VLAN_MEMBER",
+  "schema_path": "/sonic-vlan:sonic-vlan/VLAN_MEMBER/VLAN_MEMBER_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["name", "port"],
+    "defaults": {}
+  },
+  "fields": {"tagging_mode": "tagging_mode"},
+  "constraints": {},
+  "refs": [{"leaf": "name", "tables": ["VLAN"], "kind": "identity"}, {"leaf": "port", "tables": ["PORT", "PORTCHANNEL"], "kind": "identity"}],
+  "rank": 30
+}

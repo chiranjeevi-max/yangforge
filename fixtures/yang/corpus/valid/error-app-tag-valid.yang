@@ -1,0 +1,14 @@
+module error-app-tag-valid {
+  yang-version 1.1;
+  namespace "urn:yangforge:corpus:error-app-tag";
+  prefix e;
+
+  leaf value {
+    type uint8 {
+      range "0..10" {
+        error-message "outside the range";
+        error-app-tag value-out-of-range;
+      }
+    }
+  }
+}

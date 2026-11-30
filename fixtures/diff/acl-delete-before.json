@@ -1,0 +1,4 @@
+{
+  "ACL_TABLE": {"DATAACL": {"type": "L3"}},
+  "ACL_RULE": {"DATAACL|RULE_1": {"PACKET_ACTION": "FORWARD", "PRIORITY": "10"}}
+}

@@ -15,6 +15,10 @@ bash scripts/check-no-any.sh
 node scripts/check-motion-props.mjs
 cargo run -q -p yangforge-fixtures --bin gen-fixtures -- --out fixtures --check
 cargo run -q -p yangforge-fixtures --bin verify-yang -- --dir fixtures/yang
+cargo run -q -p yangforge-fixtures --bin verify-bindings -- --dir fixtures
+cargo run -q -p yangforge-fixtures --bin gen-schema -- --out fixtures --check
+cargo run -q -p yangforge-fixtures --bin gen-config-db -- --out fixtures --check
+cargo run -q -p yangforge-fixtures --bin gen-golden -- --out fixtures --check
 
 if [ -f web/package.json ]; then
   if [ ! -d web/node_modules ]; then

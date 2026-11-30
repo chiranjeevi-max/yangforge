@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-bgp-neighbor",
+  "table": "BGP_NEIGHBOR",
+  "schema_path": "/sonic-bgp-neighbor:sonic-bgp-neighbor/BGP_NEIGHBOR/BGP_NEIGHBOR_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["vrf_name", "neighbor"],
+    "defaults": {"vrf_name": "default"}
+  },
+  "fields": {"asn": "asn", "holdtime": "holdtime", "keepalive": "keepalive", "local_addr": "local_addr", "name": "name", "peer_group_name": "peer_group_name"},
+  "constraints": {"asn": {"range": "1..4294967295"}, "local_addr": {"kind": "cidr", "canonical": true}, "neighbor": {"kind": "cidr", "canonical": true}},
+  "refs": [],
+  "rank": 60
+}

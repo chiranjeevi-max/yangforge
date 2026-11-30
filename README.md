@@ -24,15 +24,16 @@ The server will bind `http://127.0.0.1:4400` and works offline.
 
 ## Status
 
-Slice S1 is implemented: the Cargo workspace, the corrected gate scripts, the
-YANG 1.1 lexer, parser, AST, canonical printer, the hand-written RFC 7950
-corpus, and the fixture generator and verifier. `yangforge-cli` exposes
-`parse`. `yangforge-server` is a stub that names the slice which lands the HTTP
-API.
+Slices S1 and S2 are implemented. S1 added the Cargo workspace, the corrected
+gate scripts, the YANG 1.1 lexer, parser, AST, canonical printer, the
+hand-written RFC 7950 corpus, and the fixture generator and verifier. S2 adds
+the resolver, type system, schema slab, SONiC and OpenConfig fixtures, the
+hand-written JSON reader, `config_db` projection, binding manifests, the
+validator, and the diff planner with a replay proof. `yangforge-cli` still
+exposes only `parse`; the full command set lands in S3.
 
-S2 lands the resolver, type system, validator, `config_db` projection, and diff
-engine. S3 lands the axum server, gNMI simulation endpoints, the full CLI, and
-the compose environment. S4 lands the web workbench. S5 lands Playwright, axe,
+S3 lands the axum server, gNMI simulation endpoints, the full CLI, and the
+compose environment. S4 lands the web workbench. S5 lands Playwright, axe,
 screenshots, and the final gates. This file is updated by each slice.
 
 ## Build
@@ -82,24 +83,33 @@ observed total are reported.
 
 ## Corpus
 
-`fixtures/yang/corpus/valid` holds 49 valid modules, including
+`fixtures/yang/corpus/valid` holds 52 valid modules, including
 SONiC-shaped and OpenConfig-shaped modules. `fixtures/yang/corpus/invalid`
-holds 93 failing fragments, each paired with a hand-written sibling
+holds 96 failing fragments, each paired with a hand-written sibling
 `.expect.json` naming the diagnostic class, line, column, and RFC clause.
-`fixtures/yang/real` holds byte-identical `ietf-yang-types@2013-07-15.yang` and
-`ietf-interfaces@2018-02-20.yang`; see `fixtures/yang/PROVENANCE.md`.
+`fixtures/yang/sonic` and `fixtures/yang/openconfig` hold the vendored modules
+named in `fixtures/yang/PROVENANCE.md`, and `fixtures/yang/real` holds the
+IETF modules. `verify-yang` parses every one; the resolver tests compile the
+SONiC and OpenConfig sets together.
 `fixtures/yang/stress/stress-1000.yang` is generated and labelled in
 `fixtures/corpus.json`.
 
 ```bash
 cargo run -q -p yangforge-fixtures --bin verify-yang -- --dir fixtures/yang
+cargo run -q -p yangforge-fixtures --bin verify-bindings -- --dir fixtures
 cargo run -q -p yangforge-fixtures --bin gen-fixtures -- --out fixtures --check
+cargo run -q -p yangforge-fixtures --bin gen-schema -- --out fixtures --check
+cargo run -q -p yangforge-fixtures --bin gen-config-db -- --out fixtures --check
+cargo run -q -p yangforge-fixtures --bin gen-golden -- --out fixtures --check
 ```
 
-`verify-yang` parses every case and real module, compares the first error with
-the hand-written expectation in both directions, and fails on a missing or
-orphan expectation. `gen-fixtures --check` rebuilds `fixtures/corpus.json` and
-the stress module and fails on a byte difference.
+`verify-yang` parses every case and vendored module, compares the first error
+with the hand-written expectation in both directions, and fails on a missing or
+orphan expectation. `verify-bindings` compiles the SONiC set and proves every
+manifest leaf, key, default, and reference against the schema. `gen-fixtures
+--check` rebuilds the corpus index, stress module, seven binding manifests, the
+config_db snapshots, the diff pairs, and the validator and plan goldens, and
+fails on a byte difference.
 
 ## Gates
 

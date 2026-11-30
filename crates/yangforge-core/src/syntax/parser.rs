@@ -99,6 +99,7 @@ struct Parser<'a> {
     current: Token<'a>,
     diagnostics: Diagnostics,
     statements: u64,
+    next_id: u32,
     fatal: bool,
 }
 
@@ -120,6 +121,7 @@ impl<'a> Parser<'a> {
             current,
             diagnostics,
             statements: 0,
+            next_id: 1,
             fatal,
         }
     }
@@ -203,6 +205,7 @@ impl<'a> Parser<'a> {
         }
         self.check_required(root_keyword, &children, root_span);
         let root = Statement {
+            id: 0,
             keyword: root_keyword,
             extension_name: None,
             argument: Some(argument.value.clone()),
@@ -322,6 +325,8 @@ impl<'a> Parser<'a> {
         seen: &mut Vec<(Keyword, Span)>,
     ) -> Option<Statement> {
         let keyword_span = self.current.span;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
         let Some(text) = self.current.word() else {
             match &self.current.kind {
                 TokenKind::RBrace | TokenKind::Eof => return None,
@@ -436,6 +441,7 @@ impl<'a> Parser<'a> {
                         span = keyword_span.join(end);
                     }
                     return Some(Statement {
+                        id,
                         keyword,
                         extension_name,
                         argument: argument.map(|value| value.value),
@@ -506,6 +512,7 @@ impl<'a> Parser<'a> {
             self.check_key_leaves(keyword, &children);
         }
         Some(Statement {
+            id,
             keyword,
             extension_name,
             argument: argument.map(|value| value.value),

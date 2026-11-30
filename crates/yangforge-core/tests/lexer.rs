@@ -116,6 +116,16 @@ fn an_unquoted_word_stops_at_a_comment_opener() {
 }
 
 #[test]
+fn an_unquoted_word_stops_at_a_quote() {
+    let tokens = kinds("foo\"bar\"");
+    assert_eq!(tokens[0], TokenKind::Word("foo"));
+    assert!(matches!(&tokens[1], TokenKind::Quoted(_)));
+    let single = kinds("foo'bar'");
+    assert_eq!(single[0], TokenKind::Word("foo"));
+    assert!(matches!(&single[1], TokenKind::Quoted(_)));
+}
+
+#[test]
 fn unterminated_strings_report_end_of_file() {
     let error = first_error("description \"oops");
     assert!(error.is_some());

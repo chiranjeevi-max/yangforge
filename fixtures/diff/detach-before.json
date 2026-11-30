@@ -1,0 +1,4 @@
+{
+  "PORT": {"Ethernet0": {"lanes": "1", "speed": "1000"}},
+  "ACL_TABLE": {"DATAACL": {"type": "L3", "ports": ["Ethernet0"]}}
+}

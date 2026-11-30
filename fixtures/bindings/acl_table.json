@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-acl",
+  "table": "ACL_TABLE",
+  "schema_path": "/sonic-acl:sonic-acl/ACL_TABLE/ACL_TABLE_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["ACL_TABLE_NAME"],
+    "defaults": {}
+  },
+  "fields": {"policy_desc": "policy_desc", "ports": "ports", "services": "services", "stage": "stage", "type": "type"},
+  "constraints": {},
+  "refs": [{"leaf": "ports", "tables": ["PORT", "PORTCHANNEL"], "kind": "member"}],
+  "rank": 40
+}

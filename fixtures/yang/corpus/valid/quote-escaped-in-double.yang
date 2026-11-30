@@ -1,0 +1,10 @@
+module quote-escaped-in-double {
+  yang-version 1.1;
+  namespace "urn:yangforge:corpus:quote-escaped-in-double";
+  prefix q;
+
+  leaf value {
+    type string;
+    default "foo\"bar";
+  }
+}

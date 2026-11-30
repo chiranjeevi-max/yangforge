@@ -32,11 +32,14 @@ fn main() -> ExitCode {
         Ok(summary) => {
             let verb = if args.check { "checked" } else { "wrote" };
             println!(
-                "gen-fixtures: {verb} {} valid and {} invalid cases, {} real modules, {} generated files at {}",
+                "gen-fixtures: {verb} {} valid and {} invalid cases, {} real modules, {} generated files, {} bindings, {} snapshots, {} goldens at {}",
                 summary.valid,
                 summary.invalid,
                 summary.real,
                 summary.generated,
+                summary.bindings,
+                summary.snapshots,
+                summary.goldens,
                 args.out.display()
             );
             ExitCode::SUCCESS

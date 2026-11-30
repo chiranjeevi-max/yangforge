@@ -109,8 +109,8 @@ pub enum Keyword {
     When,
     /// `error-message`
     ErrorMessage,
-    /// `error-appender`
-    ErrorAppender,
+    /// `error-app-tag`
+    ErrorAppTag,
     /// `range`
     Range,
     /// `length`
@@ -204,7 +204,7 @@ impl Keyword {
             Self::Must => "must",
             Self::When => "when",
             Self::ErrorMessage => "error-message",
-            Self::ErrorAppender => "error-appender",
+            Self::ErrorAppTag => "error-app-tag",
             Self::Range => "range",
             Self::Length => "length",
             Self::Pattern => "pattern",
@@ -279,7 +279,7 @@ impl Keyword {
             "must" => Self::Must,
             "when" => Self::When,
             "error-message" => Self::ErrorMessage,
-            "error-appender" => Self::ErrorAppender,
+            "error-app-tag" => Self::ErrorAppTag,
             "range" => Self::Range,
             "length" => Self::Length,
             "pattern" => Self::Pattern,
@@ -359,7 +359,7 @@ impl Keyword {
         Self::Must,
         Self::When,
         Self::ErrorMessage,
-        Self::ErrorAppender,
+        Self::ErrorAppTag,
         Self::Range,
         Self::Length,
         Self::Pattern,
@@ -904,9 +904,9 @@ pub const fn spec(keyword: Keyword) -> Spec {
         Keyword::Config => leaf(ArgRule::Boolean, CONFIG_BODY),
         Keyword::Mandatory => leaf(ArgRule::Boolean, MANDATORY_BODY),
         Keyword::Must => many_body(ArgRule::NonEmpty, MUST_BODY),
-        Keyword::When => leaf(ArgRule::NonEmpty, WHEN_BODY),
+        Keyword::When => body(ArgRule::NonEmpty, WHEN_BODY),
         Keyword::ErrorMessage => leaf(ArgRule::String, ERROR_BODY),
-        Keyword::ErrorAppender => leaf(ArgRule::NonEmpty, ERROR_BODY),
+        Keyword::ErrorAppTag => leaf(ArgRule::NonEmpty, ERROR_BODY),
         Keyword::Range => body(ArgRule::NonEmpty, TYPE),
         Keyword::Length => body(ArgRule::NonEmpty, TYPE),
         Keyword::Pattern => many_body(ArgRule::String, TYPE),

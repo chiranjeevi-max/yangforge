@@ -6,12 +6,35 @@
 //! deterministic stress module, and verifies every expectation against the
 //! parser.
 
+pub mod bindings;
 pub mod corpus;
 pub mod expect;
 pub mod generate;
+pub mod golden;
+pub mod snapshots;
 pub mod verify;
 
 use std::path::Path;
+
+/// Directory holding binding manifests.
+pub fn bindings_dir(root: &Path) -> std::path::PathBuf {
+    root.join("bindings")
+}
+
+/// Directory holding config_db snapshots.
+pub fn config_db_dir(root: &Path) -> std::path::PathBuf {
+    root.join("config_db")
+}
+
+/// Directory holding diff before/after pairs.
+pub fn diff_dir(root: &Path) -> std::path::PathBuf {
+    root.join("diff")
+}
+
+/// Directory holding goldens.
+pub fn golden_dir(root: &Path) -> std::path::PathBuf {
+    root.join("golden")
+}
 
 /// Error from a fixture operation.
 #[derive(Debug, thiserror::Error)]
@@ -43,7 +66,7 @@ pub enum FixtureError {
 }
 
 /// Reads a file, naming it in any I/O error.
-pub(crate) fn read(path: &Path) -> Result<Vec<u8>, FixtureError> {
+pub fn read(path: &Path) -> Result<Vec<u8>, FixtureError> {
     std::fs::read(path).map_err(|source| FixtureError::Io {
         path: path.display().to_string(),
         source,
@@ -60,7 +83,7 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T
 }
 
 /// Writes a file, naming it in any I/O error.
-pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), FixtureError> {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), FixtureError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| FixtureError::Io {
             path: parent.display().to_string(),

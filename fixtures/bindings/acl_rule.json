@@ -1,0 +1,15 @@
+{
+  "format": "yangforge.binding.v1",
+  "module": "sonic-acl",
+  "table": "ACL_RULE",
+  "schema_path": "/sonic-acl:sonic-acl/ACL_RULE/ACL_RULE_LIST",
+  "key": {
+    "separator": "|",
+    "leaves": ["ACL_TABLE_NAME", "RULE_NAME"],
+    "defaults": {}
+  },
+  "fields": {"DSCP": "DSCP", "DST_IP": "DST_IP", "DST_IPV6": "DST_IPV6", "ETHER_TYPE": "ETHER_TYPE", "IN_PORTS": "IN_PORTS", "IP_PROTOCOL": "IP_PROTOCOL", "IP_TYPE": "IP_TYPE", "L4_DST_PORT": "L4_DST_PORT", "L4_SRC_PORT": "L4_SRC_PORT", "OUT_PORTS": "OUT_PORTS", "PACKET_ACTION": "PACKET_ACTION", "PRIORITY": "PRIORITY", "SRC_IP": "SRC_IP", "SRC_IPV6": "SRC_IPV6", "TC": "TC", "TCP_FLAGS": "TCP_FLAGS"},
+  "constraints": {"DST_IP": {"kind": "cidr", "canonical": true}, "DST_IPV6": {"kind": "cidr", "canonical": true}, "L4_DST_PORT": {"range": "0..65535"}, "L4_SRC_PORT": {"range": "0..65535"}, "PRIORITY": {"range": "0..999999"}, "SRC_IP": {"kind": "cidr", "canonical": true}, "SRC_IPV6": {"kind": "cidr", "canonical": true}},
+  "refs": [{"leaf": "ACL_TABLE_NAME", "tables": ["ACL_TABLE"], "kind": "identity"}, {"leaf": "IN_PORTS", "tables": ["PORT", "PORTCHANNEL"], "kind": "member"}, {"leaf": "OUT_PORTS", "tables": ["PORT", "PORTCHANNEL"], "kind": "member"}],
+  "rank": 50
+}

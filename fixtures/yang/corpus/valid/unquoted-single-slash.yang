@@ -1,0 +1,10 @@
+module unquoted-single-slash {
+  yang-version 1.1;
+  namespace "urn:yangforge:corpus:unquoted-single-slash";
+  prefix q;
+
+  leaf path {
+    type string;
+    default a/b/c;
+  }
+}

@@ -76,6 +76,11 @@ pub struct Definition {
 /// One statement with its ordered substatements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
+    /// Stable index of this statement in its module's pre-order walk.
+    ///
+    /// The resolver keys scopes and definition tables by `(module, id)`; the
+    /// id is not part of the canonical digest.
+    pub id: u32,
     /// Standard keyword, or [`Keyword::Prefixed`] for an extension statement.
     pub keyword: Keyword,
     /// Full `prefix:identifier` spelling for a prefixed statement.
@@ -269,6 +274,7 @@ mod tests {
 
     fn leaf(name: &str) -> Statement {
         Statement {
+            id: 0,
             keyword: Keyword::Leaf,
             extension_name: None,
             argument: Some(name.to_string()),
@@ -280,6 +286,7 @@ mod tests {
 
     fn container(name: &str, children: Vec<Statement>) -> Statement {
         Statement {
+            id: 0,
             keyword: Keyword::Container,
             extension_name: None,
             argument: Some(name.to_string()),

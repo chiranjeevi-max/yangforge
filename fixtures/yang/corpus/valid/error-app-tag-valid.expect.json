@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/error-app-tag-valid.yang",
+  "kind": "valid",
+  "module": "error-app-tag-valid",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §7.5.4.1",
+  "note": "error-message and error-app-tag are valid under range."
+}

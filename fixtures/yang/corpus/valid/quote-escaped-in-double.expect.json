@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/quote-escaped-in-double.yang",
+  "kind": "valid",
+  "module": "quote-escaped-in-double",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §6.1.3",
+  "note": "A double quote inside a string must be escaped and remains one argument."
+}
