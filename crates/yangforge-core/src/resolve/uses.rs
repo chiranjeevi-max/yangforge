@@ -47,6 +47,7 @@ pub(crate) fn expand<'a>(program: &mut Program<'a>) -> Arena<'a> {
     arena
 }
 
+// The expansion cursor (module, unit, scope, whens, stack, depth, path) travels as one unit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn expand_children<'a>(
     program: &mut Program<'a>,
@@ -196,6 +197,7 @@ pub(crate) fn expand_children<'a>(
     out
 }
 
+// The expansion cursor (module, unit, scope, whens, stack, depth, path) travels as one unit.
 #[allow(clippy::too_many_arguments)]
 fn expand_uses<'a>(
     program: &mut Program<'a>,
@@ -327,6 +329,7 @@ fn expand_uses<'a>(
     nodes
 }
 
+// The expansion cursor (module, unit, scope, whens, stack, depth, path) travels as one unit.
 #[allow(clippy::too_many_arguments)]
 fn apply_relative_augment<'a>(
     program: &mut Program<'a>,

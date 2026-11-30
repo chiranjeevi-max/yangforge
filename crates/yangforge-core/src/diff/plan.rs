@@ -350,65 +350,42 @@ fn build_edges(
     for operation in operations {
         by_id.insert(operation.id.clone(), operation);
     }
-    for binding in bindings.iter() {
-        let table_references = references.for_table(&binding.table);
-        for operation in operations
-            .iter()
-            .filter(|operation| operation.table == binding.table)
-        {
-            match operation.kind {
-                OpKind::Create => {
-                    if let Some(row) = &operation.after {
-                        add_create_edges(
-                            before,
-                            binding,
-                            operation,
-                            row,
-                            &by_id,
-                            &mut edges,
-                            &mut trimmed,
-                            table_references,
-                        );
+    {
+        let mut builder = EdgeBuilder {
+            before,
+            after,
+            by_id: &by_id,
+            edges: &mut edges,
+            trimmed: &mut trimmed,
+        };
+        for binding in bindings.iter() {
+            let table_references = references.for_table(&binding.table);
+            for operation in operations
+                .iter()
+                .filter(|operation| operation.table == binding.table)
+            {
+                match operation.kind {
+                    OpKind::Create => {
+                        if let Some(row) = &operation.after {
+                            builder.create(binding, operation, row, table_references);
+                        }
                     }
-                }
-                OpKind::Update => {
-                    if let (Some(before_row), Some(after_row)) =
-                        (&operation.before, &operation.after)
-                    {
-                        add_update_edges(
-                            before,
-                            after,
-                            binding,
-                            operation,
-                            before_row,
-                            after_row,
-                            &by_id,
-                            &mut edges,
-                            &mut trimmed,
-                            table_references,
-                        );
+                    OpKind::Update => {
+                        if let (Some(before_row), Some(after_row)) =
+                            (&operation.before, &operation.after)
+                        {
+                            builder.update(
+                                binding,
+                                operation,
+                                before_row,
+                                after_row,
+                                table_references,
+                            );
+                        }
                     }
-                }
-                OpKind::Delete => {
-                    if let Some(row) = &operation.before {
-                        for reference in table_references {
-                            for value in reference_values_for(binding, row, reference) {
-                                for target_table in &reference.tables {
-                                    if let Some(target) =
-                                        by_id.get(&format!("delete:{target_table}:{value}"))
-                                        && target.kind == OpKind::Delete
-                                    {
-                                        edges.push(Edge {
-                                            from: operation.id.clone(),
-                                            to: target.id.clone(),
-                                            reason: format!(
-                                                "{} references {value} before delete",
-                                                binding.table
-                                            ),
-                                        });
-                                    }
-                                }
-                            }
+                    OpKind::Delete => {
+                        if let Some(row) = &operation.before {
+                            builder.delete(binding, operation, row, table_references);
                         }
                     }
                 }
@@ -418,104 +395,137 @@ fn build_edges(
     (edges, trimmed)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_create_edges(
-    before: &Instance,
-    binding: &Binding,
-    operation: &Operation,
-    row: &Row,
-    by_id: &BTreeMap<String, &Operation>,
-    edges: &mut Vec<Edge>,
-    trimmed: &mut Vec<Edge>,
-    references: &[Reference],
-) {
-    for reference in references {
-        for value in reference_values_for(binding, row, reference) {
-            let mut matched = false;
-            for target_table in &reference.tables {
-                let create_id = format!("create:{target_table}:{value}");
-                if let Some(target) = by_id.get(&create_id) {
-                    edges.push(Edge {
-                        from: target.id.clone(),
-                        to: operation.id.clone(),
-                        reason: format!("{} references {value} in {target_table}", operation.table),
-                    });
-                    matched = true;
-                }
-                let update_id = format!("update:{target_table}:{value}");
-                if let Some(target) = by_id.get(&update_id) {
-                    edges.push(Edge {
-                        from: target.id.clone(),
-                        to: operation.id.clone(),
-                        reason: format!(
-                            "{} references updated {value} in {target_table}",
-                            operation.table
-                        ),
-                    });
-                    matched = true;
-                }
-                if !matched && row_exists(before, target_table, &value) {
-                    trimmed.push(Edge {
-                        from: format!("existing:{target_table}:{value}"),
-                        to: operation.id.clone(),
-                        reason: format!("{value} already exists in {target_table}"),
-                    });
-                    matched = true;
+struct EdgeBuilder<'a> {
+    before: &'a Instance,
+    after: &'a Instance,
+    by_id: &'a BTreeMap<String, &'a Operation>,
+    edges: &'a mut Vec<Edge>,
+    trimmed: &'a mut Vec<Edge>,
+}
+
+impl EdgeBuilder<'_> {
+    fn create(
+        &mut self,
+        binding: &Binding,
+        operation: &Operation,
+        row: &Row,
+        references: &[Reference],
+    ) {
+        for reference in references {
+            for value in reference_values_for(binding, row, reference) {
+                let mut matched = false;
+                for target_table in &reference.tables {
+                    let create_id = format!("create:{target_table}:{value}");
+                    if let Some(target) = self.by_id.get(&create_id) {
+                        self.edges.push(Edge {
+                            from: target.id.clone(),
+                            to: operation.id.clone(),
+                            reason: format!(
+                                "{} references {value} in {target_table}",
+                                operation.table
+                            ),
+                        });
+                        matched = true;
+                    }
+                    let update_id = format!("update:{target_table}:{value}");
+                    if let Some(target) = self.by_id.get(&update_id) {
+                        self.edges.push(Edge {
+                            from: target.id.clone(),
+                            to: operation.id.clone(),
+                            reason: format!(
+                                "{} references updated {value} in {target_table}",
+                                operation.table
+                            ),
+                        });
+                        matched = true;
+                    }
+                    if !matched && row_exists(self.before, target_table, &value) {
+                        self.trimmed.push(Edge {
+                            from: format!("existing:{target_table}:{value}"),
+                            to: operation.id.clone(),
+                            reason: format!("{value} already exists in {target_table}"),
+                        });
+                        matched = true;
+                    }
                 }
             }
         }
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn add_update_edges(
-    before: &Instance,
-    after: &Instance,
-    binding: &Binding,
-    operation: &Operation,
-    before_row: &Row,
-    after_row: &Row,
-    by_id: &BTreeMap<String, &Operation>,
-    edges: &mut Vec<Edge>,
-    trimmed: &mut Vec<Edge>,
-    references: &[Reference],
-) {
-    for reference in references {
-        let before_values = reference_values_for(binding, before_row, reference);
-        let after_values = reference_values_for(binding, after_row, reference);
-        for value in after_values
-            .iter()
-            .filter(|value| !before_values.contains(value))
-        {
-            let create_id = format!(
-                "create:{}:{value}",
-                target_table(reference, value, after, before)
-            );
-            if let Some(target) = by_id.get(&create_id) {
-                edges.push(Edge {
-                    from: target.id.clone(),
-                    to: operation.id.clone(),
-                    reason: format!("update adds reference {value}"),
-                });
-            } else if row_exists(before, target_table(reference, value, after, before), value) {
-                trimmed.push(Edge {
-                    from: format!("existing:{value}"),
-                    to: operation.id.clone(),
-                    reason: format!("{value} already exists"),
-                });
+    fn delete(
+        &mut self,
+        binding: &Binding,
+        operation: &Operation,
+        row: &Row,
+        references: &[Reference],
+    ) {
+        for reference in references {
+            for value in reference_values_for(binding, row, reference) {
+                for target_table in &reference.tables {
+                    if let Some(target) = self.by_id.get(&format!("delete:{target_table}:{value}"))
+                        && target.kind == OpKind::Delete
+                    {
+                        self.edges.push(Edge {
+                            from: operation.id.clone(),
+                            to: target.id.clone(),
+                            reason: format!("{} references {value} before delete", binding.table),
+                        });
+                    }
+                }
             }
         }
-        for value in before_values
-            .iter()
-            .filter(|value| !after_values.contains(value))
-        {
-            for target_table in &reference.tables {
-                if let Some(target) = by_id.get(&format!("delete:{target_table}:{value}")) {
-                    edges.push(Edge {
-                        from: operation.id.clone(),
-                        to: target.id.clone(),
-                        reason: format!("update removes reference {value} before delete"),
+    }
+
+    fn update(
+        &mut self,
+        binding: &Binding,
+        operation: &Operation,
+        before_row: &Row,
+        after_row: &Row,
+        references: &[Reference],
+    ) {
+        for reference in references {
+            let before_values = reference_values_for(binding, before_row, reference);
+            let after_values = reference_values_for(binding, after_row, reference);
+            for value in after_values
+                .iter()
+                .filter(|value| !before_values.contains(value))
+            {
+                let create_id = format!(
+                    "create:{}:{value}",
+                    target_table(reference, value, self.after, self.before)
+                );
+                if let Some(target) = self.by_id.get(&create_id) {
+                    self.edges.push(Edge {
+                        from: target.id.clone(),
+                        to: operation.id.clone(),
+                        reason: format!("update adds reference {value}"),
                     });
+                } else if row_exists(
+                    self.before,
+                    target_table(reference, value, self.after, self.before),
+                    value,
+                ) {
+                    self.trimmed.push(Edge {
+                        from: format!("existing:{value}"),
+                        to: operation.id.clone(),
+                        reason: format!("{value} already exists"),
+                    });
+                }
+            }
+            for value in before_values
+                .iter()
+                .filter(|value| !after_values.contains(value))
+            {
+                for target_table in &reference.tables {
+                    if let Some(target) = self.by_id.get(&format!("delete:{target_table}:{value}"))
+                    {
+                        self.edges.push(Edge {
+                            from: operation.id.clone(),
+                            to: target.id.clone(),
+                            reason: format!("update removes reference {value} before delete"),
+                        });
+                    }
                 }
             }
         }

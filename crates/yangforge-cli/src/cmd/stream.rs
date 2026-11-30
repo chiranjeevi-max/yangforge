@@ -26,6 +26,7 @@ impl Mode {
 }
 
 /// Runs `stream`.
+// The nine parameters are the documented stream flags; they have no other caller shape.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     schema_paths: &[PathBuf],
@@ -234,6 +235,7 @@ fn set_value(value: &serde_json::Value) -> SetValue {
     }
 }
 
+// One event row plus the sequence and limit cursor; every field is caller-owned.
 #[allow(clippy::too_many_arguments)]
 fn push_row(
     rows: &mut Vec<serde_json::Value>,

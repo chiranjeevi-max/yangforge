@@ -56,6 +56,7 @@ pub(crate) fn build(program: &mut Program<'_>, arena: &Arena<'_>) -> Schema {
     schema
 }
 
+// The slab builder cursor (program, schema, arena, module index, names) is one pass.
 #[allow(clippy::too_many_arguments)]
 fn build_node(
     program: &mut Program<'_>,

@@ -25,6 +25,7 @@ pub(crate) fn resolve_leaf_type(
     resolve_type(program, schema, unit, scope, type_statement, &mut stack, 0)
 }
 
+// The resolver cursor (program, schema, unit, scope, stack, depth) travels as one unit.
 #[allow(clippy::too_many_arguments)]
 fn resolve_type(
     program: &mut Program<'_>,
@@ -128,6 +129,7 @@ fn resolve_type(
     Some(id)
 }
 
+// The resolver cursor (program, schema, unit, scope, stack, depth) travels as one unit.
 #[allow(clippy::too_many_arguments)]
 fn apply_restrictions(
     program: &mut Program<'_>,

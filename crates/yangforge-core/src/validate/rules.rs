@@ -145,25 +145,24 @@ fn validate_binding(
             let Some(node) = schema.child(list, key_leaf) else {
                 continue;
             };
-            check_value(
+            let site = ValueSite {
                 schema,
-                findings,
                 text,
-                &binding.table,
-                &row.key_text,
-                key_leaf,
+                table: &binding.table,
+                key: &row.key_text,
+                field: key_leaf,
                 value,
-                &row.pointer,
-                row.span,
+                pointer: &row.pointer,
+                span: row.span,
                 node,
-                module.as_deref(),
-                xpath,
-                binding.constraints.get(key_leaf),
-                binding
+                module: module.as_deref(),
+                constraint: binding.constraints.get(key_leaf),
+                reference_covered: binding
                     .refs
                     .iter()
                     .any(|reference| reference.leaf == *key_leaf),
-            );
+            };
+            check_value(&site, xpath, findings);
         }
         for (config_field, schema_leaf) in &binding.fields {
             let Some(node) = find_leaf_under(schema, list, schema_leaf) else {
@@ -182,25 +181,24 @@ fn validate_binding(
                         .get(config_field)
                         .copied()
                         .unwrap_or(row.span);
-                    check_value(
+                    let site = ValueSite {
                         schema,
-                        findings,
                         text,
-                        &binding.table,
-                        &row.key_text,
-                        config_field,
-                        text_value,
-                        &pointer,
+                        table: &binding.table,
+                        key: &row.key_text,
+                        field: config_field,
+                        value: text_value,
+                        pointer: &pointer,
                         span,
                         node,
-                        module.as_deref(),
-                        xpath,
-                        binding.constraints.get(config_field),
-                        binding
+                        module: module.as_deref(),
+                        constraint: binding.constraints.get(config_field),
+                        reference_covered: binding
                             .refs
                             .iter()
                             .any(|reference| reference.leaf == *config_field),
-                    );
+                    };
+                    check_value(&site, xpath, findings);
                 }
                 Some(FieldValue::Array(values)) => {
                     for (index, text_value) in values.iter().enumerate() {
@@ -217,25 +215,24 @@ fn validate_binding(
                             .get(config_field)
                             .copied()
                             .unwrap_or(row.span);
-                        check_value(
+                        let site = ValueSite {
                             schema,
-                            findings,
                             text,
-                            &binding.table,
-                            &row.key_text,
-                            config_field,
-                            text_value,
-                            &pointer,
+                            table: &binding.table,
+                            key: &row.key_text,
+                            field: config_field,
+                            value: text_value,
+                            pointer: &pointer,
                             span,
                             node,
-                            module.as_deref(),
-                            xpath,
-                            binding.constraints.get(config_field),
-                            binding
+                            module: module.as_deref(),
+                            constraint: binding.constraints.get(config_field),
+                            reference_covered: binding
                                 .refs
                                 .iter()
                                 .any(|reference| reference.leaf == *config_field),
-                        );
+                        };
+                        check_value(&site, xpath, findings);
                     }
                 }
                 None => {
@@ -293,30 +290,29 @@ fn validate_binding(
     let _ = strict;
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_value(
-    schema: &Schema,
-    findings: &mut Findings,
-    text: &str,
-    table: &str,
-    key: &str,
-    field: &str,
-    value: &str,
-    pointer: &str,
+struct ValueSite<'a> {
+    schema: &'a Schema,
+    text: &'a str,
+    table: &'a str,
+    key: &'a str,
+    field: &'a str,
+    value: &'a str,
+    pointer: &'a str,
     span: Span,
     node: u32,
-    module: Option<&str>,
-    xpath: &ValidationXPath<'_>,
-    constraint: Option<&ConstraintSpec>,
+    module: Option<&'a str>,
+    constraint: Option<&'a ConstraintSpec>,
     reference_covered: bool,
-) {
-    let Some(type_def) = schema.type_of(node) else {
+}
+
+fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut Findings) {
+    let Some(type_def) = site.schema.type_of(site.node) else {
         return;
     };
     let unsupported = type_def.is_unverifiable();
     if let Some(reason) = unsupported
         && type_def.leafref_path.is_none()
-        && !(reason.contains("leafref") && reference_covered)
+        && !(reason.contains("leafref") && site.reference_covered)
     {
         let class = if reason.contains("leafref") {
             FindingClass::LeafrefUnverifiable
@@ -327,75 +323,70 @@ fn check_value(
             FindingBuilder {
                 class,
                 severity: None,
-                pointer: pointer.to_string(),
-                table,
-                key,
-                field: Some(field),
-                value: Some(value.to_string()),
-                schema_path: Some(schema.display_path(node)),
-                module: module.map(str::to_string),
-                span,
+                pointer: site.pointer.to_string(),
+                table: site.table,
+                key: site.key,
+                field: Some(site.field),
+                value: Some(site.value.to_string()),
+                schema_path: Some(site.schema.display_path(site.node)),
+                module: site.module.map(str::to_string),
+                span: site.span,
                 message: reason.to_string(),
                 source: None,
             }
-            .build(text),
+            .build(site.text),
         );
     }
     let mut type_class = None;
     if unsupported.is_none()
-        && let Err(error) = type_def.parse(value, &schema.types)
+        && let Err(error) = type_def.parse(site.value, &site.schema.types)
     {
-        type_class = Some(push_type_error(
-            findings, text, table, key, field, value, pointer, span, node, module, schema, &error,
-            type_def,
-        ));
+        type_class = Some(push_type_error(findings, site, &error, type_def));
     }
-    if let Some(constraint) = constraint {
-        check_constraint(
-            findings, text, table, key, field, value, pointer, span, node, module, schema,
-            constraint, type_def, type_class,
-        );
+    if let Some(constraint) = site.constraint {
+        check_constraint(findings, site, constraint, type_def, type_class);
     }
     {
         let mut check = XPathCheck {
-            schema,
+            schema: site.schema,
             xpath,
             findings,
-            text,
-            table,
-            key,
-            pointer,
-            span,
-            node,
-            module,
-            field,
-            value,
+            text: site.text,
+            table: site.table,
+            key: site.key,
+            pointer: site.pointer,
+            span: site.span,
+            node: site.node,
+            module: site.module,
+            field: site.field,
+            value: site.value,
         };
         check.run();
     }
     if unsupported.is_some() {
         return;
     }
-    if schema
-        .node(node)
+    if site
+        .schema
+        .node(site.node)
         .is_some_and(|node| node.has(flags::DEVIATION))
     {
         findings.push(
             FindingBuilder {
                 class: FindingClass::DeviationUnapplied,
                 severity: None,
-                pointer: pointer.to_string(),
-                table,
-                key,
-                field: Some(field),
-                value: Some(value.to_string()),
-                schema_path: Some(schema.display_path(node)),
-                module: module.map(str::to_string),
-                span,
+                pointer: site.pointer.to_string(),
+                table: site.table,
+                key: site.key,
+                field: Some(site.field),
+                value: Some(site.value.to_string()),
+                schema_path: Some(site.schema.display_path(site.node)),
+                module: site.module.map(str::to_string),
+                span: site.span,
                 message: "a deviation on this node was not applied".to_string(),
                 source: None,
             }
-            .build(text),
+            .build(site.text),
         );
     }
 }
@@ -539,19 +530,9 @@ impl XPathCheck<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_type_error(
     findings: &mut Findings,
-    text: &str,
-    table: &str,
-    key: &str,
-    field: &str,
-    value: &str,
-    pointer: &str,
-    span: Span,
-    node: u32,
-    module: Option<&str>,
-    schema: &Schema,
+    site: &ValueSite<'_>,
     error: &TypeError,
     type_def: &TypeDef,
 ) -> FindingClass {
@@ -606,35 +587,25 @@ fn push_type_error(
         FindingBuilder {
             class,
             severity: None,
-            pointer: pointer.to_string(),
-            table,
-            key,
-            field: Some(field),
-            value: Some(value.to_string()),
-            schema_path: Some(schema.display_path(node)),
-            module: module.map(str::to_string),
-            span,
+            pointer: site.pointer.to_string(),
+            table: site.table,
+            key: site.key,
+            field: Some(site.field),
+            value: Some(site.value.to_string()),
+            schema_path: Some(site.schema.display_path(site.node)),
+            module: site.module.map(str::to_string),
+            span: site.span,
             message,
             source: None,
         }
-        .build(text),
+        .build(site.text),
     );
     class
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_constraint(
     findings: &mut Findings,
-    text: &str,
-    table: &str,
-    key: &str,
-    field: &str,
-    value: &str,
-    pointer: &str,
-    span: Span,
-    node: u32,
-    module: Option<&str>,
-    schema: &Schema,
+    site: &ValueSite<'_>,
     constraint: &ConstraintSpec,
     type_def: &TypeDef,
     type_error: Option<FindingClass>,
@@ -644,9 +615,9 @@ fn check_constraint(
         && let Some((low, high)) = parse_range(range)
     {
         let parsed = if type_def.base == BaseType::Decimal64 {
-            crate::resolve::typedef::decimal_value(value, type_def.fraction_digits)
+            crate::resolve::typedef::decimal_value(site.value, type_def.fraction_digits)
         } else {
-            crate::schema::types::parse_integer(value)
+            crate::schema::types::parse_integer(site.value)
         };
         if let Some(parsed) = parsed
             && (parsed < low || parsed > high)
@@ -655,18 +626,18 @@ fn check_constraint(
                 FindingBuilder {
                     class: FindingClass::RangeViolation,
                     severity: None,
-                    pointer: pointer.to_string(),
-                    table,
-                    key,
-                    field: Some(field),
-                    value: Some(value.to_string()),
-                    schema_path: Some(schema.display_path(node)),
-                    module: module.map(str::to_string),
-                    span,
+                    pointer: site.pointer.to_string(),
+                    table: site.table,
+                    key: site.key,
+                    field: Some(site.field),
+                    value: Some(site.value.to_string()),
+                    schema_path: Some(site.schema.display_path(site.node)),
+                    module: site.module.map(str::to_string),
+                    span: site.span,
                     message: format!("value is outside the binding range `{range}`"),
                     source: Some(ConstraintSource::Binding),
                 }
-                .build(text),
+                .build(site.text),
             );
         }
     }
@@ -679,44 +650,44 @@ fn check_constraint(
                 FindingBuilder {
                     class: FindingClass::PatternUnsupported,
                     severity: None,
-                    pointer: pointer.to_string(),
-                    table,
-                    key,
-                    field: Some(field),
-                    value: Some(value.to_string()),
-                    schema_path: Some(schema.display_path(node)),
-                    module: module.map(str::to_string),
-                    span,
+                    pointer: site.pointer.to_string(),
+                    table: site.table,
+                    key: site.key,
+                    field: Some(site.field),
+                    value: Some(site.value.to_string()),
+                    schema_path: Some(site.schema.display_path(site.node)),
+                    module: site.module.map(str::to_string),
+                    span: site.span,
                     message: compiled
                         .unsupported
                         .as_ref()
                         .map_or_else(|| "pattern is unsupported".to_string(), ToString::to_string),
                     source: Some(ConstraintSource::Binding),
                 }
-                .build(text),
+                .build(site.text),
             );
-        } else if compiled.evaluate(value) == Match::No {
+        } else if compiled.evaluate(site.value) == Match::No {
             findings.push(
                 FindingBuilder {
                     class: FindingClass::PatternMismatch,
                     severity: None,
-                    pointer: pointer.to_string(),
-                    table,
-                    key,
-                    field: Some(field),
-                    value: Some(value.to_string()),
-                    schema_path: Some(schema.display_path(node)),
-                    module: module.map(str::to_string),
-                    span,
+                    pointer: site.pointer.to_string(),
+                    table: site.table,
+                    key: site.key,
+                    field: Some(site.field),
+                    value: Some(site.value.to_string()),
+                    schema_path: Some(site.schema.display_path(site.node)),
+                    module: site.module.map(str::to_string),
+                    span: site.span,
                     message: format!("value does not match `{pattern}`"),
                     source: Some(ConstraintSource::Binding),
                 }
-                .build(text),
+                .build(site.text),
             );
         }
     }
     match constraint.kind {
-        Some(FieldKind::Cidr) => match parse_cidr(value, None) {
+        Some(FieldKind::Cidr) => match parse_cidr(site.value, None) {
             Ok(cidr) => {
                 if cidr.host_bits_set {
                     if constraint.canonical {
@@ -724,36 +695,36 @@ fn check_constraint(
                             FindingBuilder {
                                 class: FindingClass::InvalidCidr,
                                 severity: None,
-                                pointer: pointer.to_string(),
-                                table,
-                                key,
-                                field: Some(field),
-                                value: Some(value.to_string()),
-                                schema_path: Some(schema.display_path(node)),
-                                module: module.map(str::to_string),
-                                span,
+                                pointer: site.pointer.to_string(),
+                                table: site.table,
+                                key: site.key,
+                                field: Some(site.field),
+                                value: Some(site.value.to_string()),
+                                schema_path: Some(site.schema.display_path(site.node)),
+                                module: site.module.map(str::to_string),
+                                span: site.span,
                                 message: "prefix has host bits set".to_string(),
                                 source: Some(ConstraintSource::Binding),
                             }
-                            .build(text),
+                            .build(site.text),
                         );
                     } else {
                         findings.push(
                             FindingBuilder {
                                 class: FindingClass::NoncanonicalValue,
                                 severity: None,
-                                pointer: pointer.to_string(),
-                                table,
-                                key,
-                                field: Some(field),
-                                value: Some(value.to_string()),
-                                schema_path: Some(schema.display_path(node)),
-                                module: module.map(str::to_string),
-                                span,
+                                pointer: site.pointer.to_string(),
+                                table: site.table,
+                                key: site.key,
+                                field: Some(site.field),
+                                value: Some(site.value.to_string()),
+                                schema_path: Some(site.schema.display_path(site.node)),
+                                module: site.module.map(str::to_string),
+                                span: site.span,
                                 message: "prefix has host bits set".to_string(),
                                 source: Some(ConstraintSource::Binding),
                             }
-                            .build(text),
+                            .build(site.text),
                         );
                     }
                 }
@@ -763,18 +734,18 @@ fn check_constraint(
                     FindingBuilder {
                         class: FindingClass::InvalidCidr,
                         severity: None,
-                        pointer: pointer.to_string(),
-                        table,
-                        key,
-                        field: Some(field),
-                        value: Some(value.to_string()),
-                        schema_path: Some(schema.display_path(node)),
-                        module: module.map(str::to_string),
-                        span,
+                        pointer: site.pointer.to_string(),
+                        table: site.table,
+                        key: site.key,
+                        field: Some(site.field),
+                        value: Some(site.value.to_string()),
+                        schema_path: Some(site.schema.display_path(site.node)),
+                        module: site.module.map(str::to_string),
+                        span: site.span,
                         message: error.message,
                         source: Some(ConstraintSource::Binding),
                     }
-                    .build(text),
+                    .build(site.text),
                 );
             }
         },
@@ -784,82 +755,82 @@ fn check_constraint(
             } else {
                 6
             };
-            if value.contains('/') {
+            if site.value.contains('/') {
                 findings.push(
                     FindingBuilder {
                         class: FindingClass::InvalidCidr,
                         severity: None,
-                        pointer: pointer.to_string(),
-                        table,
-                        key,
-                        field: Some(field),
-                        value: Some(value.to_string()),
-                        schema_path: Some(schema.display_path(node)),
-                        module: module.map(str::to_string),
-                        span,
+                        pointer: site.pointer.to_string(),
+                        table: site.table,
+                        key: site.key,
+                        field: Some(site.field),
+                        value: Some(site.value.to_string()),
+                        schema_path: Some(site.schema.display_path(site.node)),
+                        module: site.module.map(str::to_string),
+                        span: site.span,
                         message: "an address field must not carry a prefix length".to_string(),
                         source: Some(ConstraintSource::Binding),
                     }
-                    .build(text),
+                    .build(site.text),
                 );
-            } else if let Err(error) = parse_cidr(value, Some(family)) {
+            } else if let Err(error) = parse_cidr(site.value, Some(family)) {
                 findings.push(
                     FindingBuilder {
                         class: FindingClass::InvalidCidr,
                         severity: None,
-                        pointer: pointer.to_string(),
-                        table,
-                        key,
-                        field: Some(field),
-                        value: Some(value.to_string()),
-                        schema_path: Some(schema.display_path(node)),
-                        module: module.map(str::to_string),
-                        span,
+                        pointer: site.pointer.to_string(),
+                        table: site.table,
+                        key: site.key,
+                        field: Some(site.field),
+                        value: Some(site.value.to_string()),
+                        schema_path: Some(site.schema.display_path(site.node)),
+                        module: site.module.map(str::to_string),
+                        span: site.span,
                         message: error.message,
                         source: Some(ConstraintSource::Binding),
                     }
-                    .build(text),
+                    .build(site.text),
                 );
             }
         }
-        Some(FieldKind::Mac) => match parse_mac(value) {
+        Some(FieldKind::Mac) => match parse_mac(site.value) {
             Ok(mac) => {
                 if constraint.unicast && mac.is_multicast() {
                     findings.push(
                         FindingBuilder {
                             class: FindingClass::InvalidMac,
                             severity: None,
-                            pointer: pointer.to_string(),
-                            table,
-                            key,
-                            field: Some(field),
-                            value: Some(value.to_string()),
-                            schema_path: Some(schema.display_path(node)),
-                            module: module.map(str::to_string),
-                            span,
+                            pointer: site.pointer.to_string(),
+                            table: site.table,
+                            key: site.key,
+                            field: Some(site.field),
+                            value: Some(site.value.to_string()),
+                            schema_path: Some(site.schema.display_path(site.node)),
+                            module: site.module.map(str::to_string),
+                            span: site.span,
                             message: "MAC address has the group bit set".to_string(),
                             source: Some(ConstraintSource::Binding),
                         }
-                        .build(text),
+                        .build(site.text),
                     );
                 }
-                if mac.canonical() != value {
+                if mac.canonical() != site.value {
                     findings.push(
                         FindingBuilder {
                             class: FindingClass::NoncanonicalValue,
                             severity: None,
-                            pointer: pointer.to_string(),
-                            table,
-                            key,
-                            field: Some(field),
-                            value: Some(value.to_string()),
-                            schema_path: Some(schema.display_path(node)),
-                            module: module.map(str::to_string),
-                            span,
+                            pointer: site.pointer.to_string(),
+                            table: site.table,
+                            key: site.key,
+                            field: Some(site.field),
+                            value: Some(site.value.to_string()),
+                            schema_path: Some(site.schema.display_path(site.node)),
+                            module: site.module.map(str::to_string),
+                            span: site.span,
                             message: format!("canonical form is `{}`", mac.canonical()),
                             source: Some(ConstraintSource::Binding),
                         }
-                        .build(text),
+                        .build(site.text),
                     );
                 }
             }
@@ -868,18 +839,18 @@ fn check_constraint(
                     FindingBuilder {
                         class: FindingClass::InvalidMac,
                         severity: None,
-                        pointer: pointer.to_string(),
-                        table,
-                        key,
-                        field: Some(field),
-                        value: Some(value.to_string()),
-                        schema_path: Some(schema.display_path(node)),
-                        module: module.map(str::to_string),
-                        span,
+                        pointer: site.pointer.to_string(),
+                        table: site.table,
+                        key: site.key,
+                        field: Some(site.field),
+                        value: Some(site.value.to_string()),
+                        schema_path: Some(site.schema.display_path(site.node)),
+                        module: site.module.map(str::to_string),
+                        span: site.span,
                         message: error.message,
                         source: Some(ConstraintSource::Binding),
                     }
-                    .build(text),
+                    .build(site.text),
                 );
             }
         },
@@ -887,6 +858,7 @@ fn check_constraint(
     }
 }
 
+// A row reference needs the row, its schema node, and the finding sink; the row is the unit.
 #[allow(clippy::too_many_arguments)]
 fn check_reference(
     schema: &Schema,
@@ -1015,6 +987,7 @@ fn check_reference(
     let _ = bindings;
 }
 
+// The leafref walk shares the row and its binding; no caller varies them separately.
 #[allow(clippy::too_many_arguments)]
 fn check_leafrefs(
     schema: &Schema,

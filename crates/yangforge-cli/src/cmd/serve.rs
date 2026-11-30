@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use yangforge_server::{Config, run as serve_server};
 
 /// Runs `serve`.
+// The nine parameters are the documented serve flags; they have no other caller shape.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     bind: IpAddr,
