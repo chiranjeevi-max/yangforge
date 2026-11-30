@@ -257,6 +257,10 @@ pub struct Findings {
     items: Vec<Finding>,
     totals: BTreeMap<FindingClass, u64>,
     total: u64,
+    errors: u64,
+    warnings: u64,
+    infos: u64,
+    unverifiable: u64,
     truncated: bool,
 }
 
@@ -267,6 +271,10 @@ impl Findings {
             items: Vec::new(),
             totals: BTreeMap::new(),
             total: 0,
+            errors: 0,
+            warnings: 0,
+            infos: 0,
+            unverifiable: 0,
             truncated: false,
         }
     }
@@ -275,6 +283,17 @@ impl Findings {
     pub fn push(&mut self, finding: Finding) {
         self.total = self.total.saturating_add(1);
         *self.totals.entry(finding.class).or_insert(0) += 1;
+        match finding.severity {
+            Severity::Error => self.errors = self.errors.saturating_add(1),
+            Severity::Warning => self.warnings = self.warnings.saturating_add(1),
+            Severity::Info => {
+                if is_unverifiable(finding.class) {
+                    self.unverifiable = self.unverifiable.saturating_add(1);
+                } else {
+                    self.infos = self.infos.saturating_add(1);
+                }
+            }
+        }
         if self.items.len() >= MAX_FINDINGS {
             self.truncated = true;
             return;
@@ -330,34 +349,21 @@ impl Findings {
         &self.totals
     }
 
-    /// Exact counts by severity.
+    /// Exact counts by severity, including findings not retained.
     pub fn severity_totals(&self) -> (u64, u64, u64, u64) {
-        let mut error = 0u64;
-        let mut warning = 0u64;
-        let mut info = 0u64;
-        let mut unverifiable = 0u64;
-        for finding in &self.items {
-            match finding.severity {
-                Severity::Error => error = error.saturating_add(1),
-                Severity::Warning => warning = warning.saturating_add(1),
-                Severity::Info => {
-                    if matches!(
-                        finding.class,
-                        FindingClass::PatternUnsupported
-                            | FindingClass::XPathUnsupported
-                            | FindingClass::DeviationUnapplied
-                            | FindingClass::NodeNotEnabled
-                            | FindingClass::LeafrefUnverifiable
-                    ) {
-                        unverifiable = unverifiable.saturating_add(1);
-                    } else {
-                        info = info.saturating_add(1);
-                    }
-                }
-            }
-        }
-        (error, warning, info, unverifiable)
+        (self.errors, self.warnings, self.infos, self.unverifiable)
     }
+}
+
+fn is_unverifiable(class: FindingClass) -> bool {
+    matches!(
+        class,
+        FindingClass::PatternUnsupported
+            | FindingClass::XPathUnsupported
+            | FindingClass::DeviationUnapplied
+            | FindingClass::NodeNotEnabled
+            | FindingClass::LeafrefUnverifiable
+    )
 }
 
 impl Default for Findings {

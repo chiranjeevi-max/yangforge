@@ -70,6 +70,7 @@ module cap {
     assert_eq!(report.findings.len(), MAX_FINDINGS);
     assert!(report.truncated);
     assert_eq!(report.findings_total, total as u64);
+    assert_eq!(report.summary.error, total as u64);
     assert_eq!(
         report.by_class.get(FindingClass::RangeViolation.as_str()),
         Some(&(total as u64))
