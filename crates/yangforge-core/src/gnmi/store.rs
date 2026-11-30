@@ -97,10 +97,19 @@ impl Datastore {
 
     /// Entries matching a prefix, sorted by path.
     pub fn matching(&self, prefix: &str) -> Vec<(&String, &Entry)> {
-        self.entries
-            .iter()
-            .filter(|(key, _)| key_matches_prefix(key, prefix))
-            .collect()
+        // The store is ordered by path, so every key that starts with `prefix`
+        // is contiguous; the range avoids scanning unrelated entries while the
+        // prefix check still rejects a sibling such as `.../PORT_LIST2`.
+        let mut matches = Vec::new();
+        for (key, entry) in self.entries.range(prefix.to_string()..) {
+            if !key.starts_with(prefix) {
+                break;
+            }
+            if key_matches_prefix(key, prefix) {
+                matches.push((key, entry));
+            }
+        }
+        matches
     }
 
     /// Re-resolves stored node ids against a new schema generation.
@@ -685,6 +694,39 @@ fn resolve_error(error: &ResolveError, pointer: &str) -> GetError {
         class,
         pointer: pointer.to_string(),
         message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Datastore, Entry, StoreValue};
+
+    fn store() -> Datastore {
+        let mut store = Datastore::new();
+        for key in ["/a", "/a[x=1]", "/a[x=1]/b", "/a2", "/ab", "/b[x=1]"] {
+            store.entries.insert(
+                key.to_string(),
+                Entry {
+                    node: 0,
+                    value: StoreValue::Scalar("v".to_string()),
+                    state: false,
+                },
+            );
+        }
+        store
+    }
+
+    #[test]
+    fn a_prefix_range_matches_exactly_the_boundary_keys() {
+        let store = store();
+        let keys: Vec<&str> = store
+            .matching("/a")
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(keys, vec!["/a", "/a[x=1]", "/a[x=1]/b"]);
+        assert_eq!(store.matching("").len(), 6);
+        assert!(store.matching("/a[x=1]/c").is_empty());
     }
 }
 

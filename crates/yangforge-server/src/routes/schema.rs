@@ -530,25 +530,18 @@ fn search_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Valu
     let schema = &generation.compiled.schema;
     let needle = text.to_ascii_lowercase();
     let mut scored: Vec<(u8, usize, u32)> = Vec::new();
-    for (id, node) in schema.iter() {
-        if node.kind().is_none_or(|kind| !kind.is_data()) {
-            continue;
-        }
-        let name = schema.name(id).unwrap_or("");
-        let path = schema.display_path(id);
-        let path_lower = path.to_ascii_lowercase();
-        let score = if name.eq_ignore_ascii_case(&text) {
-            0
-        } else if name.to_ascii_lowercase().starts_with(&needle) {
-            1
-        } else if path_lower.contains(&needle) {
-            2
-        } else if is_subsequence(&needle, &path_lower) {
-            3
-        } else {
-            continue;
-        };
-        scored.push((score, path.len(), id));
+    let mut path = String::new();
+    let mut lower = String::new();
+    for root in &schema.roots {
+        search_walk(
+            schema,
+            *root,
+            &text,
+            &needle,
+            &mut path,
+            &mut lower,
+            &mut scored,
+        );
     }
     scored.sort_by(|left, right| {
         left.0
@@ -570,6 +563,70 @@ fn search_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Valu
         "items": items,
         "transport": "sse-sim",
     }))
+}
+
+fn search_walk(
+    schema: &yangforge_core::Schema,
+    id: u32,
+    text: &str,
+    needle: &str,
+    path: &mut String,
+    lower: &mut String,
+    scored: &mut Vec<(u8, usize, u32)>,
+) {
+    let Some(node) = schema.node(id) else {
+        return;
+    };
+    let name = schema.name(id).unwrap_or("");
+    let module = schema.module(id);
+    let parent_module = if node.parent == yangforge_core::NO_NODE {
+        None
+    } else {
+        schema.module(node.parent)
+    };
+    let segment = match module {
+        Some(module)
+            if parent_module.is_none()
+                || parent_module.is_some_and(|parent| parent.name != module.name) =>
+        {
+            format!("{}:{name}", module.prefix)
+        }
+        _ => name.to_string(),
+    };
+    let path_start = path.len();
+    let lower_start = lower.len();
+    path.push('/');
+    path.push_str(&segment);
+    lower.push('/');
+    for character in segment.chars() {
+        lower.push(character.to_ascii_lowercase());
+    }
+    if node.kind().is_some_and(NodeKind::is_data) {
+        let score = if name.eq_ignore_ascii_case(text) {
+            Some(0)
+        } else if starts_with_ignore_case(name, needle) {
+            Some(1)
+        } else if lower.contains(needle) {
+            Some(2)
+        } else if is_subsequence(needle, lower) {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(score) = score {
+            scored.push((score, path.len(), id));
+        }
+    }
+    for child in schema.children(id) {
+        search_walk(schema, child, text, needle, path, lower, scored);
+    }
+    path.truncate(path_start);
+    lower.truncate(lower_start);
+}
+
+fn starts_with_ignore_case(text: &str, needle: &str) -> bool {
+    text.get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
 }
 
 fn is_subsequence(needle: &str, haystack: &str) -> bool {

@@ -456,36 +456,37 @@ impl Schema {
                 Some((prefix, name)) => (Some(prefix), name),
                 None => (None, segment),
             };
-            let candidates: Vec<u32> = match current {
-                None => self
-                    .roots
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        self.name(*id) == Some(name)
-                            && prefix.is_none_or(|prefix| {
-                                self.module(*id).is_some_and(|module| {
-                                    module.prefix == prefix || module.name == prefix
-                                })
-                            })
-                    })
-                    .collect(),
-                Some(parent) => self
-                    .children(parent)
-                    .filter(|id| {
-                        self.name(*id) == Some(name)
-                            && prefix.is_none_or(|prefix| {
-                                self.module(*id).is_some_and(|module| {
-                                    module.prefix == prefix || module.name == prefix
-                                })
-                            })
-                    })
-                    .collect(),
+            let matches_prefix = |id: u32| {
+                prefix.is_none_or(|prefix| {
+                    self.module(id)
+                        .is_some_and(|module| module.prefix == prefix || module.name == prefix)
+                })
             };
-            match candidates.as_slice() {
-                [] => return Err(LookupError::NotFound),
-                [only] => current = Some(*only),
-                many => return Err(LookupError::Ambiguous(many.to_vec())),
+            match current {
+                None => {
+                    let candidates: Vec<u32> = self
+                        .roots
+                        .iter()
+                        .copied()
+                        .filter(|id| self.name(*id) == Some(name) && matches_prefix(*id))
+                        .collect();
+                    match candidates.as_slice() {
+                        [] => return Err(LookupError::NotFound),
+                        [only] => current = Some(*only),
+                        many => return Err(LookupError::Ambiguous(many.to_vec())),
+                    }
+                }
+                Some(parent) => {
+                    // Duplicate child names are a compile error, so the
+                    // `by_child` index has the only candidate below a parent.
+                    let Some(child) = self.child(parent, name) else {
+                        return Err(LookupError::NotFound);
+                    };
+                    if !matches_prefix(child) {
+                        return Err(LookupError::NotFound);
+                    }
+                    current = Some(child);
+                }
             }
         }
         current.ok_or(LookupError::NotFound)
