@@ -541,6 +541,177 @@ fn ending_the_reader_of_a_closed_subscription_releases_the_slot() {
 }
 
 #[test]
+fn the_sample_budget_is_process_wide() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let (status, body) = subscribe(
+                &test.app,
+                json!({"subscription": [{
+                    "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                    "mode": "SAMPLE",
+                    "sample_interval": 100
+                }]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            ids.push(body["subscription"].as_str().expect("id").to_string());
+        }
+        let subscriptions: Vec<_> = {
+            let map = test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map");
+            ids.iter()
+                .map(|id| map.get(id).cloned().expect("subscription"))
+                .collect()
+        };
+        let (status, body) =
+            post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 100_000})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        {
+            let heaviest = subscriptions.first().expect("first subscription");
+            let heaviest = heaviest.lock().expect("subscription");
+            let close = heaviest.closed.as_ref().expect("the heaviest is closed");
+            assert_eq!(close.code, "stream_rate_limit", "{close:?}");
+            assert_eq!(close.detail["pending"], json!(1_000), "{close:?}");
+        }
+        {
+            for subscription in subscriptions.iter().skip(1) {
+                let sub = subscription.lock().expect("subscription");
+                assert!(sub.closed.is_none(), "{:?}", sub.closed);
+                assert_eq!(
+                    sub.total_events, 1_001,
+                    "the shared budget leaves one 1,000-sample stream per side"
+                );
+            }
+        }
+
+        let response = events_request(&test.app, &ids[0], None).await;
+        let text = collect_events(response, 2).await;
+        assert!(text.contains("event: stream_rate_limit"), "{text}");
+        assert!(text.contains("\"pending\":1000"), "{text}");
+    });
+}
+
+#[test]
+fn a_full_channel_closes_with_stream_overflow() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                "mode": "SAMPLE",
+                "sample_interval": 100
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let (status, body) =
+            post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 110_000})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let subscription = {
+            let map = test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map");
+            map.get(&id).cloned().expect("subscription")
+        };
+        {
+            let sub = subscription.lock().expect("subscription");
+            let close = sub.closed.as_ref().expect("the stream is closed");
+            assert_eq!(close.code, "stream_overflow", "{close:?}");
+            assert_eq!(close.detail["dropped"], json!(1), "{close:?}");
+        }
+        // The ring kept the event that the channel refused, so a reconnect
+        // after the last delivered sequence reads it and then the close.
+        let response = events_request(&test.app, &id, Some(1_024)).await;
+        let text = collect_events(response, 2).await;
+        assert!(text.contains("event: stream_overflow"), "{text}");
+        assert!(text.contains("\"dropped\":1"), "{text}");
+    });
+}
+
+#[test]
+fn an_event_limit_reached_mid_advance_closes_with_stream_event_limit() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                "mode": "SAMPLE",
+                "sample_interval": 100
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let subscription = {
+            let map = test
+                .state
+                .inner
+                .subscriptions
+                .lock()
+                .expect("subscription map");
+            map.get(&id).cloned().expect("subscription")
+        };
+        subscription.lock().expect("subscription").total_events = 999_999;
+        let (status, body) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 200})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        {
+            let sub = subscription.lock().expect("subscription");
+            let close = sub.closed.as_ref().expect("the stream is closed");
+            assert_eq!(close.code, "stream_event_limit", "{close:?}");
+            assert_eq!(close.detail["events"], json!(1_000_000), "{close:?}");
+            assert_eq!(sub.total_events, 1_000_000);
+        }
+        let response = events_request(&test.app, &id, None).await;
+        let text = collect_events(response, 3).await;
+        assert!(text.contains("event: stream_event_limit"), "{text}");
+        assert!(text.contains("\"events\":1000000"), "{text}");
+    });
+}
+
+#[test]
+fn a_reconnect_older_than_the_ring_closes_with_stream_gap() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                "mode": "SAMPLE",
+                "sample_interval": 100
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let (status, body) =
+            post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 110_000})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let response = events_request(&test.app, &id, Some(0)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = collect_events(response, 1).await;
+        assert!(text.contains("event: stream_gap"), "{text}");
+        assert!(text.contains("\"missing_from\":1"), "{text}");
+        assert!(text.contains("\"missing_to\":1"), "{text}");
+    });
+}
+
+#[test]
 fn a_missing_subscription_answers_404() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {

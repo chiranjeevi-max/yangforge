@@ -2,7 +2,7 @@
 
 use crate::error::ApiError;
 use crate::json_body::JsonBody;
-use crate::state::{AppState, StreamClose, Subscription};
+use crate::state::{AppState, STREAM_EVENTS_PER_SECOND, StreamClose, Subscription};
 use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -21,8 +21,6 @@ use yangforge_core::gnmi::{
     SubscribeRequest, Telemetry, ValidatedPath, get, parse_path, validate_request,
 };
 
-/// Maximum events emitted by one clock advance before the stream is closed.
-const MAX_EVENTS_PER_ADVANCE: u64 = 2_000;
 /// The per-subscription ring.
 const RING: usize = 1_024;
 /// The per-subscription channel.
@@ -450,9 +448,9 @@ fn push_event(
     value: Option<Vec<Rendered>>,
     previous: Option<Vec<Rendered>>,
     emit: Emit,
-) {
+) -> bool {
     if subscription.closed.is_some() {
-        return;
+        return false;
     }
     if subscription.total_events >= EVENT_LIMIT {
         close_subscription(
@@ -461,7 +459,7 @@ fn push_event(
             format!("subscription reached {EVENT_LIMIT} events"),
             json!({"events": subscription.total_events}),
         );
-        return;
+        return false;
     }
     subscription.seq = subscription.seq.saturating_add(1);
     let event = Event {
@@ -482,7 +480,7 @@ fn push_event(
             format!("one event exceeds the {VALUE_LIMIT}-byte value bound"),
             json!({"bytes": event.value_bytes(), "limit": VALUE_LIMIT}),
         );
-        return;
+        return false;
     }
     let event = Arc::new(event);
     if subscription.ring.len() >= RING
@@ -504,11 +502,12 @@ fn push_event(
                 "channel": CHANNEL,
             }),
         );
-        return;
+        return false;
     }
     subscription.channel.push_back(event);
     subscription.total_events = subscription.total_events.saturating_add(1);
     let _ = subscription.notify.send(());
+    true
 }
 
 /// Emits `ON_CHANGE` events after a successful Set.
@@ -587,12 +586,85 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
 }
 
 /// Emits `SAMPLE` and heartbeat events after a clock advance.
+///
+/// Sample emissions draw from one process-wide token bucket that refills at
+/// `STREAM_EVENTS_PER_SECOND` and is capped at `STREAM_EVENT_BURST`. When the
+/// due samples of an advance exceed the bucket, the heaviest sample
+/// subscriptions are closed with `stream_rate_limit` before any of their
+/// samples are produced, so the bound is global rather than per subscription.
 pub fn on_clock_advance(state: &AppState, now: u64) {
     let elapsed = elapsed_ms(now);
     let datastore = state.datastore();
     let state_store = state.state_store();
     let mut map = lock_subscriptions(state);
     reap_subscriptions(&mut map, state.tick(), false);
+    let mut budget = match state.inner.stream_budget.lock() {
+        Ok(budget) => budget,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut available = budget.refill(now);
+
+    let mut demands: Vec<(String, u64)> = Vec::new();
+    for (id, subscription) in map.iter() {
+        let sub = lock_subscription(subscription);
+        if sub.closed.is_some() {
+            continue;
+        }
+        let mut demand = 0u64;
+        for path in &sub.request.paths {
+            if path.mode != Mode::Sample {
+                continue;
+            }
+            let Some(interval) = path.sample_interval_ms else {
+                continue;
+            };
+            let due = elapsed / interval.max(1);
+            let last = sub
+                .last_sample_ordinal
+                .get(&path.canonical)
+                .copied()
+                .unwrap_or(0);
+            demand = demand.saturating_add(due.saturating_sub(last));
+        }
+        if demand > 0 {
+            demands.push((id.clone(), demand));
+        }
+    }
+    let total: u64 = demands.iter().map(|(_, demand)| *demand).sum();
+    if total > available {
+        let mut order: Vec<usize> = (0..demands.len()).collect();
+        order.sort_by(|left, right| {
+            demands[*right]
+                .1
+                .cmp(&demands[*left].1)
+                .then_with(|| demands[*left].0.cmp(&demands[*right].0))
+        });
+        let mut excess = total - available;
+        for index in order {
+            if excess == 0 {
+                break;
+            }
+            let Some((id, demand)) = demands.get(index) else {
+                continue;
+            };
+            let Some(subscription) = map.get(id) else {
+                continue;
+            };
+            let mut sub = lock_subscription(subscription);
+            close_subscription(
+                &mut sub,
+                "stream_rate_limit",
+                "the process-wide sample rate is exhausted".to_string(),
+                json!({
+                    "limit": STREAM_EVENTS_PER_SECOND,
+                    "pending": demand,
+                    "window_ms": elapsed,
+                }),
+            );
+            excess = excess.saturating_sub(*demand);
+        }
+    }
+
     for subscription in map.values() {
         let mut sub = lock_subscription(subscription);
         if sub.closed.is_some() {
@@ -616,17 +688,18 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                         continue;
                     }
                     let mut ordinal = last.saturating_add(1);
-                    let mut emitted = 0u64;
                     while ordinal <= due {
-                        if emitted >= MAX_EVENTS_PER_ADVANCE {
-                            sub.closed = Some(StreamClose {
-                                code: "stream_rate_limit",
-                                message: "one clock advance produced too many samples".to_string(),
-                                detail: json!({
-                                    "limit": MAX_EVENTS_PER_ADVANCE,
+                        if available == 0 {
+                            close_subscription(
+                                &mut sub,
+                                "stream_rate_limit",
+                                "the process-wide sample rate is exhausted".to_string(),
+                                json!({
+                                    "limit": STREAM_EVENTS_PER_SECOND,
                                     "pending": due.saturating_sub(ordinal).saturating_add(1),
+                                    "window_ms": elapsed,
                                 }),
-                            });
+                            );
                             break;
                         }
                         let sample_now = yangforge_core::gnmi::START_NS.saturating_add(
@@ -640,14 +713,29 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                             sample_now,
                             &path,
                         );
+                        let mut closed = false;
                         for (event_path, values) in events {
+                            if available == 0 {
+                                close_subscription(
+                                    &mut sub,
+                                    "stream_rate_limit",
+                                    "the process-wide sample rate is exhausted".to_string(),
+                                    json!({
+                                        "limit": STREAM_EVENTS_PER_SECOND,
+                                        "pending": due.saturating_sub(ordinal).saturating_add(1),
+                                        "window_ms": elapsed,
+                                    }),
+                                );
+                                closed = true;
+                                break;
+                            }
                             let previous = sub.last_values.get(&event_path).cloned();
                             if path.suppress_redundant && previous == values {
                                 continue;
                             }
                             sub.last_values
                                 .insert(event_path.clone(), values.clone().unwrap_or_default());
-                            push_event(
+                            if push_event(
                                 &mut sub,
                                 event_path,
                                 values,
@@ -658,9 +746,17 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                                     reason: "sample",
                                     ts_ns: sample_now,
                                 },
-                            );
+                            ) {
+                                available = available.saturating_sub(1);
+                            }
+                            if sub.closed.is_some() {
+                                closed = true;
+                                break;
+                            }
                         }
-                        emitted = emitted.saturating_add(1);
+                        if closed {
+                            break;
+                        }
                         ordinal = ordinal.saturating_add(1);
                     }
                     sub.last_sample_ordinal.insert(path.canonical.clone(), due);
@@ -706,6 +802,7 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
             }
         }
     }
+    budget.tokens = available;
 }
 
 /// `GET /api/gnmi/subscribe/{id}/events`.

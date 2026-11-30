@@ -126,6 +126,49 @@ pub struct Subscription {
     pub notify: broadcast::Sender<()>,
 }
 
+/// The process-wide sample rate, in events per simulated second.
+pub const STREAM_EVENTS_PER_SECOND: u64 = 2_000;
+/// The burst one clock advance may draw from the shared sample budget.
+pub const STREAM_EVENT_BURST: u64 = 2_000;
+
+/// The process-wide sample budget.
+///
+/// Tokens refill at `STREAM_EVENTS_PER_SECOND` per simulated second and are
+/// capped at `STREAM_EVENT_BURST`, so a burst cannot queue without a bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamBudget {
+    /// Events available to emit.
+    pub tokens: u64,
+    /// Simulated instant the tokens were last refilled.
+    pub at_ns: u64,
+}
+
+impl StreamBudget {
+    /// A full burst at the clock start.
+    pub fn new() -> Self {
+        Self {
+            tokens: STREAM_EVENT_BURST,
+            at_ns: yangforge_core::gnmi::START_NS,
+        }
+    }
+
+    /// Refills for the simulated interval that ends at `now_ns` and returns
+    /// the tokens available for this advance.
+    pub fn refill(&mut self, now_ns: u64) -> u64 {
+        let elapsed_ms = now_ns.saturating_sub(self.at_ns) / 1_000_000;
+        let refill = STREAM_EVENTS_PER_SECOND.saturating_mul(elapsed_ms) / 1_000;
+        self.tokens = self.tokens.saturating_add(refill).min(STREAM_EVENT_BURST);
+        self.at_ns = now_ns;
+        self.tokens
+    }
+}
+
+impl Default for StreamBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A typed stream close.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamClose {
@@ -182,6 +225,8 @@ pub struct Inner {
     pub diffs: std::sync::Mutex<RunStore<Arc<DiffRun>>>,
     /// Live subscriptions.
     pub subscriptions: std::sync::Mutex<BTreeMap<String, Arc<std::sync::Mutex<Subscription>>>>,
+    /// The process-wide sample budget.
+    pub stream_budget: std::sync::Mutex<StreamBudget>,
     /// Validation id source.
     pub validation_seq: AtomicU64,
     /// Diff id source.
@@ -279,6 +324,7 @@ impl AppState {
             validations: std::sync::Mutex::new(RunStore::new(validations_capacity.max(1))),
             diffs: std::sync::Mutex::new(RunStore::new(diffs_capacity.max(1))),
             subscriptions: std::sync::Mutex::new(BTreeMap::new()),
+            stream_budget: std::sync::Mutex::new(StreamBudget::new()),
             validation_seq: AtomicU64::new(1),
             diff_seq: AtomicU64::new(1),
             subscription_seq: AtomicU64::new(1),
