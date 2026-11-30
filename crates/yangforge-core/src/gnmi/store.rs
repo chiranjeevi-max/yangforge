@@ -697,6 +697,20 @@ fn resolve_error(error: &ResolveError, pointer: &str) -> GetError {
     }
 }
 
+/// Counts of config and state entries for a health or subscription summary.
+pub fn counts(store: &Datastore) -> (usize, usize) {
+    let mut config = 0usize;
+    let mut state = 0usize;
+    for entry in store.entries.values() {
+        if entry.state {
+            state = state.saturating_add(1);
+        } else {
+            config = config.saturating_add(1);
+        }
+    }
+    (config, state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Datastore, Entry, StoreValue};
@@ -728,18 +742,4 @@ mod tests {
         assert_eq!(store.matching("").len(), 6);
         assert!(store.matching("/a[x=1]/c").is_empty());
     }
-}
-
-/// Counts of config and state entries for a health or subscription summary.
-pub fn counts(store: &Datastore) -> (usize, usize) {
-    let mut config = 0usize;
-    let mut state = 0usize;
-    for entry in store.entries.values() {
-        if entry.state {
-            state = state.saturating_add(1);
-        } else {
-            config = config.saturating_add(1);
-        }
-    }
-    (config, state)
 }
