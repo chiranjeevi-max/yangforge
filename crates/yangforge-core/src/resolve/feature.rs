@@ -265,10 +265,31 @@ impl Parser<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::Token;
+    use super::{Token, tokenize};
+    use crate::span::Span;
 
     #[test]
-    fn tokens_are_stable() {
-        assert_eq!(Token::And, Token::And);
+    fn a_feature_expression_tokenizes_in_precedence_order() {
+        let tokens = tokenize("a and not (b or c)", Span::new(0, 18, 1, 1)).expect("tokens");
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Name("a".to_string()),
+                Token::And,
+                Token::Not,
+                Token::LParen,
+                Token::Name("b".to_string()),
+                Token::Or,
+                Token::Name("c".to_string()),
+                Token::RParen,
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unsupported_operator_is_a_typed_error() {
+        let error = tokenize("a && b", Span::new(0, 6, 1, 1)).expect_err("operator");
+        assert_eq!(error.code, crate::error::DiagCode::InvalidArgument);
+        assert!(error.message.contains('&'), "{}", error.message);
     }
 }

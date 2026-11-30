@@ -360,6 +360,36 @@ module f {
 }
 
 #[test]
+fn an_enabled_feature_keeps_its_subtree() {
+    let module = r#"
+module f {
+  yang-version 1.1;
+  namespace "urn:f";
+  prefix f;
+  feature fast;
+  container c { leaf x { if-feature fast; type string; } }
+}
+"#;
+    let options = CompileOptions {
+        features: ["f:fast".to_string()].into_iter().collect(),
+    };
+    let compiled = match compile(&[unit("f.yang", module)], &options) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!(
+            "compile failed: {}",
+            error
+                .diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    };
+    assert!(compiled.schema.find_display("/f:c/x").is_ok());
+    assert!(compiled.schema.excluded.is_empty());
+}
+
+#[test]
 fn a_deviation_is_indexed_but_never_applied() {
     let module = r#"
 module d {
