@@ -43,6 +43,9 @@ pub(crate) fn collect_top_level<'a>(
 pub(crate) fn apply<'a>(program: &mut Program<'a>, arena: &mut Arena<'a>) {
     let augments = program.augments.clone();
     for (index, record) in augments.iter().enumerate() {
+        if arena.overflow {
+            break;
+        }
         let Some(path) = record.stmt.argument() else {
             continue;
         };

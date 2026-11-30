@@ -15,10 +15,16 @@ pub(crate) fn expand<'a>(program: &mut Program<'a>) -> Arena<'a> {
     let mut arena = Arena::default();
     let modules = program.main_modules.clone();
     for module in modules {
+        if arena.overflow {
+            break;
+        }
         let Some(units) = program.merged.get(&module).cloned() else {
             continue;
         };
         for unit in units {
+            if arena.overflow {
+                break;
+            }
             let Some(ast) = program.ast(unit) else {
                 continue;
             };
@@ -64,6 +70,9 @@ pub(crate) fn expand_children<'a>(
 ) -> Vec<u32> {
     let mut out = Vec::new();
     for child in &parent.children {
+        if arena.overflow {
+            break;
+        }
         if child.keyword == Keyword::Augment {
             if top_level {
                 collect_top_level(program, module, unit, child, scope);
@@ -135,8 +144,7 @@ pub(crate) fn expand_children<'a>(
         for when in child.children_of(Keyword::When) {
             whens.push(StmtRef { stmt: when });
         }
-        let node_index = u32::try_from(arena.nodes.len()).unwrap_or(u32::MAX);
-        arena.nodes.push(ExpandedNode {
+        let Some(node_index) = arena.push_node(ExpandedNode {
             module,
             unit,
             stmt: child,
@@ -148,7 +156,9 @@ pub(crate) fn expand_children<'a>(
             children: Vec::new(),
             parent: None,
             span: child.span,
-        });
+        }) else {
+            continue;
+        };
         path.push(name);
         let children = if child.children.is_empty() {
             Vec::new()

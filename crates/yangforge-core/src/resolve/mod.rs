@@ -194,6 +194,21 @@ pub(crate) struct Arena<'a> {
     pub nodes: Vec<ExpandedNode<'a>>,
     /// Top-level nodes.
     pub roots: Vec<u32>,
+    /// Whether a node was refused by the section 5.4 node bound.
+    pub overflow: bool,
+}
+
+impl<'a> Arena<'a> {
+    /// Adds one expanded node unless the section 5.4 node bound is reached.
+    pub(crate) fn push_node(&mut self, node: ExpandedNode<'a>) -> Option<u32> {
+        if self.nodes.len() >= MAX_SCHEMA_NODES {
+            self.overflow = true;
+            return None;
+        }
+        let index = u32::try_from(self.nodes.len()).ok()?;
+        self.nodes.push(node);
+        Some(index)
+    }
 }
 
 /// One augment waiting to be applied.
@@ -484,7 +499,12 @@ pub fn compile(units: &[LoadUnit], options: &CompileOptions) -> Result<Compiled,
             &mut program.diagnostics,
         )));
     }
-    if let Some(diagnostic) = schema_size_diagnostic(arena.nodes.len()) {
+    let node_count = if arena.overflow {
+        arena.nodes.len().saturating_add(1)
+    } else {
+        arena.nodes.len()
+    };
+    if let Some(diagnostic) = schema_size_diagnostic(node_count) {
         return Err(CompileError::from_diagnostics(vec![diagnostic]));
     }
     let mut schema = crate::schema::build::build(&mut program, &arena);
