@@ -12,7 +12,6 @@ pub(crate) fn apply<'a>(
     roots: &[u32],
     refine: &'a Statement,
     unit: u16,
-    fallback_scope: u32,
 ) {
     let Some(path) = refine.argument() else {
         return;
@@ -36,7 +35,6 @@ pub(crate) fn apply<'a>(
         );
         return;
     };
-    let _ = fallback_scope;
     if let Some(node) = arena
         .nodes
         .get_mut(usize::try_from(target).unwrap_or(usize::MAX))

@@ -92,7 +92,7 @@ pub(crate) fn build(program: &mut Program<'_>) -> Result<(), crate::resolve::Com
     // Duplicate namespaces make an unprefixed identity or top-level name
     // ambiguous, so they are refused before any schema exists.
     let mut namespaces: BTreeMap<String, u16> = BTreeMap::new();
-    for (name, unit) in &selected_modules {
+    for unit in selected_modules.values() {
         let Some(ast) = program.ast(*unit) else {
             continue;
         };
@@ -111,7 +111,6 @@ pub(crate) fn build(program: &mut Program<'_>) -> Result<(), crate::resolve::Com
                 format!("namespace `{namespace}` is already used by module `{first_name}`"),
             );
         }
-        let _ = name;
     }
 
     program.selected_modules = selected_modules;
@@ -420,22 +419,16 @@ fn collect_includes(
     }
     stack.push(module);
     merged.push(module);
-    let includes: Vec<(String, Option<String>, crate::span::Span)> = program
+    let includes: Vec<(String, crate::span::Span)> = program
         .ast(module)
         .map(|ast| {
             ast.includes
                 .iter()
-                .map(|include| {
-                    (
-                        include.submodule.clone(),
-                        include.revision.clone(),
-                        include.span,
-                    )
-                })
+                .map(|include| (include.submodule.clone(), include.span))
                 .collect()
         })
         .unwrap_or_default();
-    for (name, revision, span) in includes {
+    for (name, span) in includes {
         let Some(submodule) = program.selected_submodules.get(&name).copied() else {
             program.error(
                 DiagCode::SubmoduleNotFound,
@@ -462,7 +455,6 @@ fn collect_includes(
             );
             continue;
         }
-        let _ = revision;
         collect_includes(program, submodule, merged, stack);
     }
     stack.pop();

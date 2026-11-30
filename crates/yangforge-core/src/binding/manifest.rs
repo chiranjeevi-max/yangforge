@@ -259,7 +259,7 @@ impl BindingSet {
                     )),
                 }
             }
-            for (field, constraint) in &binding.constraints {
+            for field in binding.constraints.keys() {
                 if !binding.fields.contains_key(field) && !key_leaves.contains(field) {
                     errors.push(BindingError::new(
                         &binding.table,
@@ -267,7 +267,6 @@ impl BindingSet {
                         format!("constraint names unmapped field `{field}`"),
                     ));
                 }
-                let _ = constraint;
             }
             for reference in &binding.refs {
                 if !binding.fields.contains_key(&reference.leaf)

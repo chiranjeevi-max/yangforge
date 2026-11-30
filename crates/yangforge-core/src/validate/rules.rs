@@ -76,15 +76,7 @@ pub fn validate(
 
     let xpath = ValidationXPath::new(schema, bindings, &projected.instance);
     for binding in bindings.iter() {
-        validate_binding(
-            schema,
-            bindings,
-            projected,
-            binding,
-            strict,
-            &xpath,
-            &mut findings,
-        );
+        validate_binding(schema, projected, binding, &xpath, &mut findings);
     }
     validate_vlan_conflicts(projected, &mut findings, text);
     ValidationReport::from_findings(&findings, projected.coverage.clone(), strict)
@@ -92,10 +84,8 @@ pub fn validate(
 
 fn validate_binding(
     schema: &Schema,
-    bindings: &BindingSet,
     projected: &Projected,
     binding: &Binding,
-    strict: bool,
     xpath: &ValidationXPath<'_>,
     findings: &mut Findings,
 ) {
@@ -283,7 +273,6 @@ fn validate_binding(
         for reference in &binding.refs {
             check_reference(
                 schema,
-                bindings,
                 projected,
                 binding,
                 list,
@@ -305,7 +294,6 @@ fn validate_binding(
             module.as_deref(),
         );
     }
-    let _ = strict;
 }
 
 struct ValueSite<'a> {
@@ -884,7 +872,6 @@ fn check_constraint(
 #[allow(clippy::too_many_arguments)]
 fn check_reference(
     schema: &Schema,
-    bindings: &BindingSet,
     projected: &Projected,
     binding: &Binding,
     list: u32,
@@ -1006,7 +993,6 @@ fn check_reference(
             .build(text),
         );
     }
-    let _ = bindings;
 }
 
 // The leafref walk shares the row and its binding; no caller varies them separately.

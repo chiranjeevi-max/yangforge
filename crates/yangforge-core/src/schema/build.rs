@@ -234,9 +234,9 @@ fn build_node(
     if node.kind == NodeKind::List {
         build_keys(program, schema, node, id);
     }
-    build_defaults(program, schema, node, id, type_id);
+    build_defaults(schema, node, id, type_id);
     build_cardinality(schema, node, id);
-    build_constraints(program, schema, node, id);
+    build_constraints(schema, node, id);
     let path = schema.display_path(id);
     if let Some(node_data) = schema
         .nodes
@@ -302,13 +302,7 @@ fn build_keys(program: &mut Program<'_>, schema: &mut Schema, node: &ExpandedNod
     }
 }
 
-fn build_defaults(
-    _program: &mut Program<'_>,
-    schema: &mut Schema,
-    node: &ExpandedNode<'_>,
-    id: u32,
-    type_id: u32,
-) {
+fn build_defaults(schema: &mut Schema, node: &ExpandedNode<'_>, id: u32, type_id: u32) {
     if !matches!(node.kind, NodeKind::Leaf | NodeKind::LeafList) {
         return;
     }
@@ -324,9 +318,6 @@ fn build_defaults(
         && let Some(default) = type_def.default.clone()
     {
         defaults.push(default);
-    }
-    for default in &defaults {
-        let _ = default;
     }
     if !defaults.is_empty() {
         schema.defaults.insert(id, defaults);
@@ -358,12 +349,7 @@ fn build_cardinality(schema: &mut Schema, node: &ExpandedNode<'_>, id: u32) {
     }
 }
 
-fn build_constraints(
-    program: &mut Program<'_>,
-    schema: &mut Schema,
-    node: &ExpandedNode<'_>,
-    id: u32,
-) {
+fn build_constraints(schema: &mut Schema, node: &ExpandedNode<'_>, id: u32) {
     let mut constraints = Vec::new();
     for (kind, keyword) in [
         (ConstraintKind::Must, Keyword::Must),
@@ -405,17 +391,9 @@ fn build_constraints(
             });
         }
     }
-    if constraints
-        .iter()
-        .any(|constraint| matches!(constraint.support, XPathSupport::Unsupported(_)))
-    {
-        // The flag is already set; this keeps the report honest when a later
-        // pass adds a supported constraint.
-    }
     if !constraints.is_empty() {
         schema.constraints.insert(id, constraints);
     }
-    let _ = program;
 }
 
 fn find_child(schema: &Schema, parent: u32, name: &str) -> Option<u32> {

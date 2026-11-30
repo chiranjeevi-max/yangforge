@@ -46,7 +46,6 @@ pub(crate) fn build(program: &mut Program<'_>) {
             }
         }
     }
-    let _ = units;
 }
 
 fn walk<'a>(program: &mut Program<'a>, unit: u16, parent: &'a Statement, scope: u32) {

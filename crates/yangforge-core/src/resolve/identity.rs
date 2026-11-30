@@ -48,7 +48,7 @@ pub(crate) fn collect(program: &mut Program<'_>) {
         }
     }
 
-    let identity_list: Vec<(u16, String, u16, crate::span::Span)> = identity_defs
+    let identity_list: Vec<(u16, String, u16)> = identity_defs
         .values()
         .filter_map(|identity| {
             let scope_id = program
@@ -59,16 +59,11 @@ pub(crate) fn collect(program: &mut Program<'_>) {
             let def = scope
                 .defs
                 .get(&(DefKind::Identity, identity.name.clone()))?;
-            Some((
-                identity.module,
-                identity.name.clone(),
-                def.unit,
-                identity.span,
-            ))
+            Some((identity.module, identity.name.clone(), def.unit))
         })
         .collect();
 
-    for (module, name, unit, span) in identity_list {
+    for (module, name, unit) in identity_list {
         let bases: Vec<String> = program
             .ast(unit)
             .and_then(|ast| {
@@ -94,7 +89,6 @@ pub(crate) fn collect(program: &mut Program<'_>) {
         if let Some(identity) = identity_defs.get_mut(&(module, name)) {
             identity.bases = resolved;
         }
-        let _ = span;
     }
 
     program.features = feature_defs;

@@ -309,7 +309,7 @@ fn expand_uses<'a>(
     );
     stack.pop();
     for refine_stmt in uses.children_of(Keyword::Refine) {
-        refine::apply(program, arena, &nodes, refine_stmt, def.unit, scope);
+        refine::apply(program, arena, &nodes, refine_stmt, def.unit);
     }
     for augment_stmt in uses.children_of(Keyword::Augment) {
         apply_relative_augment(
