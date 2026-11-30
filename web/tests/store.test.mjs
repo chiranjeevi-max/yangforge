@@ -163,4 +163,14 @@ test("diff request bodies point at the fixture root, never the working directory
     before: { path: "config_db/vlan-broken.json" },
     after: { path: "config_db/clean.json" },
   });
+  assert.deepEqual(
+    requestBody({
+      before: "diff/blocked-delete-before.json",
+      after: "diff/blocked-delete-after.json",
+    }),
+    {
+      before: { path: "diff/blocked-delete-before.json" },
+      after: { path: "diff/blocked-delete-after.json" },
+    },
+  );
 });

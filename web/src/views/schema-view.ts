@@ -36,6 +36,7 @@ import {
 } from "./shared";
 
 const DEFAULT_PATH = "/port:sonic-port/PORT/PORT_LIST/mtu";
+const RECOVERY_MODULE = "yang/corpus/valid/minimal.yang";
 const MIRROR_ROW = 22;
 const MIRROR_OVERSCAN = 8;
 const KIND_OPTIONS: readonly { value: NodeKind | ""; label: string }[] = [
@@ -111,6 +112,8 @@ export function createSchemaView(context: ViewContext): View {
     actions.announceStatus("collapsed to module roots");
   }, { className: "btn-small tree-bulk-control" });
   const cappedBadge = badge("crawl capped", "major");
+  cappedBadge.classList.add("capped-badge");
+  cappedBadge.title = "the tree crawl stopped at its 6,000-node bound";
   cappedBadge.hidden = true;
   const outlineButton = iconButton("list", "toggle outline", () => {
     const open = !outline.classList.contains("is-open");
@@ -227,11 +230,14 @@ export function createSchemaView(context: ViewContext): View {
     host: host.root,
     getSize: () => ({ width: host.size().width, height: host.size().height }),
     onChange: () => {
+      host.root.dataset["camera"] =
+        `${camera.camera.x.toFixed(1)},${camera.camera.y.toFixed(1)},${camera.camera.scale.toFixed(3)}`;
       host.requestDraw();
       updateHud();
     },
     onScale: (scale) => {
       hudZoom.textContent = `${scale.toFixed(2)}\u00d7`;
+      host.root.dataset["zoom"] = scale.toFixed(3);
       host.requestDraw();
       updateHud();
     },
@@ -254,7 +260,9 @@ export function createSchemaView(context: ViewContext): View {
             : stats.sampled
               ? `labels ${String(stats.drawn)}/${String(stats.visible)}`
               : "labels";
-    hudLod.textContent = lod;
+    hudLod.textContent = stats.sampled
+      ? `sampled ${String(stats.drawn)} of ${String(stats.visible)}`
+      : lod;
     hudDrawn.textContent = `${String(stats.drawn)}/${String(stats.visible)}`;
     hudFrame.textContent = `${host.lastFrameMs().toFixed(2)} ms`;
     if (layout !== null && layout.visible > 0) {
@@ -771,6 +779,9 @@ export function createSchemaView(context: ViewContext): View {
           "path did not resolve",
           `${state.node.error.code}: ${state.node.error.message}`,
           [
+            button("load minimal.yang", () => {
+              actions.loadModule(RECOVERY_MODULE);
+            }, { variant: "primary" }),
             button("retry node", () => {
               actions.selectNode(path);
             }),
@@ -962,6 +973,9 @@ export function createSchemaView(context: ViewContext): View {
             button("retry crawl", () => {
               actions.loadTree();
             }, { variant: "primary" }),
+            button("load minimal.yang", () => {
+              actions.loadModule(RECOVERY_MODULE);
+            }),
             iconButton("refresh", "reload schema summary", () => {
               actions.refreshSchema();
             }),

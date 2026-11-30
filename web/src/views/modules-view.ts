@@ -4,7 +4,7 @@
  * set, excluded paths, deviations, and diagnostics with exact spans.
  */
 
-import type { SchemaDiagnostic, SchemaModule } from "../api/types";
+import type { ModuleProvenance, SchemaDiagnostic, SchemaModule } from "../api/types";
 import { badge } from "../ui/badge.ts";
 import { button } from "../ui/button.ts";
 import { createTable } from "../ui/table.ts";
@@ -18,31 +18,9 @@ import {
   type ViewContext,
 } from "./shared";
 
-interface Provenance {
-  vendor: string;
-  source: string;
-  license: string;
-}
-
-function provenance(name: string): Provenance {
-  if (name.startsWith("sonic-")) {
-    return { vendor: "SONiC", source: "sonic-buildimage", license: "Apache-2.0" };
-  }
-  if (name.startsWith("openconfig-")) {
-    return { vendor: "OpenConfig", source: "openconfig/public", license: "Apache-2.0" };
-  }
-  if (name.startsWith("ietf-")) {
-    return { vendor: "IETF", source: "YANG module registry", license: "IETF Trust" };
-  }
-  if (name.startsWith("iana-")) {
-    return { vendor: "IANA", source: "ifType registry", license: "Public domain" };
-  }
-  return { vendor: "vendored", source: "fixtures/yang", license: "recorded in PROVENANCE.md" };
-}
-
 interface ModuleFacts {
   module: SchemaModule;
-  provenance: Provenance;
+  provenance: ModuleProvenance | null;
   nodes: number;
   features: readonly string[];
   enabled: readonly string[];
@@ -89,7 +67,7 @@ function moduleFacts(state: AppState, module: SchemaModule): ModuleFacts {
       : "compiled";
   return {
     module,
-    provenance: provenance(module.name),
+    provenance: module.provenance,
     nodes,
     features,
     enabled,
@@ -228,7 +206,7 @@ export function createModulesView(context: ViewContext): View {
       if (
         query.length > 0 &&
         !item.module.name.toLowerCase().includes(query) &&
-        !item.provenance.vendor.toLowerCase().includes(query)
+        !(item.provenance?.vendor ?? "").toLowerCase().includes(query)
       ) {
         continue;
       }
@@ -264,7 +242,7 @@ export function createModulesView(context: ViewContext): View {
     name.append(el("span", { class: "cell-clip", text: item.module.name }));
     const revision = el("td", { class: "mono", text: item.module.revision ?? "\u2014" });
     const prefix = el("td", { class: "mono", text: item.module.prefix });
-    const vendor = el("td", { text: item.provenance.vendor });
+    const vendor = el("td", { text: item.provenance?.vendor ?? "not recorded" });
     const nodes = el("td", { class: "mono num", text: formatCount(item.nodes) });
     const features = el("td", { class: "mono num", text: item.features.length === 0 ? "\u2014" : `${String(item.enabled.length)}/${String(item.features.length)}` });
     const status = el("td");
@@ -340,9 +318,10 @@ export function createModulesView(context: ViewContext): View {
         ["revision", module.revision ?? "\u2014"],
         ["prefix", module.prefix],
         ["namespace", module.namespace],
-        ["vendor", item.provenance.vendor],
-        ["source", item.provenance.source],
-        ["license", item.provenance.license],
+        ["vendor", item.provenance?.vendor ?? "not recorded"],
+        ["source", item.provenance?.source ?? "not recorded"],
+        ["license", item.provenance?.license ?? "not recorded"],
+        ["file", item.provenance?.file ?? "\u2014"],
         ["nodes", formatCount(item.nodes)],
       ]),
     );

@@ -37,3 +37,63 @@ jobs:
         run: cargo run -q -p yangforge-fixtures --bin gen-fixtures -- --out fixtures --check
       - name: Corpus verification
         run: cargo run -q -p yangforge-fixtures --bin verify-yang -- --dir fixtures/yang
+
+  web:
+    name: Web gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Typecheck
+        run: npm --prefix web run typecheck
+      - name: Lint
+        run: npm --prefix web run lint
+      - name: Unit tests
+        run: npm --prefix web run test
+      - name: Build
+        run: npm --prefix web run build
+      - name: No-any scan
+        run: bash scripts/check-no-any.sh
+      - name: Motion property scan
+        run: node scripts/check-motion-props.mjs
+
+  e2e:
+    name: Playwright and axe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+      - name: Install harness and web dependencies
+        run: |
+          npm ci
+          npm --prefix web ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run desktop and mobile suites
+        run: npx playwright test
+        env:
+          SWSYF_SHOT_DIR: ${{ github.workspace }}/screenshots
+      - name: Upload screenshots and trace reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yangforge-playwright
+          path: |
+            screenshots
+            test-results
+          if-no-files-found: ignore

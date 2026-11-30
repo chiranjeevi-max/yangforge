@@ -77,11 +77,19 @@ export interface HealthInfo {
   transport: string;
 }
 
+export interface ModuleProvenance {
+  vendor: string;
+  source: string;
+  license: string;
+  file: string;
+}
+
 export interface SchemaModule {
   name: string;
   namespace: string;
   prefix: string;
   revision: string | null;
+  provenance: ModuleProvenance | null;
 }
 
 export interface SchemaDiagnostic {
@@ -168,6 +176,28 @@ export interface SchemaSearchItem {
   kind: NodeKind;
   type: string | null;
   config: boolean;
+}
+
+export interface CompileModule {
+  name?: string;
+  source?: string;
+  path?: string;
+}
+
+export interface CompileRequest {
+  modules: CompileModule[];
+  features: string[];
+}
+
+export interface CompileResponse {
+  schema_id: number;
+  generation: number;
+  etag: string;
+  digest: string;
+  modules: SchemaModule[];
+  counts: { nodes: number; types: number; modules: number };
+  diagnostics: SchemaDiagnostic[];
+  transport: string;
 }
 
 export interface SchemaSearchPage {

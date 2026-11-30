@@ -35,11 +35,13 @@ with the section 9.2 endpoint table, request policy, run retention, and SSE
 streams; the full CLI; the compose harness; and the dependency-free integration
 client.
 
-S4 adds the framework-free TypeScript workbench under `web/`: the deterministic
-schema canvas and its virtualized DOM mirror, gNMI path completion, the
-validation and ordered-diff scenes, the telemetry stream rail, and the modules
-index. S5 lands Playwright, axe, screenshots, and the final gates. This file is
-updated by each slice.
+S4 added the framework-free TypeScript workbench under `web/`: the
+deterministic schema canvas and its virtualized DOM mirror, gNMI path
+completion, the validation and ordered-diff scenes, the telemetry stream rail,
+and the modules index. S5 lands the production image, the Playwright and axe
+suite, deterministic screenshots, the two extra CI jobs, and the final gate run.
+The image now always builds `web/dist`; a source checkout with no build still
+gets the documented `503 UI_NOT_BUILT` response.
 
 ## Build
 
@@ -153,6 +155,44 @@ Open `http://127.0.0.1:4400/`. The views are `#/schema`, `#/validate`, `#/diff`,
 `#/telemetry`, and `#/modules`; `Cmd/Ctrl+K` opens the command palette and `?`
 opens the shortcut sheet. The telemetry view advances the manual clock with
 `+1s`/`+10s`/`+1m` so a `SAMPLE` stream and its screenshots are reproducible.
+It subscribes to one path at a time and says so; the rail can draw several
+lanes when a subscription request carries several paths.
+
+`ON_CHANGE` reads a config leaf. Selecting it with the default counter-shaped
+`mtu` path switches the draft to `admin_status`, and a `on_change_unsupported`
+answer offers a one-click switch to `SAMPLE`.
+
+### gNMI Set semantics and limits
+
+`Set` is one transaction over a candidate copy. It checks the YANG type, list
+keys, direct mandatory leaves of a list entry, `config false`, and key
+conflicts. It does **not** evaluate the cross-table binding references or
+`must`/`when` expressions; the response states this in
+`checks.references: false` and `checks.must_when: false`. A verdict from `Set`
+is therefore a type/key/mandatory verdict, not the full validation report that
+`POST /api/config/validate` produces. A failing Set applies nothing and returns
+the first finding with its request path and RFC 6901 pointer.
+
+### End-to-end tests
+
+The Playwright suite drives the production build through the Rust server on
+loopback 4473, with the simulated clock and a clean datastore, on desktop
+1440x900 and mobile 390x844 at DPR 2. It covers boot, the schema canvas and its
+DOM mirror, completion, validation, ordered and blocked diffs, SAMPLE and
+ON_CHANGE streams, module provenance, the palette and shortcuts sheet,
+persistence, reduced motion, a generated 7,000-leaf schema, and axe on every
+view and both dialogs.
+
+```bash
+npm ci
+npx playwright test
+bash scripts/gate-b.sh
+```
+
+Screenshots default to
+`../../.overnight-state/screenshots/yangforge/round-0`; set `SWSYF_SHOT_DIR` to
+place them elsewhere. `scripts/serve-e2e.sh` rebuilds `web/dist` when a source
+file is newer, then runs `target/debug/yangforge-server` with `--clock-manual`.
 
 ## CLI
 
@@ -185,9 +225,11 @@ docker compose -p yangforge -f docker/compose.yaml down --remove-orphans
 
 `modules` runs the vendored-module compile once and must finish before `server`
 starts. `server` is non-root uid 10001 with `cap_drop: [ALL]`, a read-only root,
-and only `127.0.0.1:4400:4400` published. `integration` is under the `test`
-profile and runs the raw HTTP conformance client against `http://server:4400`.
-It checks the ETag/304, the exact fault counts, plan order, an atomic failing
+and only `127.0.0.1:4400:4400` published. The image's Node stage always builds
+`web/dist`, so `/` answers `200 text/html` and serves a content-hashed asset.
+`integration` is under the `test` profile and runs the raw HTTP conformance
+client against `http://server:4400`. It requires that UI response and the hashed
+asset, checks the ETag/304, the exact fault counts, plan order, an atomic failing
 Set, SAMPLE and ON_CHANGE streams, the 404/405/413/415 envelopes, Host
 rejection, and one export.
 
@@ -247,6 +289,7 @@ fails on a byte difference.
 
 ```bash
 bash scripts/gate-a.sh
+bash scripts/gate-b.sh
 bash scripts/test-gate-c.sh
 bash scripts/gate-c.sh
 ```
@@ -256,7 +299,8 @@ cases per property,
 the panic and TypeScript escape scans, the motion-property scan, the fixture
 check, and the corpus verification. The web and compose blocks are guarded by
 `web/package.json` and `docker/compose.yaml`, so a partial checkout can still
-run the Rust gates.
+run the Rust gates. Gate B runs the production build through both Playwright
+projects and fails on any serious or critical axe violation.
 Gate C verifies every commit signature, the `Signed-off-by` trailer, linear
 history, a clean tree, and the attribution and slop scans. `test-gate-c.sh`
 proves the gate rejects both probes on a disposable clone.

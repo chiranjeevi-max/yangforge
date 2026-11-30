@@ -50,6 +50,14 @@ export const DIFF_FIXTURES: readonly string[] = [
   "acl-orphan.json",
   "mac-fault.json",
   "large-12k.json",
+  "diff/create-target-before.json",
+  "diff/create-target-after.json",
+  "diff/blocked-delete-before.json",
+  "diff/blocked-delete-after.json",
+  "diff/detach-before.json",
+  "diff/detach-after.json",
+  "diff/delete-ref-before.json",
+  "diff/delete-ref-after.json",
 ];
 
 const MAX_TREE_NODES = 6_000;
@@ -68,6 +76,7 @@ export interface AppActions {
   refreshSchema(): void;
   refreshHealth(): void;
   loadTree(): void;
+  loadModule(path: string): void;
   openRoute(route: Route): void;
   focusPath(path: string): void;
   selectNode(path: string | null): void;
@@ -492,6 +501,28 @@ export function createActions(deps: ActionDeps): AppActions {
     }
   };
 
+  const loadModule = async (path: string): Promise<void> => {
+    status(`compiling ${path}`);
+    try {
+      const result = await api.compile({ modules: [{ path }], features: [] });
+      schemaEtag = null;
+      dispatch({ type: "selection/node", path: null });
+      dispatch({ type: "node/idle" });
+      await refreshSchema();
+      await refreshHealth();
+      await loadTree();
+      note(
+        `compiled ${path} \u00b7 schema ${String(result.schema_id)} \u00b7 ${String(result.counts.nodes)} nodes`,
+        "ok",
+      );
+      status(`schema ${String(result.schema_id)} \u00b7 ${path}`);
+    } catch (error) {
+      const view = errorView(error);
+      note(`compile failed: ${view.message}`, "error");
+      status(`compile failed \u00b7 ${view.code}`);
+    }
+  };
+
   const runDiff = async (pair: DiffPair): Promise<void> => {
     diffAbort?.abort();
     const controller = new AbortController();
@@ -729,6 +760,10 @@ export function createActions(deps: ActionDeps): AppActions {
 
     loadTree() {
       void loadTree();
+    },
+
+    loadModule(path) {
+      void loadModule(path);
     },
 
     openRoute,

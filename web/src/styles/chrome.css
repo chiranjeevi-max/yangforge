@@ -234,9 +234,11 @@
   }
 }
 
+/* Copper on its own 10% tint is under 4.5:1 at 10px; the selected segment
+   keeps the accent as an underline and uses the primary ink for its label. */
 .seg-item[aria-pressed="true"] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--ink);
   box-shadow: inset 0 -1px 0 var(--accent);
 }
 
@@ -385,6 +387,13 @@
 
 .view-link.is-active .view-label {
   font-weight: 600;
+}
+
+/* The selected row raises the surface with accent-soft, so its secondary text
+   steps to ink-2; ink-3 no longer clears AA on that surface. */
+.view-link.is-active .view-index,
+.view-link.is-active .view-hint {
+  color: var(--ink-2);
 }
 
 .view-index {
@@ -844,6 +853,10 @@ dialog::backdrop {
   font-size: var(--fs-9);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.palette-option[aria-selected="true"] .palette-hint {
+  color: var(--ink-2);
 }
 
 .palette-empty {

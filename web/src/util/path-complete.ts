@@ -193,9 +193,17 @@ function keyCandidates(
 
 export function completePath(
   index: CompletionIndex,
-  input: string,
+  rawInput: string,
   limit = 12,
 ): PathCandidate[] {
+  let input = rawInput;
+  if (!input.includes(":")) {
+    const slash = input.indexOf("/");
+    const head = slash < 0 ? input : input.slice(0, slash);
+    if (slash > 0 && index.origins.includes(head)) {
+      input = `${head}:${input.slice(slash)}`;
+    }
+  }
   if (input.length === 0) {
     return index.origins.slice(0, limit).map((origin) => ({
       path: `${origin}:`,

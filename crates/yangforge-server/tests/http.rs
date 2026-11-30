@@ -114,6 +114,18 @@ async fn health_and_schema_carry_an_etag_and_answer_304() {
         .expect("etag")
         .to_string();
     assert!(body.get("node_count").and_then(Value::as_u64).unwrap_or(0) > 400);
+    let modules = body["modules"].as_array().expect("modules");
+    let sonic = modules
+        .iter()
+        .find(|module| module["name"] == json!("sonic-port"))
+        .expect("sonic-port");
+    assert_eq!(sonic["provenance"]["vendor"], json!("SONiC"));
+    assert_eq!(sonic["provenance"]["license"], json!("Apache-2.0"));
+    let ietf = modules
+        .iter()
+        .find(|module| module["name"] == json!("ietf-yang-types"))
+        .expect("ietf-yang-types");
+    assert_eq!(ietf["provenance"]["vendor"], json!("IETF"));
     let (status, _, body) = call(
         &test.app,
         Method::GET,

@@ -263,6 +263,23 @@ impl Client {
     }
 }
 
+fn first_hashed_asset(html: &str) -> Option<String> {
+    let mut rest = html;
+    while let Some(index) = rest.find("/assets/") {
+        let candidate = rest.get(index..)?;
+        let end = candidate
+            .find('"')
+            .or_else(|| candidate.find('\''))
+            .unwrap_or(candidate.len());
+        let path = candidate.get(..end)?;
+        if path.ends_with(".js") || path.ends_with(".css") {
+            return Some(path.to_string());
+        }
+        rest = rest.get(index.saturating_add("/assets/".len())..)?;
+    }
+    None
+}
+
 fn read_chunked_body<R: BufRead>(reader: &mut R, out: &mut Vec<u8>) -> Result<(), String> {
     loop {
         let mut size_line = String::new();
@@ -536,6 +553,7 @@ struct Runner {
 impl Runner {
     fn run(&mut self) {
         self.health();
+        self.ui();
         self.schema();
         self.compile();
         self.tree();
@@ -594,6 +612,59 @@ impl Runner {
             "health",
             response.status == 200 && status == Some("ok"),
             &response.text(),
+        );
+    }
+
+    /// The image must serve the built workbench, not `503 UI_NOT_BUILT`.
+    fn ui(&mut self) {
+        let Some(response) = self.request("ui", "GET", "/", &[("Accept", "text/html")], None)
+        else {
+            return;
+        };
+        let content_type = response
+            .headers
+            .get("content-type")
+            .cloned()
+            .unwrap_or_default();
+        let body = response.text();
+        self.check(
+            "ui index",
+            response.status == 200
+                && content_type.starts_with("text/html")
+                && body.contains("id=\"app\""),
+            &format!(
+                "status {} content-type `{content_type}` body {} bytes; the image must ship web/dist",
+                response.status,
+                response.body.len()
+            ),
+        );
+        let Some(asset) = first_hashed_asset(&body) else {
+            self.failures
+                .push("ui asset: index.html names no hashed /assets/ file".to_string());
+            return;
+        };
+        let Some(asset_response) = self.request("ui-asset", "GET", &asset, &[], None) else {
+            return;
+        };
+        let asset_type = asset_response
+            .headers
+            .get("content-type")
+            .cloned()
+            .unwrap_or_default();
+        let hashed = asset.rsplit('/').next().is_some_and(|name| {
+            name.contains('-') && (name.ends_with(".js") || name.ends_with(".css"))
+        });
+        self.check(
+            "ui hashed asset",
+            asset_response.status == 200
+                && !asset_response.body.is_empty()
+                && hashed
+                && (asset_type.contains("javascript") || asset_type.contains("css")),
+            &format!(
+                "{asset}: status {} content-type `{asset_type}` body {} bytes hashed {hashed}",
+                asset_response.status,
+                asset_response.body.len()
+            ),
         );
     }
 

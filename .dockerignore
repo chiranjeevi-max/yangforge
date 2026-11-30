@@ -1,6 +1,7 @@
 target
 .git
 .gitignore
+node_modules
 web/node_modules
 web/test-results
 web/playwright-report

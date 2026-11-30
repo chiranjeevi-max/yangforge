@@ -42,6 +42,7 @@ pub async fn summary(State(state): State<AppState>, headers: HeaderMap) -> Respo
                 "namespace": module.namespace,
                 "prefix": module.prefix,
                 "revision": module.revision,
+                "provenance": state.inner.module_manifest.get(&module.name),
             })
         })
         .collect();

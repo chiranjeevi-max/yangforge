@@ -1,0 +1,161 @@
+{
+  "format": "yangforge.yang-manifest/1",
+  "modules": {
+    "iana-if-type": {
+      "vendor": "IANA",
+      "source": "openconfig/public v1.0.0 third_party/ietf",
+      "license": "IETF Trust",
+      "file": "yang/openconfig/iana-if-type.yang"
+    },
+    "ietf-inet-types": {
+      "vendor": "IETF",
+      "source": "YangModels/yang @ 72d5d07493545a1ad1ba35c6442ca913e7ff88b6",
+      "license": "IETF Trust (Simplified BSD grant in module text)",
+      "file": "yang/real/ietf-inet-types@2013-07-15.yang"
+    },
+    "ietf-interfaces": {
+      "vendor": "IETF",
+      "source": "YangModels/yang @ 72d5d07493545a1ad1ba35c6442ca913e7ff88b6",
+      "license": "IETF Trust (Simplified BSD grant in module text)",
+      "file": "yang/real/ietf-interfaces@2018-02-20.yang"
+    },
+    "ietf-yang-types": {
+      "vendor": "IETF",
+      "source": "YangModels/yang @ 72d5d07493545a1ad1ba35c6442ca913e7ff88b6",
+      "license": "IETF Trust (Simplified BSD grant in module text)",
+      "file": "yang/real/ietf-yang-types@2013-07-15.yang"
+    },
+    "openconfig-extensions": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-extensions.yang"
+    },
+    "openconfig-if-aggregate": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-if-aggregate.yang"
+    },
+    "openconfig-if-ethernet": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-if-ethernet.yang"
+    },
+    "openconfig-interfaces": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-interfaces.yang"
+    },
+    "openconfig-types": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-types.yang"
+    },
+    "openconfig-vlan": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-vlan.yang"
+    },
+    "openconfig-vlan-types": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-vlan-types.yang"
+    },
+    "openconfig-yang-types": {
+      "vendor": "OpenConfig",
+      "source": "openconfig/public v1.0.0 @ f04dff4e782f9795da6e06323353c44000853a07",
+      "license": "Apache-2.0",
+      "file": "yang/openconfig/openconfig-yang-types.yang"
+    },
+    "sonic-acl": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-acl.yang"
+    },
+    "sonic-bgp-common": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-bgp-common.yang"
+    },
+    "sonic-bgp-global": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-bgp-global.yang"
+    },
+    "sonic-bgp-neighbor": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-bgp-neighbor.yang"
+    },
+    "sonic-bgp-peergroup": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-bgp-peergroup.yang"
+    },
+    "sonic-extension": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-extension.yang"
+    },
+    "sonic-loopback-interface": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-loopback-interface.yang"
+    },
+    "sonic-port": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-port.yang"
+    },
+    "sonic-portchannel": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-portchannel.yang"
+    },
+    "sonic-route-map": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-route-map.yang"
+    },
+    "sonic-routing-policy-sets": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-routing-policy-sets.yang"
+    },
+    "sonic-types": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-types.yang"
+    },
+    "sonic-vlan": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-vlan.yang"
+    },
+    "sonic-vrf": {
+      "vendor": "SONiC",
+      "source": "sonic-net/sonic-buildimage @ 97d70e3e8b388956c6160f647304cd72090e198e",
+      "license": "Apache-2.0",
+      "file": "yang/sonic/sonic-vrf.yang"
+    }
+  }
+}

@@ -1,15 +1,11 @@
 # syntax=docker/dockerfile:1
 
-# Build the SPA when web/ exists; until S4 lands the directory stays empty and
-# the server answers 503 UI_NOT_BUILT.
+# The image always ships the workbench. A source checkout without web/dist
+# still answers 503 UI_NOT_BUILT, but an image build without web/ must fail.
 FROM node:24-alpine AS web
 WORKDIR /src
 COPY . .
-RUN if [ -f web/package.json ]; then \
-      cd web && npm ci && npm run build; \
-    else \
-      mkdir -p web/dist; \
-    fi
+RUN cd web && npm ci && npm run build
 
 FROM rust:1.99-bookworm AS build
 WORKDIR /src

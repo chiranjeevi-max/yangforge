@@ -541,9 +541,14 @@ export function selectedEvent(state: AppState): StreamEvent | null {
   );
 }
 
+/** Diff fixtures either live under `config_db/` or under `diff/`. */
+export function diffFixturePath(fixture: string): string {
+  return fixture.startsWith("diff/") ? fixture : `config_db/${fixture}`;
+}
+
 export function requestBody(pair: DiffPair): DiffRequest {
   return {
-    before: { path: `config_db/${pair.before}` },
-    after: { path: `config_db/${pair.after}` },
+    before: { path: diffFixturePath(pair.before) },
+    after: { path: diffFixturePath(pair.after) },
   };
 }

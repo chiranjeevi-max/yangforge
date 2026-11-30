@@ -151,12 +151,28 @@ export function openPalette(deps: PaletteDeps): void {
       },
     },
     {
-      id: "diff-blocked",
-      label: "diff clean \u2192 faults",
-      hint: "a blocked pair",
+      id: "diff-acl",
+      label: "diff create-target before \u2192 after",
+      hint: "PORT and VLAN before VLAN_MEMBER",
       section: "fixtures",
       run() {
-        deps.actions.runDiff({ before: "clean.json", after: "faults.json" });
+        deps.actions.runDiff({
+          before: "diff/create-target-before.json",
+          after: "diff/create-target-after.json",
+        });
+        deps.navigate({ view: "diff", target: null });
+      },
+    },
+    {
+      id: "diff-blocked",
+      label: "diff blocked delete before \u2192 after",
+      hint: "delete_while_referenced",
+      section: "fixtures",
+      run() {
+        deps.actions.runDiff({
+          before: "diff/blocked-delete-before.json",
+          after: "diff/blocked-delete-after.json",
+        });
         deps.navigate({ view: "diff", target: null });
       },
     },

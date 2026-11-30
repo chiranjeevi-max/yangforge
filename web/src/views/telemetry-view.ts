@@ -31,7 +31,10 @@ import {
   type ViewContext,
 } from "./shared";
 
-const FIXTURE_PATH = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+const SAMPLE_PATH = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+const ON_CHANGE_PATH =
+  "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
+const FIXTURE_PATH = SAMPLE_PATH;
 const WINDOW_NS = 60_000_000_000;
 const GRID_LABELS: readonly string[] = ["-60s", "-50s", "-40s", "-30s", "-20s", "-10s", "now"];
 const LANE_LABEL_WIDTH = 184;
@@ -105,10 +108,21 @@ export function createTelemetryView(context: ViewContext): View {
     ],
     store.getState().telemetryDraft.mode,
     (mode) => {
-      actions.setTelemetryDraft({ mode });
+      const nextPath =
+        mode === "ON_CHANGE" && pathInput.value.trim() === SAMPLE_PATH
+          ? ON_CHANGE_PATH
+          : pathInput.value.trim();
+      actions.setTelemetryDraft({ mode, path: nextPath });
       modeSeg.setActive(mode);
       intervalSelect.disabled = mode !== "SAMPLE";
-      actions.announceStatus(`subscription mode ${mode}`);
+      if (nextPath !== pathInput.value.trim()) {
+        pathInput.value = nextPath;
+        actions.announceStatus(
+          "ON_CHANGE reads a config leaf; path switched to admin_status",
+        );
+      } else {
+        actions.announceStatus(`subscription mode ${mode}`);
+      }
     },
   );
   const modeSeg = modeControl;
@@ -137,10 +151,12 @@ export function createTelemetryView(context: ViewContext): View {
   }, { variant: "ghost", iconName: "pause" });
   const startControl = el("div", { class: "telemetry-start" });
   startControl.append(startButton, stopButton);
-  runBar.append(combo, modeControl.element, intervalSelect, startControl);
+  const singlePathBadge = badge("single path", "neutral", "one path per subscription; the rail can draw several lanes");
+  singlePathBadge.classList.add("single-path-badge");
+  runBar.append(combo, singlePathBadge, modeControl.element, intervalSelect, startControl);
   const pathHint = el("div", {
     class: "path-hint",
-    text: "completion reads the compiled schema; keys are listed inside [ ]; enter accepts, tab accepts and edits",
+    text: "single path per subscription; ON_CHANGE needs a config leaf such as admin_status; completion reads the compiled schema; enter accepts, tab accepts and edits",
   });
   intervalSelect.addEventListener("change", () => {
     const interval = Number.parseInt(intervalSelect.value, 10);
@@ -310,6 +326,13 @@ export function createTelemetryView(context: ViewContext): View {
     actions.announceStatus(`path ${candidate.path}`);
     closeCombo();
     pathInput.focus();
+  }
+
+  function switchDraft(path: string, mode: "SAMPLE" | "ON_CHANGE"): void {
+    pathInput.value = path;
+    modeSeg.setActive(mode);
+    intervalSelect.disabled = mode !== "SAMPLE";
+    actions.setTelemetryDraft({ path, mode, intervalMs: 1_000 });
   }
 
   function updateCompletion(): void {
@@ -682,20 +705,40 @@ export function createTelemetryView(context: ViewContext): View {
       return;
     }
     if (state.telemetry.status === "error") {
+      const className =
+        typeof state.telemetry.error.details["class"] === "string"
+          ? state.telemetry.error.details["class"]
+          : "";
+      const recovery: HTMLElement[] = [];
+      if (className === "on_change_unsupported") {
+        recovery.push(
+          button("use admin_status", () => {
+            switchDraft(ON_CHANGE_PATH, "ON_CHANGE");
+            actions.startTelemetry();
+          }, { variant: "primary" }),
+          button("switch to SAMPLE", () => {
+            switchDraft(SAMPLE_PATH, "SAMPLE");
+            actions.startTelemetry();
+          }),
+        );
+      } else {
+        recovery.push(
+          button("use the telemetry fixture", () => {
+            switchDraft(FIXTURE_PATH, "SAMPLE");
+            actions.startTelemetry();
+          }, { variant: "primary" }),
+          button("retry", () => {
+            actions.startTelemetry();
+          }),
+        );
+      }
       inspector.replaceChildren(
         emptyPanel(
           "subscription failed",
-          `${state.telemetry.error.code}: ${state.telemetry.error.message}`,
-          [
-            button("use the telemetry fixture", () => {
-              pathInput.value = FIXTURE_PATH;
-              actions.setTelemetryDraft({ path: FIXTURE_PATH, mode: "SAMPLE", intervalMs: 1_000 });
-              actions.startTelemetry();
-            }, { variant: "primary" }),
-            button("retry", () => {
-              actions.startTelemetry();
-            }),
-          ],
+          className === "on_change_unsupported"
+            ? "a simulated counter changes only when sampled. admin_status is a config leaf and accepts ON_CHANGE."
+            : `${state.telemetry.error.code}: ${state.telemetry.error.message}`,
+          recovery,
         ),
       );
       return;
@@ -895,7 +938,14 @@ export function createTelemetryView(context: ViewContext): View {
     activate() {
       active = true;
       const state = store.getState();
-      pathInput.value = state.telemetryDraft.path;
+      if (
+        state.telemetryDraft.mode === "ON_CHANGE" &&
+        state.telemetryDraft.path === SAMPLE_PATH
+      ) {
+        switchDraft(ON_CHANGE_PATH, "ON_CHANGE");
+      } else {
+        pathInput.value = state.telemetryDraft.path;
+      }
       intervalSelect.value = String(state.telemetryDraft.intervalMs);
       modeSeg.setActive(state.telemetryDraft.mode);
       intervalSelect.disabled = state.telemetryDraft.mode !== "SAMPLE";

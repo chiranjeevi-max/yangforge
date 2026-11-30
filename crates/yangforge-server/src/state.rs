@@ -16,6 +16,25 @@ use yangforge_core::configdb::project;
 use yangforge_core::gnmi::{Clock, Datastore, StoreValue, Telemetry, TelemetryKind, from_instance};
 use yangforge_core::{CompileOptions, Compiled, LoadUnit, Plan, ValidationReport, compile};
 
+/// Provenance for one vendored module, parsed from `fixtures/yang/manifest.json`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ModuleProvenance {
+    /// Publishing organisation.
+    pub vendor: String,
+    /// Repository and pinned commit or tag.
+    pub source: String,
+    /// License named by the vendored copy.
+    pub license: String,
+    /// Repository-relative file path.
+    pub file: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ModuleManifest {
+    format: String,
+    modules: BTreeMap<String, ModuleProvenance>,
+}
+
 /// One retained schema generation.
 #[derive(Debug)]
 pub struct Generation {
@@ -132,6 +151,8 @@ pub struct Inner {
     pub started: Instant,
     /// The seven binding manifests.
     pub bindings: Arc<BindingSet>,
+    /// Provenance declared by the vendored-module manifest, keyed by module name.
+    pub module_manifest: Arc<BTreeMap<String, ModuleProvenance>>,
     /// The active schema generation.
     pub schema: std::sync::RwLock<Arc<Generation>>,
     /// The four retained generations, newest last.
@@ -203,6 +224,7 @@ impl AppState {
     /// Loads the initial generation, datastore, state overlay, and telemetry.
     pub fn load(config: Config) -> Result<Self, ServerError> {
         let bindings = Arc::new(builtin_set()?);
+        let module_manifest = Arc::new(load_module_manifest(&config)?);
         let mut schema_dirs = config.schema_dirs.clone();
         if schema_dirs.is_empty() {
             for name in ["yang/sonic", "yang/real"] {
@@ -240,6 +262,7 @@ impl AppState {
             config,
             started: Instant::now(),
             bindings,
+            module_manifest,
             schema: std::sync::RwLock::new(Arc::clone(&generation)),
             generations: std::sync::Mutex::new(VecDeque::from([generation])),
             datastore: std::sync::RwLock::new(Arc::new(datastore)),
@@ -631,6 +654,36 @@ fn load_state(config: &Config, generation: &Generation) -> Result<Datastore, Ser
         }
     }
     Ok(store)
+}
+
+fn load_module_manifest(
+    config: &Config,
+) -> Result<BTreeMap<String, ModuleProvenance>, ServerError> {
+    let path = config.fixtures_root.join("yang/manifest.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BTreeMap::new());
+        }
+        Err(source) => {
+            return Err(ServerError::Io {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+    };
+    let manifest: ModuleManifest =
+        serde_json::from_slice(&bytes).map_err(|error| ServerError::Fixture {
+            path: path.display().to_string(),
+            message: error.to_string(),
+        })?;
+    if manifest.format != "yangforge.yang-manifest/1" {
+        return Err(ServerError::Fixture {
+            path: path.display().to_string(),
+            message: format!("unknown manifest format `{}`", manifest.format),
+        });
+    }
+    Ok(manifest.modules)
 }
 
 fn load_telemetry(config: &Config) -> Result<BTreeMap<String, Telemetry>, ServerError> {

@@ -73,11 +73,15 @@ export function createShell(deps: ShellDeps): Shell {
   const schemaButton = el("button", {
     class: "schema-id",
     type: "button",
-    ariaLabel: "copy schema digest",
   });
   const schemaPrefix = el("span", { class: "schema-prefix", text: "schema" });
   const schemaHex = el("span", { class: "schema-hex mono", text: "\u2014" });
-  schemaButton.append(schemaPrefix, schemaHex);
+  // The accessible name starts with the visible text, then names the action.
+  schemaButton.append(
+    el("span", { class: "sr-only", text: "copy digest " }),
+    schemaPrefix,
+    schemaHex,
+  );
 
   const modeChip = el("span", {
     class: "mode-chip mono",
@@ -406,6 +410,7 @@ export function createShell(deps: ShellDeps): Shell {
       }
     }
     closePanels();
+    app.dataset["activeView"] = route.view;
     writeStored(STORAGE_KEYS.view, route.view);
     actions.openRoute(route);
     if (focusMain) {

@@ -7,6 +7,8 @@
 import type {
   ApiErrorEnvelope,
   ClockResponse,
+  CompileRequest,
+  CompileResponse,
   DiffRequest,
   ErrorView,
   FindingsPage,
@@ -230,6 +232,7 @@ export interface FindingsQuery {
 export interface ApiClient {
   getHealth(signal?: AbortSignal): Promise<HealthInfo>;
   getSchema(options?: { signal?: AbortSignal; etag?: string | null }): Promise<JsonResult<SchemaSummary>>;
+  compile(body: CompileRequest, signal?: AbortSignal): Promise<CompileResponse>;
   getTree(query: TreeQuery, signal?: AbortSignal): Promise<SchemaTreePage>;
   getNode(path: string, signal?: AbortSignal): Promise<SchemaNodeDetail>;
   search(q: string, limit?: number, signal?: AbortSignal): Promise<SchemaSearchPage>;
@@ -253,6 +256,14 @@ export function createApiClient(): ApiClient {
     getHealth(signal) {
       return requestData<HealthInfo>("/api/health", {
         method: "GET",
+        ...(signal === undefined ? {} : { signal }),
+      });
+    },
+
+    compile(body, signal) {
+      return requestData<CompileResponse>("/api/schema/compile", {
+        method: "POST",
+        jsonBody: body,
         ...(signal === undefined ? {} : { signal }),
       });
     },

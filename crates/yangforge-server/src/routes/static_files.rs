@@ -1,4 +1,5 @@
-//! Static SPA serving from `web/dist`, with `503 UI_NOT_BUILT` until S4.
+//! Static SPA serving from `web/dist`; a source checkout without a build
+//! answers `503 UI_NOT_BUILT` instead of pretending the API is the UI.
 
 use crate::error::ApiError;
 use crate::state::AppState;

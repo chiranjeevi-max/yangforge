@@ -69,10 +69,11 @@ export function createDiffView(context: ViewContext): View {
   const beforeSelect = el("select", { class: "select", ariaLabel: "before snapshot" });
   const afterSelect = el("select", { class: "select", ariaLabel: "after snapshot" });
   for (const fixture of DIFF_FIXTURES) {
-    const first = el("option", { text: `config_db/${fixture}` });
+    const label = fixture.startsWith("diff/") ? fixture : `config_db/${fixture}`;
+    const first = el("option", { text: label });
     first.value = fixture;
     beforeSelect.append(first);
-    const second = el("option", { text: `config_db/${fixture}` });
+    const second = el("option", { text: label });
     second.value = fixture;
     afterSelect.append(second);
   }
@@ -142,6 +143,7 @@ export function createDiffView(context: ViewContext): View {
       return;
     }
     const data = state.diff.data;
+    root.dataset["pair"] = `${data.pair.before}|${data.pair.after}`;
     if (data.blocked !== null) {
       convergence.append(badge("blocked", "critical"));
       convergence.append(badge(data.blocked.class, "critical"));

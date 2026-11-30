@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the web tree when it exists, then serve the production static assets on
-# loopback with a manual clock. The API is available even when web/dist is
-# absent; the SPA answers 503 UI_NOT_BUILT.
+# Build the workbench, then serve the production static assets on loopback with
+# a manual clock. A source checkout that removes web/dist still serves the API;
+# only the SPA answers 503 UI_NOT_BUILT.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
