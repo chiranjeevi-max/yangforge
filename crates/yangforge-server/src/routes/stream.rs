@@ -97,23 +97,22 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         subscriptions,
         encoding,
     };
-    let generation = state.generation();
+    let snapshot = state.snapshot()?;
     let counters: BTreeSet<String> = state.inner.telemetry.keys().cloned().collect();
-    let validated =
-        validate_request(&generation.compiled.schema, &request, &counters).map_err(|error| {
+    let validated = validate_request(&snapshot.generation.compiled.schema, &request, &counters)
+        .map_err(|error| {
             ApiError::invalid(error.message).with_details(json!({
                 "class": error.class,
                 "path": error.path,
                 "pointer": error.pointer,
             }))
         })?;
-    let datastore = state.datastore();
     let now = state.now_ns();
     for path in &validated.paths {
         let bytes = current_bytes(
-            &generation.compiled.schema,
-            &datastore,
-            &state.state_store(),
+            &snapshot.generation.compiled.schema,
+            &snapshot.datastore,
+            &snapshot.state_store,
             &state.inner.telemetry,
             now,
             path,
@@ -138,7 +137,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     let (notify, _) = tokio::sync::broadcast::channel(16);
     let mut subscription = Subscription {
         id: id.clone(),
-        generation: Arc::clone(&generation),
+        generation: Arc::clone(&snapshot.generation),
         request: validated.clone(),
         seq: 0,
         total_events: 0,
@@ -157,9 +156,9 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     if !validated.paths.iter().all(|path| path.updates_only) {
         for path in &validated.paths {
             let events = current_events(
-                &generation,
-                &datastore,
-                &state.state_store(),
+                &snapshot.generation,
+                &snapshot.datastore,
+                &snapshot.state_store,
                 &state.inner.telemetry,
                 now,
                 path,
@@ -221,7 +220,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     Ok(json!({
         "transport": "sse-sim",
         "subscription": id,
-        "schema_id": generation.id,
+        "schema_id": snapshot.generation.id,
         "encoding": validated.encoding.as_str(),
         "paths": mode_list,
         "first_seq": first_seq,
@@ -515,8 +514,9 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
     if changes.is_empty() {
         return;
     }
-    let datastore = state.datastore();
-    let state_store = state.state_store();
+    let Ok(snapshot) = state.snapshot() else {
+        return;
+    };
     let now = state.now_ns();
     let map = lock_subscriptions(state);
     for subscription in map.values() {
@@ -531,8 +531,8 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
             }
             let events = current_events(
                 &generation,
-                &datastore,
-                &state_store,
+                &snapshot.datastore,
+                &snapshot.state_store,
                 &state.inner.telemetry,
                 now,
                 &path,
@@ -593,9 +593,10 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
 /// subscriptions are closed with `stream_rate_limit` before any of their
 /// samples are produced, so the bound is global rather than per subscription.
 pub fn on_clock_advance(state: &AppState, now: u64) {
+    let Ok(snapshot) = state.snapshot() else {
+        return;
+    };
     let elapsed = elapsed_ms(now);
-    let datastore = state.datastore();
-    let state_store = state.state_store();
     let mut map = lock_subscriptions(state);
     reap_subscriptions(&mut map, state.tick(), false);
     let mut budget = match state.inner.stream_budget.lock() {
@@ -707,8 +708,8 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                         );
                         let events = current_events(
                             &generation,
-                            &datastore,
-                            &state_store,
+                            &snapshot.datastore,
+                            &snapshot.state_store,
                             &state.inner.telemetry,
                             sample_now,
                             &path,
@@ -774,8 +775,8 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                     }
                     let events = current_events(
                         &generation,
-                        &datastore,
-                        &state_store,
+                        &snapshot.datastore,
+                        &snapshot.state_store,
                         &state.inner.telemetry,
                         now,
                         &path,

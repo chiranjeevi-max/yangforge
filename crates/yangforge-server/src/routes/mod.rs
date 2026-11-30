@@ -8,6 +8,7 @@ pub mod schema;
 pub mod static_files;
 pub mod stream;
 
+use crate::error::ApiError;
 use crate::security;
 use crate::state::AppState;
 use axum::extract::State;
@@ -51,10 +52,11 @@ pub fn router(state: AppState) -> Router {
 
 /// `GET /api/health`.
 pub async fn health(State(state): State<AppState>) -> Response {
-    let generation = state.generation();
-    let datastore = state.datastore();
-    let (config, _) = yangforge_core::gnmi::store::counts(&datastore);
-    let (_, state_count) = yangforge_core::gnmi::store::counts(&state.state_store());
+    let Ok(snapshot) = state.snapshot() else {
+        return ApiError::busy("a schema generation is being installed").into_response();
+    };
+    let (config, _) = yangforge_core::gnmi::store::counts(&snapshot.datastore);
+    let (_, state_count) = yangforge_core::gnmi::store::counts(&snapshot.state_store);
     let clock = match state.inner.clock.lock() {
         Ok(clock) => clock.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
@@ -65,8 +67,8 @@ pub async fn health(State(state): State<AppState>) -> Response {
             "status": "ok",
             "version": env!("CARGO_PKG_VERSION"),
             "uptime_s": state.uptime_s(),
-            "schema_id": generation.id,
-            "schema_digest": format!("{:016x}", generation.digest),
+            "schema_id": snapshot.generation.id,
+            "schema_digest": format!("{:016x}", snapshot.generation.digest),
             "datastore": {"config": config, "state": state_count},
             "clock": {
                 "now_ns": clock.now_ns(),

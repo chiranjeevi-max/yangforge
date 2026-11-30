@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, broadcast};
 use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project;
@@ -67,6 +67,17 @@ impl Generation {
     pub fn modules(&self) -> usize {
         self.compiled.schema.modules.len()
     }
+}
+
+/// One generation together with the stores rebased to it.
+#[derive(Debug, Clone)]
+pub struct LiveSnapshot {
+    /// The active generation.
+    pub generation: Arc<Generation>,
+    /// The configuration datastore for that generation.
+    pub datastore: Arc<Datastore>,
+    /// The state overlay for that generation.
+    pub state_store: Arc<Datastore>,
 }
 
 /// One retained validation run.
@@ -301,7 +312,9 @@ impl AppState {
             datastore = from_instance(&generation.compiled.schema, &bindings, &projected.instance)
                 .map_err(|error| ServerError::Datastore(error.to_string()))?;
         }
-        let state_store = load_state(&config, &generation)?;
+        datastore.schema_generation = generation.id;
+        let mut state_store = load_state(&config, &generation)?;
+        state_store.schema_generation = generation.id;
         let telemetry = load_telemetry(&config)?;
         let (clock_notify, _) = broadcast::channel(64);
         let validations_capacity = config.max_retained_runs.unwrap_or(16);
@@ -359,6 +372,36 @@ impl AppState {
         }
     }
 
+    /// The generation and both stores, validated to belong together.
+    ///
+    /// `install_generation` writes the schema and each store under separate
+    /// locks. A reader that observes a generation whose id differs from a
+    /// store's `schema_generation` caught the swap between writes and retries
+    /// instead of rendering one generation's node ids against another's store.
+    pub fn snapshot(&self) -> Result<LiveSnapshot, ApiError> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let generation = self.generation();
+            let datastore = self.datastore();
+            let state_store = self.state_store();
+            if datastore.schema_generation == generation.id
+                && state_store.schema_generation == generation.id
+            {
+                return Ok(LiveSnapshot {
+                    generation,
+                    datastore,
+                    state_store,
+                });
+            }
+            if Instant::now() >= deadline {
+                return Err(ApiError::busy(
+                    "a schema generation is being installed; retry the request",
+                ));
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+
     /// The current simulated instant.
     pub fn now_ns(&self) -> u64 {
         match self.inner.clock.lock() {
@@ -402,7 +445,11 @@ impl AppState {
     /// Installs a new generation, retaining four, and rebases the datastore.
     ///
     /// The single-writer lock is taken first so a concurrent `Set` cannot swap
-    /// a store built against the previous generation into the new one.
+    /// a store built against the previous generation into the new one. Both
+    /// stores are rebased and marked with the new generation id before the
+    /// schema is published, so a reader that observes the new generation also
+    /// observes stores whose node ids belong to it; a reader in the other
+    /// order sees the old pair and `snapshot` re-reads.
     pub async fn install_generation(&self, generation: Arc<Generation>) {
         let _writer = self.inner.set_lock.lock().await;
         let mut generations = match self.inner.generations.lock() {
@@ -414,18 +461,14 @@ impl AppState {
             generations.pop_front();
         }
         drop(generations);
-        match self.inner.schema.write() {
-            Ok(mut guard) => *guard = generation,
-            Err(poisoned) => *poisoned.into_inner() = generation,
-        }
-        let current = self.generation();
-        let schema = &current.compiled.schema;
+        let schema = &generation.compiled.schema;
         let mut store = match self.inner.datastore.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         let mut rebased = (**store).clone();
         rebased.rebase(schema);
+        rebased.schema_generation = generation.id;
         *store = Arc::new(rebased);
         drop(store);
         let mut state = match self.inner.state_store.write() {
@@ -434,7 +477,13 @@ impl AppState {
         };
         let mut rebased = (**state).clone();
         rebased.rebase(schema);
+        rebased.schema_generation = generation.id;
         *state = Arc::new(rebased);
+        drop(state);
+        match self.inner.schema.write() {
+            Ok(mut guard) => *guard = generation,
+            Err(poisoned) => *poisoned.into_inner() = generation,
+        }
     }
 
     /// Resolves a fixture-relative path and refuses escapes.

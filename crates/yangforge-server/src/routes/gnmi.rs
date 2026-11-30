@@ -35,14 +35,12 @@ async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         Some(text) => Encoding::parse(text)
             .ok_or_else(|| ApiError::invalid(format!("unknown encoding `{text}`")))?,
     };
-    let generation = state.generation();
-    let datastore = state.datastore();
-    let state_store = state.state_store();
+    let snapshot = state.snapshot()?;
     let now = state.now_ns();
     let notifications = gnmi_get(
-        &generation.compiled.schema,
-        &datastore,
-        &state_store,
+        &snapshot.generation.compiled.schema,
+        &snapshot.datastore,
+        &snapshot.state_store,
         &paths,
         read_type,
         now,
@@ -64,7 +62,7 @@ async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         .collect();
     Ok(json!({
         "transport": "sse-sim",
-        "schema_id": generation.id,
+        "schema_id": snapshot.generation.id,
         "type": read_type.as_str(),
         "encoding": encoding.as_str(),
         "notification": rendered,
@@ -130,10 +128,13 @@ async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         .set_lock
         .try_lock()
         .map_err(|_| AppState::set_busy())?;
-    let generation = state.generation();
-    let datastore = state.datastore();
-    let (candidate, outcome) =
-        gnmi_apply(&generation.compiled.schema, &datastore, &request).map_err(set_error)?;
+    let snapshot = state.snapshot()?;
+    let (candidate, outcome) = gnmi_apply(
+        &snapshot.generation.compiled.schema,
+        &snapshot.datastore,
+        &request,
+    )
+    .map_err(set_error)?;
     match state.inner.datastore.write() {
         Ok(mut store) => *store = Arc::new(candidate),
         Err(poisoned) => *poisoned.into_inner() = Arc::new(candidate),
@@ -142,7 +143,7 @@ async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     drop(guard);
     Ok(json!({
         "transport": "sse-sim",
-        "schema_id": generation.id,
+        "schema_id": snapshot.generation.id,
         "applied": true,
         "noop": outcome.noop,
         "changes": outcome.changes.iter().map(|change| json!({

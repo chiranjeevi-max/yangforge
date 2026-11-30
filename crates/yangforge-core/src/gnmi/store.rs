@@ -33,6 +33,12 @@ pub struct Entry {
 pub struct Datastore {
     /// Entries by canonical instance path.
     pub entries: BTreeMap<String, Entry>,
+    /// Server generation whose schema node ids the entries carry.
+    ///
+    /// Zero for a store built outside the server. A reader that pairs a
+    /// generation with a store whose marker differs is looking at a swap in
+    /// progress and must re-read.
+    pub schema_generation: u64,
 }
 
 impl Datastore {
