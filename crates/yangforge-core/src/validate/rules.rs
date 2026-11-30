@@ -1137,7 +1137,9 @@ fn check_leafrefs(
                     schema_path: Some(schema.display_path(node)),
                     module: module.map(str::to_string),
                     span: row.span,
-                    message: format!("leafref target `{path}` is not a bound table"),
+                    message: format!(
+                        "leafref target `{path}` is outside the four bound-table shapes"
+                    ),
                     source: None,
                 }
                 .build(text),
