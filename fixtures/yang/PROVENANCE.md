@@ -27,12 +27,25 @@ tables the binding manifests cover plus their import closure
 `sonic-bgp-peergroup`, `sonic-route-map`, `sonic-loopback-interface`,
 `sonic-routing-policy-sets`).
 
-**One mechanical normalization.** Upstream places `yang-version 1.1;` after
-`namespace` and `prefix` in several BGP and route-map modules. RFC 7950 §7.1.2
-requires it to be the first statement, and the parser refuses the upstream
-order. In those files only, the `yang-version` line was moved to immediately
-after the `module` line; no other byte changed. The hashes below are of the
-normalized copies, and `fixtures/corpus.json` records the same hashes.
+**One mechanical normalization.** RFC 7950 §7.1.2 requires `yang-version` to be
+the first statement, and the parser refuses the upstream order. Thirteen of the
+fourteen SONiC copies differ from upstream by moving that one line; the hashes
+below are of the normalized copies, and `fixtures/corpus.json` records the same
+hashes. The moves fall into two groups:
+
+- Six files needed the semantic move because upstream places `yang-version`
+  after `namespace` and `prefix`: `sonic-bgp-common.yang`,
+  `sonic-bgp-global.yang`, `sonic-bgp-neighbor.yang`,
+  `sonic-bgp-peergroup.yang`, `sonic-route-map.yang`, and
+  `sonic-routing-policy-sets.yang`.
+- Seven files already had `yang-version` first upstream and differ only because
+  the blank line after the `module` line moved below `yang-version`:
+  `sonic-acl.yang`, `sonic-extension.yang`,
+  `sonic-loopback-interface.yang`, `sonic-port.yang`,
+  `sonic-portchannel.yang`, `sonic-types.yang`, and `sonic-vlan.yang`.
+
+`sonic-vrf.yang` is byte-identical to upstream. No other byte differs in any
+file.
 
 | File | SHA-256 |
 |---|---|
