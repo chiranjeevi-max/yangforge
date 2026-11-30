@@ -5,6 +5,7 @@ members = [
   "crates/yangforge-fixtures",
   "crates/yangforge-cli",
   "crates/yangforge-server",
+  "crates/yangforge-integration",
 ]
 
 [workspace.package]

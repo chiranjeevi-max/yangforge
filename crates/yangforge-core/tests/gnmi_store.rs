@@ -1,0 +1,288 @@
+// Test bodies use expect() and panic!() to fail with a useful message; the
+// production panic-free rule is enforced by scripts/check-no-panics.sh.
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+//! Datastore projection, Get, atomic Set, subscription validation, and clock.
+
+use std::collections::BTreeSet;
+use yangforge_core::binding::{BindingSet, builtin};
+use yangforge_core::configdb::project;
+use yangforge_core::gnmi::{
+    Clock, Datastore, Encoding, Mode, PathSubscription, ReadType, SetRequest, SetUpdate, SetValue,
+    SubscribeRequest, Telemetry, TelemetryKind, apply, from_instance, get, parse_path,
+    validate_request,
+};
+use yangforge_core::{CompileOptions, LoadUnit, Schema, compile};
+
+fn sonic_schema() -> Schema {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/yang");
+    let mut units = Vec::new();
+    for directory in ["real", "sonic"] {
+        let path = format!("{root}/{directory}");
+        let mut entries: Vec<_> = std::fs::read_dir(&path)
+            .expect("fixture directory")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "yang")
+            })
+            .collect();
+        entries.sort();
+        for entry in entries {
+            let name = entry
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("file name");
+            let text = std::fs::read_to_string(&entry).expect("fixture");
+            units.push(LoadUnit {
+                filename: name.to_string(),
+                text,
+            });
+        }
+    }
+    compile(&units, &CompileOptions::default())
+        .expect("schema compile")
+        .schema
+}
+
+fn bindings() -> BindingSet {
+    BindingSet::new(builtin()).expect("bindings")
+}
+
+fn store() -> Datastore {
+    let schema = sonic_schema();
+    let text = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/config_db/clean.json"
+    );
+    let bytes = std::fs::read(text).expect("clean snapshot");
+    let projected = project("clean.json", &bytes, &bindings()).expect("project");
+    from_instance(&schema, &bindings(), &projected.instance).expect("datastore")
+}
+
+#[test]
+fn a_clean_snapshot_projects_into_gnmi_paths() {
+    let schema = sonic_schema();
+    let store = store();
+    let path =
+        parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu").expect("path");
+    let notifications = get(
+        &schema,
+        &store,
+        &Datastore::new(),
+        &[path],
+        ReadType::All,
+        1,
+    )
+    .expect("get");
+    assert_eq!(notifications.len(), 1);
+    let updates = &notifications.first().expect("notification").updates;
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        updates
+            .first()
+            .expect("update")
+            .values
+            .first()
+            .map(|value| value.display()),
+        Some("9100".to_string())
+    );
+}
+
+#[test]
+fn a_failing_set_leaves_the_store_unchanged() {
+    let schema = sonic_schema();
+    let before = store();
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: Vec::new(),
+        update: vec![SetUpdate {
+            path: parse_path("sonic-vlan:/sonic-vlan/VLAN/VLAN_LIST[name=Vlan100]/vlanid")
+                .expect("path"),
+            value: SetValue::String("5000".to_string()),
+        }],
+    };
+    let error = apply(&schema, &before, &request).expect_err("range");
+    assert_eq!(error.class, "range_violation", "{error}");
+    assert_eq!(before, store());
+}
+
+#[test]
+fn a_valid_set_updates_one_leaf() {
+    let schema = sonic_schema();
+    let before = store();
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: Vec::new(),
+        update: vec![SetUpdate {
+            path: parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu")
+                .expect("path"),
+            value: SetValue::String("9000".to_string()),
+        }],
+    };
+    let (after, outcome) = apply(&schema, &before, &request).expect("set");
+    assert_eq!(outcome.changes.len(), 1);
+    assert_eq!(
+        after
+            .get("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu")
+            .and_then(|entry| entry.value.scalar()),
+        Some("9000")
+    );
+}
+
+#[test]
+fn deleting_a_leaf_materialises_its_default_on_read() {
+    let schema = sonic_schema();
+    let before = store();
+    let request = SetRequest {
+        delete: vec![
+            parse_path(
+                "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/stage",
+            )
+            .expect("path"),
+        ],
+        replace: Vec::new(),
+        update: Vec::new(),
+    };
+    let (after, _) = apply(&schema, &before, &request).expect("delete");
+    let path =
+        parse_path("sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/stage")
+            .expect("path");
+    let notifications = get(
+        &schema,
+        &after,
+        &Datastore::new(),
+        &[path],
+        ReadType::Config,
+        0,
+    )
+    .expect("get");
+    let update = notifications
+        .first()
+        .and_then(|notification| notification.updates.first())
+        .expect("default update");
+    assert!(update.defaulted);
+    assert_eq!(
+        update.values.first().map(|value| value.display()),
+        Some("INGRESS".to_string())
+    );
+}
+
+#[test]
+fn a_key_leaf_cannot_be_deleted() {
+    let schema = sonic_schema();
+    let request = SetRequest {
+        delete: vec![
+            parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/name").expect("path"),
+        ],
+        replace: Vec::new(),
+        update: Vec::new(),
+    };
+    let error = apply(&schema, &store(), &request).expect_err("key");
+    assert_eq!(error.class, "key_delete");
+}
+
+#[test]
+fn deleting_an_absent_path_is_a_successful_noop() {
+    let schema = sonic_schema();
+    let request = SetRequest {
+        delete: vec![
+            parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet9]/mtu").expect("path"),
+        ],
+        replace: Vec::new(),
+        update: Vec::new(),
+    };
+    let (_, outcome) = apply(&schema, &store(), &request).expect("noop");
+    assert!(outcome.noop);
+}
+
+#[test]
+fn sample_needs_an_explicit_interval_and_on_change_refuses_a_counter() {
+    let schema = sonic_schema();
+    let counter = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu".to_string();
+    let mut counters = BTreeSet::new();
+    counters.insert(counter);
+    let request = SubscribeRequest {
+        prefix: None,
+        subscriptions: vec![PathSubscription {
+            path: parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu")
+                .expect("path"),
+            mode: Mode::Sample,
+            sample_interval_ms: None,
+            heartbeat_interval_ms: None,
+            suppress_redundant: false,
+            updates_only: false,
+        }],
+        encoding: Encoding::Json,
+    };
+    let error = validate_request(&schema, &request, &counters).expect_err("interval");
+    assert_eq!(error.class, "sample_interval_required");
+
+    let request = SubscribeRequest {
+        prefix: None,
+        subscriptions: vec![PathSubscription {
+            path: parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu")
+                .expect("path"),
+            mode: Mode::OnChange,
+            sample_interval_ms: None,
+            heartbeat_interval_ms: None,
+            suppress_redundant: false,
+            updates_only: false,
+        }],
+        encoding: Encoding::Json,
+    };
+    let error = validate_request(&schema, &request, &counters).expect_err("counter");
+    assert_eq!(error.class, "on_change_unsupported");
+}
+
+#[test]
+fn a_config_false_leaf_refuses_a_write() {
+    let module = r#"module m {
+      yang-version 1.1;
+      namespace "urn:m";
+      prefix m;
+      container state {
+        config false;
+        leaf counter { type uint32; }
+      }
+    }"#;
+    let compiled = compile(
+        &[LoadUnit {
+            filename: "m.yang".to_string(),
+            text: module.to_string(),
+        }],
+        &CompileOptions::default(),
+    )
+    .expect("compile");
+    let schema = compiled.schema;
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: Vec::new(),
+        update: vec![SetUpdate {
+            path: parse_path("m:/state/counter").expect("path"),
+            value: SetValue::Number("1".to_string()),
+        }],
+    };
+    let error = apply(&schema, &Datastore::new(), &request).expect_err("read-only");
+    assert_eq!(error.class, "read_only");
+}
+
+#[test]
+fn the_clock_and_telemetry_are_closed_form() {
+    let mut clock = Clock::new();
+    clock.advance_ms(1_000);
+    assert_eq!(clock.elapsed_ms(), 1_000);
+    let telemetry = Telemetry {
+        path: "m:/a".to_string(),
+        kind: TelemetryKind::Gauge,
+        base: 10,
+        step: 2,
+        period: 4,
+        max: 100,
+    };
+    assert_eq!(telemetry.sample(0), 10);
+    assert_eq!(telemetry.sample(1), 12);
+    assert_eq!(telemetry.sample(2), 14);
+    assert_eq!(telemetry.sample(3), 12);
+}

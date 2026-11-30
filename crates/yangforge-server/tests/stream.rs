@@ -1,0 +1,283 @@
+// Test bodies use expect() and panic!() to fail with a useful message; the
+// production panic-free rule is enforced by scripts/check-no-panics.sh.
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+//! SSE semantics: sync, SAMPLE, ON_CHANGE, Last-Event-ID, and typed closes.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::Duration;
+use tower::ServiceExt;
+use yangforge_server::{AppState, Config, router};
+
+struct TestApp {
+    _state: AppState,
+    app: axum::Router,
+}
+
+fn test_app() -> TestApp {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = manifest.join("../../fixtures");
+    let config = Config {
+        port: 4400,
+        static_dir: manifest.join("../../web/dist"),
+        fixtures_root: fixtures.clone(),
+        schema_dirs: vec![fixtures.join("yang/real"), fixtures.join("yang/sonic")],
+        datastore: Some(fixtures.join("config_db/clean.json")),
+        clock_manual: true,
+        ..Config::default()
+    };
+    let state = AppState::load(config).expect("state");
+    let app = router(state.clone());
+    TestApp { _state: state, app }
+}
+
+async fn post(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::HOST, "127.0.0.1:4400")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn subscribe(app: &axum::Router, body: Value) -> (StatusCode, Value) {
+    post(app, "/api/gnmi/subscribe", body).await
+}
+
+async fn events_request(
+    app: &axum::Router,
+    id: &str,
+    last: Option<u64>,
+) -> axum::response::Response {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/gnmi/subscribe/{id}/events"))
+        .header(header::HOST, "127.0.0.1:4400");
+    if let Some(last) = last {
+        builder = builder.header("last-event-id", last.to_string());
+    }
+    let request = builder.body(Body::empty()).expect("request");
+    app.clone().oneshot(request).await.expect("response")
+}
+
+async fn collect_events(response: axum::response::Response, wanted: usize) -> String {
+    let mut body = response.into_body();
+    let mut out = String::new();
+    let mut seen = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline && seen < wanted {
+        let frame = tokio::time::timeout(Duration::from_millis(800), body.frame()).await;
+        let Ok(Some(Ok(frame))) = frame else {
+            break;
+        };
+        if let Ok(data) = frame.into_data()
+            && let Ok(text) = String::from_utf8(data.to_vec())
+        {
+            seen = seen.saturating_add(text.matches("event: ").count());
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
+#[test]
+fn sse_sample_is_reproducible_and_seq_is_monotonic() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                "mode": "SAMPLE",
+                "sample_interval": "100ms"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let (status, _) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 500})).await;
+        assert_eq!(status, StatusCode::OK);
+        let response = events_request(&test.app, &id, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/event-stream")
+        );
+        let text = collect_events(response, 3).await;
+        assert!(text.contains("event: sync"), "{text}");
+        assert!(text.contains("event: update"), "{text}");
+        assert!(text.contains("\"reason\":\"sample\""), "{text}");
+        let mut last = 0u64;
+        for line in text.lines().filter(|line| line.starts_with("id: ")) {
+            let seq: u64 = line.trim_start_matches("id: ").parse().expect("seq");
+            assert!(seq > last, "{text}");
+            last = seq;
+        }
+        assert!(last >= 3, "{text}");
+    });
+}
+
+#[test]
+fn sse_on_change_reports_previous_and_value() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{"path": path, "mode": "ON_CHANGE"}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let response = events_request(&test.app, &id, None).await;
+        let sync = collect_events(response, 1).await;
+        assert!(sync.contains("event: sync"), "{sync}");
+
+        let (status, body) = post(
+            &test.app,
+            "/api/gnmi/set",
+            json!({"update": [{"path": path, "value": "down"}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let response = events_request(&test.app, &id, Some(1)).await;
+        let change = collect_events(response, 1).await;
+        assert!(change.contains("event: update"), "{change}");
+        assert!(change.contains("\"previous\":\"up\""), "{change}");
+        assert!(change.contains("\"value\":\"down\""), "{change}");
+        assert!(change.contains("\"reason\":\"change\""), "{change}");
+    });
+}
+
+#[test]
+fn a_second_reader_is_refused_and_cancel_is_idempotent() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+                "mode": "SAMPLE",
+                "sample_interval": 100
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let first = events_request(&test.app, &id, None).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let second = events_request(&test.app, &id, None).await;
+        assert_eq!(second.status(), StatusCode::CONFLICT);
+        drop(first);
+
+        let request = Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/gnmi/subscribe/{id}"))
+            .header(header::HOST, "127.0.0.1:4400")
+            .body(Body::empty())
+            .expect("request");
+        let response = test.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let request = Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/gnmi/subscribe/{id}"))
+            .header(header::HOST, "127.0.0.1:4400")
+            .body(Body::empty())
+            .expect("request");
+        let response = test.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(value["cancelled"], json!(false));
+    });
+}
+
+#[test]
+fn a_counter_refuses_on_change() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/speed",
+                "mode": "ON_CHANGE"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body["error"]["details"]["class"],
+            json!("on_change_unsupported")
+        );
+    });
+}
+
+#[test]
+fn the_process_holds_at_most_64_subscriptions() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        for _ in 0..64 {
+            let (status, body) = subscribe(
+                &test.app,
+                json!({"subscription": [{
+                    "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                    "mode": "ON_CHANGE"
+                }]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+                "mode": "ON_CHANGE"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(
+            body["error"]["details"]["class"],
+            json!("subscription_limit")
+        );
+    });
+}
+
+#[test]
+fn a_missing_subscription_answers_404() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let response = events_request(&test.app, "S-999", None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    });
+}

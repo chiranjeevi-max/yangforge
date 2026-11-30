@@ -1,0 +1,14 @@
+target
+.git
+.gitignore
+web/node_modules
+web/test-results
+web/playwright-report
+web/blob-report
+web/.playwright
+test-results
+playwright-report
+blob-report
+.playwright
+.DS_Store
+*.log

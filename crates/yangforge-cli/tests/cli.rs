@@ -1,0 +1,312 @@
+// Test bodies use expect() and panic!() to fail with a useful message; the
+// production panic-free rule is enforced by scripts/check-no-panics.sh.
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+//! CLI exit codes 0-4 and non-stub command output.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_yangforge"))
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(binary())
+        .args(args)
+        .current_dir(root())
+        .output()
+        .expect("run")
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().unwrap_or(-1)
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("yangforge-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp");
+    dir.join(name)
+}
+
+#[test]
+fn parse_exits_0_1_and_4() {
+    let output = run(&["parse", "fixtures/yang/corpus/valid/minimal.yang"]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let output = run(&[
+        "parse",
+        "fixtures/yang/corpus/invalid/unterminated-double.yang",
+    ]);
+    assert_eq!(code(&output), 1, "{}", text(&output));
+    let output = run(&[
+        "--max-bytes",
+        "5",
+        "parse",
+        "fixtures/yang/corpus/valid/minimal.yang",
+    ]);
+    assert_eq!(code(&output), 4, "{}", text(&output));
+    let output = run(&["parse", "fixtures/yang/corpus/valid/missing.yang"]);
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn compile_writes_a_manifest_tree_can_read() {
+    let out = temp("schema.json");
+    let output = run(&[
+        "compile",
+        "fixtures/yang/real",
+        "fixtures/yang/sonic",
+        "--out",
+        out.to_str().expect("path"),
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let output = run(&["tree", out.to_str().expect("path"), "--depth", "2"]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    assert!(text(&output).contains("PORT"), "{}", text(&output));
+}
+
+#[test]
+fn validate_exits_2_on_findings_and_strict_promotion() {
+    let output = run(&[
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/clean.json",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let output = run(&[
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/faults.json",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&output), 2, "{}", text(&output));
+    assert!(text(&output).contains("\"error\":21"), "{}", text(&output));
+    let output = run(&[
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/faults.json",
+        "--strict",
+    ]);
+    assert_eq!(code(&output), 2);
+    let output = run(&[
+        "validate",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--config",
+        "fixtures/config_db/faults.json",
+        "--fail-on",
+        "warning",
+    ]);
+    assert_eq!(code(&output), 2);
+}
+
+#[test]
+fn diff_orders_dependencies_and_blocks_a_forced_delete() {
+    let output = run(&[
+        "diff",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--before",
+        "fixtures/diff/create-target-before.json",
+        "--after",
+        "fixtures/diff/create-target-after.json",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let rendered = text(&output);
+    let vlan = rendered.find("VLAN ").expect("vlan");
+    let member = rendered.find("VLAN_MEMBER").expect("member");
+    assert!(vlan < member, "{rendered}");
+    let output = run(&[
+        "diff",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--before",
+        "fixtures/diff/blocked-delete-before.json",
+        "--after",
+        "fixtures/diff/blocked-delete-after.json",
+    ]);
+    assert_eq!(code(&output), 2, "{}", text(&output));
+    assert!(text(&output).contains("delete_while_referenced"));
+}
+
+#[test]
+fn get_and_set_use_the_documented_exit_codes() {
+    let output = run(&[
+        "get",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--path",
+        "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    assert!(text(&output).contains("9100"));
+
+    let bad = temp("bad.json");
+    std::fs::write(
+        &bad,
+        r#"{"update":[{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu","value":99999}]}"#,
+    )
+    .expect("write");
+    let output = run(&[
+        "set",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--ops",
+        bad.to_str().expect("path"),
+    ]);
+    assert_eq!(code(&output), 2, "{}", text(&output));
+
+    let key = temp("key.json");
+    std::fs::write(
+        &key,
+        r#"{"delete":["sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/name"]}"#,
+    )
+    .expect("write");
+    let output = run(&[
+        "set",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--ops",
+        key.to_str().expect("path"),
+    ]);
+    assert_eq!(code(&output), 3, "{}", text(&output));
+
+    let good = temp("good.json");
+    std::fs::write(
+        &good,
+        r#"{"update":[{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu","value":9000}]}"#,
+    )
+    .expect("write");
+    let store = temp("store.json");
+    let output = run(&[
+        "set",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--ops",
+        good.to_str().expect("path"),
+        "--out",
+        store.to_str().expect("path"),
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let output = run(&[
+        "get",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        store.to_str().expect("path"),
+        "--path",
+        "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    assert!(text(&output).contains("9000"));
+}
+
+#[test]
+fn stream_emits_the_requested_events() {
+    let output = run(&[
+        "stream",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--path",
+        "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+        "--mode",
+        "sample",
+        "--interval",
+        "500ms",
+        "--events",
+        "3",
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let rendered = text(&output);
+    let lines: Vec<&str> = rendered
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .collect();
+    assert_eq!(lines.len(), 3, "{rendered}");
+    assert!(text(&output).contains("\"reason\":\"sample\""));
+}
+
+#[test]
+fn usage_errors_exit_1() {
+    let output = run(&["definitely-not-a-command"]);
+    assert_eq!(code(&output), 1);
+    let output = run(&["validate"]);
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn a_schema_manifest_is_accepted_by_get() {
+    let out = temp("schema2.json");
+    let output = run(&[
+        "compile",
+        "fixtures/yang/real",
+        "fixtures/yang/sonic",
+        "--out",
+        out.to_str().expect("path"),
+    ]);
+    assert_eq!(code(&output), 0);
+    let output = run(&[
+        "get",
+        "--schema",
+        out.to_str().expect("path"),
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--path",
+        "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+}

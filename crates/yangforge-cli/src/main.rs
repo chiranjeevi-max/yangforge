@@ -1,14 +1,16 @@
 //! yangforge command-line interface.
 //!
-//! Slice S1 implements `parse`: lex and parse one module, print diagnostics,
-//! and optionally print the AST or a JSON report. The remaining commands from
-//! `ARCHITECTURE.md` section 9.3 land with the resolver, validator, diff, and
-//! gNMI slices.
+//! Commands follow `ARCHITECTURE.md` section 9.3 and share exit codes:
+//! 0 success, 1 usage/I/O/parse/compile, 2 findings or a blocked plan,
+//! 3 refused, 4 a documented bound exceeded.
+
+mod cmd;
+mod output;
 
 use clap::{Parser, Subcommand};
-use std::path::{Path, PathBuf};
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use yangforge_core::{DiagCode, Module, ParseReport, parse_module_bytes};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -17,178 +19,353 @@ use yangforge_core::{DiagCode, Module, ParseReport, parse_module_bytes};
     about = "YANG 1.1 compiler, config_db validator, diff planner, and gNMI simulator"
 )]
 struct Cli {
+    /// Emit JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Suppress tables and summaries.
+    #[arg(long, global = true)]
+    quiet: bool,
+    /// Accepted for scripts; output already avoids color when piped.
+    #[arg(long = "no-color", global = true)]
+    no_color: bool,
+    /// Cap total input bytes; exit 4 when exceeded.
+    #[arg(long = "max-bytes", global = true)]
+    max_bytes: Option<usize>,
+    /// Cap printed rows.
+    #[arg(long, global = true)]
+    limit: Option<usize>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Lex and parse a module, printing diagnostics with exact spans.
+    /// Lex and parse modules, printing diagnostics with exact spans.
     Parse {
-        /// Module file to parse.
-        file: PathBuf,
-        /// Emit a JSON report.
-        #[arg(long)]
-        json: bool,
+        /// Module files to parse.
+        #[arg(required = true)]
+        file: Vec<PathBuf>,
         /// Print the statement tree after the summary.
         #[arg(long)]
         ast: bool,
     },
+    /// Compile YANG modules into a schema.
+    Compile {
+        /// Directories or files holding modules.
+        #[arg(required = true)]
+        dirs: Vec<PathBuf>,
+        /// Enable a feature as `module:name`.
+        #[arg(long = "feature")]
+        feature: Vec<String>,
+        /// Write a schema manifest for `tree`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Print a subtree with types.
+    Tree {
+        /// Schema directory or `compile --out` manifest.
+        schema: PathBuf,
+        /// Display path to start at.
+        #[arg(long)]
+        path: Option<String>,
+        /// Descend this many levels.
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+    },
+    /// Validate a config_db snapshot.
+    Validate {
+        /// Schema directory or manifest; repeat to combine.
+        #[arg(long = "schema", required = true)]
+        schema: Vec<PathBuf>,
+        /// config_db snapshot.
+        #[arg(long)]
+        config: PathBuf,
+        /// Promote unmapped tables and fields to errors.
+        #[arg(long)]
+        strict: bool,
+        /// table, json, or markdown.
+        #[arg(long, default_value = "table")]
+        format: String,
+        /// error or warning.
+        #[arg(long = "fail-on", default_value = "error")]
+        fail_on: String,
+    },
+    /// Plan the changes between two snapshots.
+    Diff {
+        /// Schema directory or manifest; repeat to combine.
+        #[arg(long = "schema", required = true)]
+        schema: Vec<PathBuf>,
+        /// Snapshot before.
+        #[arg(long)]
+        before: PathBuf,
+        /// Snapshot after.
+        #[arg(long)]
+        after: PathBuf,
+        /// table, json, or markdown.
+        #[arg(long, default_value = "table")]
+        format: String,
+        /// Report the replay proof.
+        #[arg(long = "check-convergence")]
+        check_convergence: bool,
+    },
+    /// Run one simulated gNMI Get.
+    Get {
+        /// Schema directory or manifest; repeat to combine.
+        #[arg(long = "schema", required = true)]
+        schema: Vec<PathBuf>,
+        /// config_db snapshot or datastore manifest.
+        #[arg(long)]
+        datastore: PathBuf,
+        /// gNMI path.
+        #[arg(long)]
+        path: String,
+        /// config, state, all, or operational.
+        #[arg(long = "type", default_value = "all")]
+        read_type: String,
+    },
+    /// Apply an offline atomic Set.
+    Set {
+        /// Schema directory or manifest; repeat to combine.
+        #[arg(long = "schema", required = true)]
+        schema: Vec<PathBuf>,
+        /// config_db snapshot or datastore manifest.
+        #[arg(long)]
+        datastore: PathBuf,
+        /// JSON request with delete, replace, and update arrays.
+        #[arg(long)]
+        ops: PathBuf,
+        /// Write the resulting datastore.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Produce a deterministic offline stream.
+    Stream {
+        /// Schema directory or manifest; repeat to combine.
+        #[arg(long = "schema", required = true)]
+        schema: Vec<PathBuf>,
+        /// config_db snapshot or datastore manifest.
+        #[arg(long)]
+        datastore: PathBuf,
+        /// gNMI path.
+        #[arg(long)]
+        path: String,
+        /// on_change or sample.
+        #[arg(long, default_value = "sample")]
+        mode: String,
+        /// Sample interval, such as 1s or 500ms.
+        #[arg(long, default_value = "1s")]
+        interval: String,
+        /// Events to emit.
+        #[arg(long, default_value_t = 20)]
+        events: usize,
+        /// Clock advance per on_change step.
+        #[arg(long = "clock-step", default_value = "1s")]
+        clock_step: String,
+        /// Update operations applied at the first on_change step.
+        #[arg(long)]
+        ops: Option<PathBuf>,
+    },
+    /// Serve the HTTP API.
+    Serve {
+        /// Bind address.
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: IpAddr,
+        /// TCP port.
+        #[arg(long, default_value_t = 4400)]
+        port: u16,
+        /// Vite production build directory.
+        #[arg(long = "static-dir", default_value = "web/dist")]
+        static_dir: PathBuf,
+        /// Fixtures root.
+        #[arg(long = "fixtures-root", default_value = "fixtures")]
+        fixtures_root: PathBuf,
+        /// Schema directory compiled at startup; repeat to combine.
+        #[arg(long = "schema")]
+        schema: Vec<PathBuf>,
+        /// Initial config_db snapshot.
+        #[arg(long)]
+        datastore: Option<PathBuf>,
+        /// Extra exact Host authority.
+        #[arg(long = "allowed-host")]
+        allowed_host: Vec<String>,
+        /// Disable the automatic clock ticker.
+        #[arg(long = "clock-manual")]
+        clock_manual: bool,
+        /// Ticks per wall interval in automatic mode.
+        #[arg(long = "clock-rate", default_value_t = 1.0)]
+        clock_rate: f64,
+    },
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = error.print();
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("{error}");
+            return ExitCode::from(1);
+        }
+    };
+    let quiet = cli.quiet;
+    let json = cli.json;
+    let max_bytes = cli.max_bytes;
+    let limit = cli.limit.unwrap_or(200);
+    if let Err(failure) = dispatch(cli, json, quiet, max_bytes, limit) {
+        if !failure.message.is_empty() {
+            eprintln!("yangforge: {}", failure.message);
+        }
+        return ExitCode::from(failure.code);
+    }
+    ExitCode::SUCCESS
+}
+
+fn dispatch(
+    cli: Cli,
+    json: bool,
+    quiet: bool,
+    max_bytes: Option<usize>,
+    limit: usize,
+) -> Result<(), cmd::Failure> {
+    let _ = cli.no_color;
     match cli.command {
-        Command::Parse { file, json, ast } => parse(&file, json, ast),
+        Command::Parse { file, ast } => {
+            check_max_bytes(&file, max_bytes)?;
+            cmd::parse::run(&file, ast, json, quiet)
+        }
+        Command::Compile { dirs, feature, out } => {
+            check_max_bytes(&dirs, max_bytes)?;
+            cmd::compile::run(&dirs, &feature, out.as_deref(), json, quiet)
+        }
+        Command::Tree {
+            schema,
+            path,
+            depth,
+        } => cmd::tree::run(&schema, path.as_deref(), depth, json),
+        Command::Validate {
+            schema,
+            config,
+            strict,
+            format,
+            fail_on,
+        } => {
+            let format = cmd::validate::Format::parse(&format)
+                .ok_or_else(|| cmd::Failure::input(format!("unknown format `{format}`")))?;
+            let fail_on = cmd::validate::FailOn::parse(&fail_on)
+                .ok_or_else(|| cmd::Failure::input(format!("unknown --fail-on `{fail_on}`")))?;
+            cmd::validate::run(&schema, &config, strict, format, fail_on, quiet)
+        }
+        Command::Diff {
+            schema,
+            before,
+            after,
+            format,
+            check_convergence,
+        } => {
+            let format = cmd::diff::Format::parse(&format)
+                .ok_or_else(|| cmd::Failure::input(format!("unknown format `{format}`")))?;
+            cmd::diff::run(&schema, &before, &after, format, check_convergence, quiet)
+        }
+        Command::Get {
+            schema,
+            datastore,
+            path,
+            read_type,
+        } => cmd::get::run(&schema, &datastore, &path, &read_type, json, quiet),
+        Command::Set {
+            schema,
+            datastore,
+            ops,
+            out,
+        } => cmd::set::run(&schema, &datastore, &ops, out.as_deref(), json, quiet),
+        Command::Stream {
+            schema,
+            datastore,
+            path,
+            mode,
+            interval,
+            events,
+            clock_step,
+            ops,
+        } => {
+            let mode = cmd::stream::Mode::parse(&mode)
+                .ok_or_else(|| cmd::Failure::input(format!("unknown mode `{mode}`")))?;
+            let events = events.min(limit.max(1));
+            cmd::stream::run(
+                &schema,
+                &datastore,
+                &path,
+                mode,
+                &interval,
+                events,
+                &clock_step,
+                ops.as_deref(),
+                json,
+            )
+        }
+        Command::Serve {
+            bind,
+            port,
+            static_dir,
+            fixtures_root,
+            schema,
+            datastore,
+            allowed_host,
+            clock_manual,
+            clock_rate,
+        } => cmd::serve::run(
+            bind,
+            port,
+            static_dir,
+            fixtures_root,
+            schema,
+            datastore,
+            allowed_host,
+            clock_manual,
+            clock_rate,
+        ),
     }
 }
 
-fn parse(file: &Path, json: bool, ast: bool) -> ExitCode {
-    let bytes = match std::fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("yangforge: {}: {error}", file.display());
-            return ExitCode::FAILURE;
-        }
+fn check_max_bytes(paths: &[PathBuf], max_bytes: Option<usize>) -> Result<(), cmd::Failure> {
+    let Some(max) = max_bytes else {
+        return Ok(());
     };
-    let source = file.display().to_string();
-    let report = parse_module_bytes(&source, &bytes);
-    if json {
-        let value = report_json(&report, ast);
-        match serde_json::to_string_pretty(&value) {
-            Ok(text) => println!("{text}"),
-            Err(error) => {
-                eprintln!("yangforge: could not render the JSON report: {error}");
-                return ExitCode::FAILURE;
+    let mut total = 0usize;
+    for path in paths {
+        if path.is_file() {
+            let len = std::fs::metadata(path)
+                .map_err(|error| cmd::Failure::input(format!("{}: {error}", path.display())))?
+                .len();
+            total = total.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
+        } else if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let candidate = entry.path();
+                if candidate.is_file()
+                    && candidate
+                        .extension()
+                        .is_some_and(|extension| extension == "yang")
+                    && let Ok(metadata) = candidate.metadata()
+                {
+                    total =
+                        total.saturating_add(usize::try_from(metadata.len()).unwrap_or(usize::MAX));
+                }
             }
         }
-    } else {
-        for diagnostic in report.diagnostics() {
-            eprintln!("{diagnostic}");
-        }
-        match report.module() {
-            Some(module) => println!(
-                "{} {} ({} statements, digest {:016x})",
-                module.kind.as_str(),
-                module.name,
-                module.statement_count(),
-                module.digest
-            ),
-            None => println!("{source}: rejected"),
-        }
-        if ast && let Some(module) = report.module() {
-            print_ast(module);
-        }
     }
-    if report
-        .diagnostics()
-        .iter()
-        .any(|diagnostic| is_limit(diagnostic.code))
-    {
-        return ExitCode::from(4);
+    if total > max {
+        return Err(cmd::Failure::limit(format!(
+            "{total} input bytes exceed --max-bytes {max}"
+        )));
     }
-    if report.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    Ok(())
 }
 
-fn is_limit(code: DiagCode) -> bool {
-    matches!(
-        code,
-        DiagCode::InputTooLarge
-            | DiagCode::ArgumentTooLong
-            | DiagCode::StatementCount
-            | DiagCode::StatementDepth
-    )
-}
-
-fn print_ast(module: &Module) {
-    for (depth, statement) in module.walk() {
-        let mut line = String::new();
-        for _ in 0..depth {
-            line.push_str("  ");
-        }
-        line.push_str(statement.keyword_text());
-        if let Some(argument) = statement.argument() {
-            line.push(' ');
-            line.push_str(&format!("{argument:?}"));
-        }
-        println!("{line}");
-    }
-}
-
-fn report_json(report: &ParseReport, ast: bool) -> serde_json::Value {
-    let diagnostics: Vec<serde_json::Value> = report
-        .diagnostics()
-        .iter()
-        .map(|diagnostic| {
-            serde_json::json!({
-                "code": diagnostic.code.as_str(),
-                "severity": diagnostic.severity.as_str(),
-                "message": diagnostic.message,
-                "line": diagnostic.span.line,
-                "column": diagnostic.span.column,
-                "offset": diagnostic.span.offset,
-                "end_offset": diagnostic.span.end_offset,
-                "related": diagnostic.related.map(|span| serde_json::json!({
-                    "line": span.line,
-                    "column": span.column,
-                    "offset": span.offset,
-                    "end_offset": span.end_offset,
-                })),
-            })
-        })
-        .collect();
-    let module = report.module().map(|module| {
-        serde_json::json!({
-            "kind": module.kind.as_str(),
-            "name": module.name,
-            "yang_version": module.yang_version,
-            "namespace": module.namespace,
-            "prefix": module.prefix,
-            "belongs_to": module.belongs_to,
-            "imports": module.imports.iter().map(|import| serde_json::json!({
-                "module": import.module,
-                "prefix": import.prefix,
-                "revision": import.revision,
-            })).collect::<Vec<_>>(),
-            "includes": module.includes.iter().map(|include| serde_json::json!({
-                "submodule": include.submodule,
-                "revision": include.revision,
-            })).collect::<Vec<_>>(),
-            "revisions": module.revisions.iter().map(|revision| serde_json::json!({
-                "date": revision.date,
-                "description": revision.description,
-                "reference": revision.reference,
-            })).collect::<Vec<_>>(),
-            "statement_count": module.statement_count(),
-            "digest": format!("{:016x}", module.digest),
-        })
-    });
-    let ast = if ast {
-        report.module().map(|module| {
-            module
-                .walk()
-                .map(|(depth, statement)| {
-                    serde_json::json!({
-                        "depth": depth,
-                        "keyword": statement.keyword_text(),
-                        "argument": statement.argument(),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-    } else {
-        None
-    };
-    serde_json::json!({
-        "ok": report.is_ok(),
-        "module": module,
-        "diagnostics": diagnostics,
-        "ast": ast,
-        "total": report.diagnostics_report().total(),
-        "truncated": report.diagnostics_report().truncated(),
-    })
-}
+/// The documented default bind address.
+pub const DEFAULT_BIND: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);

@@ -16,6 +16,7 @@ pub mod binding;
 pub mod configdb;
 pub mod diff;
 pub mod error;
+pub mod gnmi;
 pub mod instance;
 pub mod json;
 pub mod limits;

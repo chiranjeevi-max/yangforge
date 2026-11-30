@@ -24,17 +24,19 @@ The server will bind `http://127.0.0.1:4400` and works offline.
 
 ## Status
 
-Slices S1 and S2 are implemented. S1 added the Cargo workspace, the corrected
-gate scripts, the YANG 1.1 lexer, parser, AST, canonical printer, the
-hand-written RFC 7950 corpus, and the fixture generator and verifier. S2 adds
+Slices S1, S2, and S3 are implemented. S1 added the Cargo workspace, the
+corrected gate scripts, the YANG 1.1 lexer, parser, AST, canonical printer, the
+hand-written RFC 7950 corpus, and the fixture generator and verifier. S2 added
 the resolver, type system, schema slab, SONiC and OpenConfig fixtures, the
 hand-written JSON reader, `config_db` projection, binding manifests, the
-validator, and the diff planner with a replay proof. `yangforge-cli` still
-exposes only `parse`; the full command set lands in S3.
+validator, and the diff planner with a replay proof. S3 adds the gNMI path,
+datastore, Set, subscription, clock and telemetry model; the axum HTTP server
+with the section 9.2 endpoint table, request policy, run retention, and SSE
+streams; the full CLI; the compose harness; and the dependency-free integration
+client.
 
-S3 lands the axum server, gNMI simulation endpoints, the full CLI, and the
-compose environment. S4 lands the web workbench. S5 lands Playwright, axe,
-screenshots, and the final gates. This file is updated by each slice.
+S4 lands the web workbench. S5 lands Playwright, axe, screenshots, and the final
+gates. This file is updated by each slice.
 
 ## Build
 
@@ -58,6 +60,113 @@ and exits 0 on success, 1 on a parse or I/O failure, and 4 when a documented
 bound is exceeded. `--json` emits the module header, diagnostics, and, with
 `--ast`, the statement tree. In text mode `--ast` prints the tree after the
 summary.
+
+## Server
+
+```bash
+cargo run -q -p yangforge-server -- \
+  --schema fixtures/yang/sonic \
+  --schema fixtures/yang/real \
+  --datastore fixtures/config_db/clean.json \
+  --clock-manual
+```
+
+It listens on `http://127.0.0.1:4400`. `Host` must be `127.0.0.1:4400`,
+`localhost:4400`, or `server:4400`; `--allowed-host` appends one exact authority.
+Every body-bearing `POST` must be `application/json`, an 8 MiB body cap answers
+`413 LIMIT_EXCEEDED`, and `Origin` or `Sec-Fetch-Site: cross-site` from a foreign
+origin is refused before a handler runs. There are no CORS headers.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health` | status, version, uptime, schema id |
+| GET | `/api/schema` | modules, counts, strong ETag, 304 |
+| POST | `/api/schema/compile` | inline or allowlisted modules, 2 permits |
+| GET | `/api/schema/tree` | paged node rows |
+| GET | `/api/schema/node` | one node with type and constraint support |
+| GET | `/api/schema/search` | ranked path completions |
+| POST | `/api/config/validate` | section 6 report; runs retained 16 |
+| GET | `/api/config/runs/{id}/findings` | filtered, paged findings |
+| POST | `/api/config/import` | canonical instance JSON with provenance |
+| POST | `/api/config/export` | canonical config_db text |
+| POST | `/api/diff` | ordered plan; runs retained 8 |
+| GET | `/api/diff/{id}` | plan header and paged operations |
+| POST | `/api/gnmi/get` | gNMI-shaped notifications with defaults |
+| POST | `/api/gnmi/set` | atomic delete/replace/update |
+| POST | `/api/gnmi/subscribe` | SAMPLE, ON_CHANGE, TARGET_DEFINED |
+| GET | `/api/gnmi/subscribe/{id}/events` | SSE, `Last-Event-ID` replay |
+| DELETE | `/api/gnmi/subscribe/{id}` | idempotent cancel |
+| POST | `/api/gnmi/clock` | manual clock advance |
+| GET | `/api/export` | attachment; 2,000-row cap |
+
+A gNMI Get of the clean datastore:
+
+```bash
+curl -s -X POST http://127.0.0.1:4400/api/gnmi/get \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu","type":"ALL"}'
+```
+
+A Set is one transaction. A rejected value applies nothing and returns the first
+finding with its request path and RFC 6901 pointer:
+
+```bash
+curl -s -X POST http://127.0.0.1:4400/api/gnmi/set \
+  -H 'Content-Type: application/json' \
+  -d '{"update":[{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu","value":9000}]}'
+```
+
+`SAMPLE` needs an explicit interval. Advance the manual clock, then read the SSE
+stream; timestamps come from the simulated clock, never wall time:
+
+```bash
+curl -s -X POST http://127.0.0.1:4400/api/gnmi/subscribe \
+  -H 'Content-Type: application/json' \
+  -d '{"subscription":[{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu","mode":"SAMPLE","sample_interval":"100ms"}]}'
+curl -s -X POST http://127.0.0.1:4400/api/gnmi/clock \
+  -H 'Content-Type: application/json' -d '{"advance_ms":500}'
+curl -sN http://127.0.0.1:4400/api/gnmi/subscribe/S-1/events
+```
+
+When `web/dist` is absent, `/` answers `503 UI_NOT_BUILT` naming
+`npm --prefix web run build`; every API route still works.
+
+## CLI
+
+```bash
+cargo run -q -p yangforge-cli -- compile fixtures/yang/real fixtures/yang/sonic --out /tmp/schema.json
+cargo run -q -p yangforge-cli -- tree /tmp/schema.json --depth 2
+cargo run -q -p yangforge-cli -- validate --schema fixtures/yang/real --schema fixtures/yang/sonic \
+  --config fixtures/config_db/clean.json
+cargo run -q -p yangforge-cli -- get --schema fixtures/yang/real --schema fixtures/yang/sonic \
+  --datastore fixtures/config_db/clean.json \
+  --path 'sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu'
+cargo run -q -p yangforge-cli -- stream --schema fixtures/yang/real --schema fixtures/yang/sonic \
+  --datastore fixtures/config_db/clean.json \
+  --path 'sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu' --events 3
+```
+
+Exit codes are 0 success, 1 usage/I/O/parse/compile, 2 findings at or above
+`--fail-on` or a blocked plan, 3 refused, and 4 a documented bound exceeded.
+`--json` is available on every command. `set --out` writes a canonical datastore
+manifest that `get` and `stream` read back.
+
+## Compose
+
+```bash
+docker compose -p yangforge -f docker/compose.yaml build
+docker compose -p yangforge -f docker/compose.yaml up -d --wait
+docker compose -p yangforge -f docker/compose.yaml run --rm integration
+docker compose -p yangforge -f docker/compose.yaml down --remove-orphans
+```
+
+`modules` runs the vendored-module compile once and must finish before `server`
+starts. `server` is non-root uid 10001 with `cap_drop: [ALL]`, a read-only root,
+and only `127.0.0.1:4400:4400` published. `integration` is under the `test`
+profile and runs the raw HTTP conformance client against `http://server:4400`.
+It checks the ETag/304, the exact fault counts, plan order, an atomic failing
+Set, SAMPLE and ON_CHANGE streams, the 404/405/413/415 envelopes, Host
+rejection, and one export.
 
 ## What the syntax layer accepts
 

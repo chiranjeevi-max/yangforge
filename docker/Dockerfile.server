@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+
+# Build the SPA when web/ exists; until S4 lands the directory stays empty and
+# the server answers 503 UI_NOT_BUILT.
+FROM node:24-alpine AS web
+WORKDIR /src
+COPY . .
+RUN if [ -f web/package.json ]; then \
+      cd web && npm ci && npm run build; \
+    else \
+      mkdir -p web/dist; \
+    fi
+
+FROM rust:1.99-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock clippy.toml ./
+COPY crates ./crates
+RUN cargo build --release -p yangforge-server -p yangforge-cli -p yangforge-integration
+
+FROM debian:bookworm-slim AS runtime
+RUN groupadd --gid 10001 yangforge \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app --shell /usr/sbin/nologin yangforge
+WORKDIR /app
+COPY --from=build /src/target/release/yangforge-server /usr/local/bin/yangforge-server
+COPY --from=build /src/target/release/yangforge /usr/local/bin/yangforge
+COPY --from=build /src/target/release/yangforge-integration /usr/local/bin/yangforge-integration
+COPY fixtures ./fixtures
+COPY --from=web /src/web/dist ./web/dist
+ENV YANGFORGE_FIXTURES=/app/fixtures
+EXPOSE 4400
+USER 10001:10001
+HEALTHCHECK --interval=2s --timeout=2s --retries=30 --start-period=3s \
+  CMD ["/usr/local/bin/yangforge-server", "--healthcheck", "--port", "4400"]
+ENTRYPOINT ["/usr/local/bin/yangforge-server"]
+CMD ["--bind", "0.0.0.0", "--port", "4400", \
+     "--static-dir", "web/dist", \
+     "--fixtures-root", "fixtures", \
+     "--schema", "fixtures/yang/sonic", \
+     "--schema", "fixtures/yang/real", \
+     "--datastore", "fixtures/config_db/clean.json", \
+     "--clock-manual"]

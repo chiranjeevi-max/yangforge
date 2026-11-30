@@ -1,0 +1,48 @@
+services:
+  modules:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    image: yangforge-server:local
+    entrypoint: ["/usr/local/bin/yangforge"]
+    command: ["compile", "fixtures/yang/real", "fixtures/yang/sonic", "--quiet"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    restart: "no"
+
+  server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    image: yangforge-server:local
+    depends_on:
+      modules:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:4400:4400"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/yangforge-server", "--healthcheck", "--port", "4400"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 3s
+
+  integration:
+    profiles: ["test"]
+    image: yangforge-server:local
+    entrypoint: ["/usr/local/bin/yangforge-integration"]
+    depends_on:
+      server:
+        condition: service_healthy
+    command: ["--base", "http://server:4400"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

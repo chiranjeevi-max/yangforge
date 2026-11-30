@@ -1,0 +1,7 @@
+{
+  "format": "yangforge.state.v1",
+  "values": {
+    "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/index": "1",
+    "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/interface_type": "CR4"
+  }
+}

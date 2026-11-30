@@ -1,0 +1,9 @@
+{
+  "format": "yangforge.telemetry.v1",
+  "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/speed",
+  "kind": "counter",
+  "base": 100000,
+  "step": 1000,
+  "period": 0,
+  "max": 400000
+}

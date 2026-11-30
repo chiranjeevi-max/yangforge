@@ -1,0 +1,9 @@
+{
+  "format": "yangforge.telemetry.v1",
+  "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+  "kind": "gauge",
+  "base": 9100,
+  "step": 100,
+  "period": 7,
+  "max": 10000
+}
