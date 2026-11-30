@@ -364,8 +364,27 @@ fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, FixtureError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{STRESS_LEAVES, stress_bytes};
+    use super::{CorpusIndex, STRESS_LEAVES, stress_bytes};
     use yangforge_core::parse_module_bytes;
+
+    #[test]
+    fn the_readme_valid_case_count_matches_the_manifest() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text =
+            std::fs::read_to_string(root.join("fixtures/corpus.json")).expect("corpus manifest");
+        let index: CorpusIndex = serde_json::from_str(&text).expect("corpus index");
+        let valid = index
+            .cases
+            .iter()
+            .filter(|case| case.kind == "valid")
+            .count();
+        let readme = std::fs::read_to_string(root.join("README.md")).expect("README");
+        let sentence = format!("holds {valid} valid modules");
+        assert!(
+            readme.contains(&sentence),
+            "README must say `{sentence}`; the corpus manifest is the source of truth"
+        );
+    }
 
     #[test]
     fn the_stress_module_is_valid_and_deterministic() {

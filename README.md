@@ -263,7 +263,7 @@ exact total the parser produced are reported.
 
 ## Corpus
 
-`fixtures/yang/corpus/valid` holds 52 valid modules, including
+`fixtures/yang/corpus/valid` holds 53 valid modules, including
 SONiC-shaped and OpenConfig-shaped modules. `fixtures/yang/corpus/invalid`
 holds 96 failing fragments, each paired with a hand-written sibling
 `.expect.json` naming the diagnostic class, line, column, and RFC clause.
