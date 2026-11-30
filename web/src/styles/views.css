@@ -168,7 +168,8 @@
 .canvas-overlay {
   position: absolute;
   inset: 0;
-  z-index: 4;
+  /* Above the outline (6): a required state replaces both surfaces. */
+  z-index: 8;
   display: flex;
   align-items: center;
   justify-content: center;

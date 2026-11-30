@@ -170,8 +170,12 @@ export function createSchemaView(context: ViewContext): View {
   const selectionChip = el("div", { class: "canvas-selection mono", hidden: true });
   canvasWrap.append(hud, hudHint, selectionChip);
 
+  /*
+   * The required states live over the whole split, not inside the canvas wrap:
+   * below 600 the wrap is hidden and the outline is the only surface, so an
+   * overlay nested in the wrap would be hidden with it.
+   */
   const overlay = el("div", { class: "canvas-overlay", hidden: true });
-  canvasWrap.append(overlay);
 
   // ---- outline ----------------------------------------------------------
   const outline = el("aside", {
@@ -198,7 +202,7 @@ export function createSchemaView(context: ViewContext): View {
   const mirrorInner = el("div", { class: "tree-mirror-inner" });
   mirror.append(mirrorInner);
   outline.append(outlineHead, mirror);
-  split.append(canvasWrap, outline);
+  split.append(canvasWrap, outline, overlay);
   root.append(header, pathBar, split);
 
   // ---- state ------------------------------------------------------------
@@ -949,10 +953,17 @@ export function createSchemaView(context: ViewContext): View {
   }
 
   // ---- overlay and toolbar sync ----------------------------------------
+  function showOverlay(content: HTMLElement): void {
+    overlay.hidden = false;
+    overlay.replaceChildren(content);
+    // The outline sits under the scrim; keep its rows out of the tab order
+    // until the recovery action resolves the state.
+    outline.toggleAttribute("inert", true);
+  }
+
   function renderOverlay(state: AppState): void {
     if (state.tree.status === "loading" || state.tree.status === "idle") {
-      overlay.hidden = false;
-      overlay.replaceChildren(
+      showOverlay(
         el("div", { class: "loading-panel" }, [
           el("div", { class: "loading-title", text: "crawling compiled schema" }),
           el("div", { class: "loading-copy", text: "GET /api/schema/tree, one page per parent, bounded to 6,000 nodes" }),
@@ -964,8 +975,7 @@ export function createSchemaView(context: ViewContext): View {
     }
     host.root.classList.remove("is-loading");
     if (state.tree.status === "error") {
-      overlay.hidden = false;
-      overlay.replaceChildren(
+      showOverlay(
         emptyPanel(
           "schema tree failed",
           `${state.tree.error.code}: ${state.tree.error.message}. the API is reachable, but the tree crawl stopped.`,
@@ -985,8 +995,7 @@ export function createSchemaView(context: ViewContext): View {
       return;
     }
     if (layout !== null && layout.visible === 0) {
-      overlay.hidden = false;
-      overlay.replaceChildren(
+      showOverlay(
         emptyPanel(
           "no nodes match this filter",
           "clear the module or kind filter. a compiled schema with zero data nodes is not a valid fixture.",
@@ -1001,6 +1010,7 @@ export function createSchemaView(context: ViewContext): View {
     }
     overlay.hidden = true;
     overlay.replaceChildren();
+    outline.removeAttribute("inert");
   }
 
   function renderToolbar(state: AppState): void {
