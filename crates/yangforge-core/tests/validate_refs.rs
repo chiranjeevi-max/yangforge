@@ -196,6 +196,85 @@ module mac-probe {
 }
 
 #[test]
+fn a_container_must_above_and_inside_a_bound_list_is_evaluated() {
+    let text = r#"
+module container-probe {
+  yang-version 1.1;
+  namespace "urn:container-probe";
+  prefix cp;
+  container probe {
+    must "ROWS/name = 'never'";
+    list ROWS {
+      key "name";
+      leaf name { type string; }
+      container sub {
+        must "nested = '9100'";
+        leaf nested { type string; }
+      }
+    }
+  }
+}
+"#;
+    let schema = match compile(
+        &[LoadUnit {
+            filename: "container-probe.yang".to_string(),
+            text: text.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(compiled) => compiled.schema,
+        Err(error) => panic!("compile: {error}"),
+    };
+    let binding = Binding {
+        format: FORMAT.to_string(),
+        module: "container-probe".to_string(),
+        table: "ROWS".to_string(),
+        schema_path: "/container-probe:probe/ROWS".to_string(),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: BTreeMap::new(),
+        },
+        fields: [("nested".to_string(), "nested".to_string())]
+            .into_iter()
+            .collect(),
+        constraints: BTreeMap::<String, ConstraintSpec>::new(),
+        refs: Vec::new(),
+        rank: 10,
+    };
+    let bindings = BindingSet::new(vec![binding]).expect("bindings");
+    let text = r#"{"ROWS": {"r1": {"nested": "9000"}}}"#;
+    let projected = project("config_db.json", text.as_bytes(), &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    let messages: Vec<(&str, String)> = report
+        .findings()
+        .iter()
+        .filter(|finding| finding.class == FindingClass::MustViolation)
+        .map(|finding| {
+            (
+                finding.schema_path.as_deref().unwrap_or(""),
+                finding.message.clone(),
+            )
+        })
+        .collect();
+    assert!(
+        messages.iter().any(|(path, message)| {
+            *path == "/cp:probe" && message.contains("ROWS/name = 'never'")
+        }),
+        "the container above the list must be evaluated: {}",
+        report.to_json()
+    );
+    assert!(
+        messages.iter().any(|(path, message)| {
+            path.ends_with("/ROWS/sub") && message.contains("nested = '9100'")
+        }),
+        "the container inside the list must be evaluated: {}",
+        report.to_json()
+    );
+    assert_eq!(report.summary.error, 2, "{}", report.to_json());
+}
+
+#[test]
 fn supported_must_and_when_are_evaluated_and_unsupported_ancestors_are_reported() {
     let schema = compile_probe();
     let bindings = BindingSet::new(vec![probe_binding()]).expect("bindings");

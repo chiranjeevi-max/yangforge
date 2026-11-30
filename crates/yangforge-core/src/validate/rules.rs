@@ -128,6 +128,7 @@ fn validate_binding(
         }
     };
     let module = schema.module(list).map(|module| module.name.clone());
+    let containers = constrained_containers(schema, list);
     for row in table.rows.values() {
         for key_leaf in &binding.key.leaves {
             let Some(value) = row.normalized.get(key_leaf) else {
@@ -267,6 +268,7 @@ fn validate_binding(
                 module: module.as_deref(),
                 field: None,
                 value: None,
+                containers: &containers,
             };
             check.run();
         }
@@ -366,6 +368,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
             module: site.module,
             field: Some(site.field),
             value: Some(site.value),
+            containers: &[],
         };
         check.run();
     }
@@ -410,6 +413,10 @@ struct XPathCheck<'a> {
     module: Option<&'a str>,
     field: Option<&'a str>,
     value: Option<&'a str>,
+    /// Containers below a bound list whose own constraints are checked once
+    /// per row; empty for a leaf site, whose container constraints are checked
+    /// by the row's pass.
+    containers: &'a [u32],
 }
 
 impl XPathCheck<'_> {
@@ -433,6 +440,47 @@ impl XPathCheck<'_> {
             for constraint in &constraints {
                 self.check(ancestor, constraint);
             }
+        }
+        let containers = self.containers;
+        if !containers.is_empty() {
+            for &container in containers {
+                let constraints = self
+                    .schema
+                    .constraints
+                    .get(&container)
+                    .cloned()
+                    .unwrap_or_default();
+                for constraint in &constraints {
+                    self.check(container, constraint);
+                }
+            }
+            self.check_container_ancestors();
+        }
+    }
+
+    fn check_container_ancestors(&mut self) {
+        let mut current = self
+            .schema
+            .node(self.node)
+            .map(|node| node.parent)
+            .filter(|parent| *parent != crate::schema::node::NO_NODE);
+        while let Some(id) = current {
+            if self.schema.kind(id) == Some(NodeKind::Container) {
+                let constraints = self
+                    .schema
+                    .constraints
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default();
+                for constraint in &constraints {
+                    self.check(id, constraint);
+                }
+            }
+            current = self
+                .schema
+                .node(id)
+                .map(|node| node.parent)
+                .filter(|parent| *parent != crate::schema::node::NO_NODE);
         }
     }
 
@@ -538,6 +586,25 @@ impl XPathCheck<'_> {
             .build(self.text),
         );
     }
+}
+
+fn constrained_containers(schema: &Schema, list: u32) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut stack: Vec<u32> = schema.children(list).collect();
+    while let Some(id) = stack.pop() {
+        match schema.kind(id) {
+            Some(NodeKind::Choice | NodeKind::Case) => stack.extend(schema.children(id)),
+            Some(NodeKind::Container) => {
+                if schema.constraints.contains_key(&id) {
+                    found.push(id);
+                }
+                stack.extend(schema.children(id));
+            }
+            _ => {}
+        }
+    }
+    found.sort_unstable();
+    found
 }
 
 fn push_type_error(

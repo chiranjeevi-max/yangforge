@@ -62,11 +62,12 @@ impl<'a> ValidationXPath<'a> {
                 current = data_parent(self.schema, id);
             }
             ancestors.reverse();
-            let mut container = self.root.0;
-            for id in ancestors {
-                container = self.ensure_container(container, id);
-            }
             for row in table.rows.values() {
+                let mut container = self.root.0;
+                for id in &ancestors {
+                    container = self.ensure_container(container, *id);
+                    self.record(&binding.table, &row.key_text, *id, container);
+                }
                 let entry = self.push(container, list, None);
                 self.record(&binding.table, &row.key_text, list, entry);
                 for leaf_name in &binding.key.leaves {
@@ -88,22 +89,28 @@ impl<'a> ValidationXPath<'a> {
                     let Some(chain) = chain_under(self.schema, leaf, list) else {
                         continue;
                     };
+                    let Some(field_value) = row.fields.get(field) else {
+                        continue;
+                    };
+                    if matches!(field_value, FieldValue::Array(values) if values.is_empty()) {
+                        continue;
+                    }
                     let mut parent = entry;
                     for id in chain {
                         parent = self.ensure_container(parent, id);
+                        self.record(&binding.table, &row.key_text, id, parent);
                     }
-                    match row.fields.get(field) {
-                        Some(FieldValue::Scalar(value)) => {
+                    match field_value {
+                        FieldValue::Scalar(value) => {
                             let node = self.push(parent, leaf, Some(value.clone()));
                             self.record(&binding.table, &row.key_text, leaf, node);
                         }
-                        Some(FieldValue::Array(values)) => {
+                        FieldValue::Array(values) => {
                             for value in values {
                                 let node = self.push(parent, leaf, Some(value.clone()));
                                 self.record(&binding.table, &row.key_text, leaf, node);
                             }
                         }
-                        None => {}
                     }
                 }
             }
