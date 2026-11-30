@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildSchemaLayout, drawSchemaTree, emptyStats } from "../src/canvas/schema-tree.ts";
+
+function row(path, name, kind, children = 0, type = null) {
+  return {
+    path,
+    gnmi_path: path.replace(/^\/([^:]+):/, "$1:"),
+    name,
+    module: path.slice(1).split(":")[0] ?? null,
+    kind,
+    config: true,
+    type,
+    keys: kind === "list" ? ["name"] : [],
+    mandatory: false,
+    children,
+    line: 1,
+    column: 1,
+  };
+}
+
+function tree() {
+  const nodes = new Map();
+  const children = new Map();
+  const root = row("/port:sonic-port", "sonic-port", "container", 1);
+  const port = row("/port:sonic-port/PORT", "PORT", "container", 1);
+  const list = row("/port:sonic-port/PORT/PORT_LIST", "PORT_LIST", "list", 2);
+  const name = row("/port:sonic-port/PORT/PORT_LIST/name", "name", "leaf", 0, "string");
+  const mtu = row("/port:sonic-port/PORT/PORT_LIST/mtu", "mtu", "leaf", 0, "uint16");
+  for (const item of [root, port, list, name, mtu]) {
+    nodes.set(item.path, item);
+  }
+  children.set("/", [root.path]);
+  children.set(root.path, [port.path]);
+  children.set(port.path, [list.path]);
+  children.set(list.path, [name.path, mtu.path]);
+  return { schemaId: 1, nodes, children, roots: [root.path], truncated: false };
+}
+
+const measure = (text) => text.length * 6;
+
+test("expanded layout follows x = 60 + depth*200 and leaf rows at 26px", () => {
+  const data = tree();
+  const layout = buildSchemaLayout(
+    data,
+    new Set([
+      "/port:sonic-port",
+      "/port:sonic-port/PORT",
+      "/port:sonic-port/PORT/PORT_LIST",
+    ]),
+    { module: null, kind: null },
+    measure,
+  );
+  assert.equal(layout.visible, 5);
+  const byPath = layout.byPath;
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port")].x, 60);
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port/PORT")].x, 260);
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port/PORT/PORT_LIST")].x, 460);
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port/PORT/PORT_LIST/name")].y, 40);
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port/PORT/PORT_LIST/mtu")].y, 66);
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port/PORT/PORT_LIST")].y, 53);
+  assert.equal(layout.nodes[byPath.get("/port:sonic-port")].y, 53);
+});
+
+test("a collapsed node hides its descendants but keeps its child count", () => {
+  const data = tree();
+  const layout = buildSchemaLayout(
+    data,
+    new Set(["/port:sonic-port", "/port:sonic-port/PORT"]),
+    { module: null, kind: null },
+    measure,
+  );
+  assert.equal(layout.visible, 3);
+  const list = layout.nodes[layout.byPath.get("/port:sonic-port/PORT/PORT_LIST")];
+  assert.equal(list.expanded, false);
+  assert.equal(list.hasChildren, true);
+  assert.equal(list.labelType, "[name]");
+  assert.equal(list.expanded, false);
+});
+
+test("module and kind filters keep ancestors of matching leaves", () => {
+  const data = tree();
+  const layout = buildSchemaLayout(
+    data,
+    new Set([
+      "/port:sonic-port",
+      "/port:sonic-port/PORT",
+      "/port:sonic-port/PORT/PORT_LIST",
+    ]),
+    { module: null, kind: "leaf" },
+    measure,
+  );
+  assert.equal(layout.visible, 5);
+  const other = buildSchemaLayout(
+    data,
+    new Set([
+      "/port:sonic-port",
+      "/port:sonic-port/PORT",
+      "/port:sonic-port/PORT/PORT_LIST",
+    ]),
+    { module: "sonic-vlan", kind: null },
+    measure,
+  );
+  assert.equal(other.visible, 0);
+});
+
+test("depth bands count every visible node once", () => {
+  const data = tree();
+  const layout = buildSchemaLayout(
+    data,
+    new Set([
+      "/port:sonic-port",
+      "/port:sonic-port/PORT",
+      "/port:sonic-port/PORT/PORT_LIST",
+    ]),
+    { module: null, kind: null },
+    measure,
+  );
+  assert.deepEqual(layout.bands, [
+    { depth: 0, count: 1 },
+    { depth: 1, count: 1 },
+    { depth: 2, count: 1 },
+    { depth: 3, count: 2 },
+  ]);
+  assert.equal(layout.maxBandCount, 2);
+});
+
+test("the painter writes the reusable stats object without allocating a result", () => {
+  const data = tree();
+  const layout = buildSchemaLayout(
+    data,
+    new Set([
+      "/port:sonic-port",
+      "/port:sonic-port/PORT",
+      "/port:sonic-port/PORT/PORT_LIST",
+    ]),
+    { module: null, kind: null },
+    measure,
+  );
+  const calls = [];
+  const ctx = new Proxy({}, {
+    get(_target, property) {
+      if (property === "measureText") {
+        return () => ({ width: 10 });
+      }
+      return (...args) => {
+        calls.push([property, ...args]);
+      };
+    },
+    set() {
+      return true;
+    },
+  });
+  const stats = emptyStats();
+  const camera = { x: 0, y: 0, scale: 1 };
+  drawSchemaTree(ctx, 1200, 800, layout, camera, "/port:sonic-port/PORT/PORT_LIST/mtu", null, stats);
+  assert.equal(stats.lod, "labels");
+  assert.equal(stats.drawn, 5);
+  assert.equal(stats.visible, 5);
+  assert.ok(stats.labels >= 1);
+  assert.ok(calls.some(([name]) => name === "fillRect"));
+});

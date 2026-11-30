@@ -35,8 +35,11 @@ with the section 9.2 endpoint table, request policy, run retention, and SSE
 streams; the full CLI; the compose harness; and the dependency-free integration
 client.
 
-S4 lands the web workbench. S5 lands Playwright, axe, screenshots, and the final
-gates. This file is updated by each slice.
+S4 adds the framework-free TypeScript workbench under `web/`: the deterministic
+schema canvas and its virtualized DOM mirror, gNMI path completion, the
+validation and ordered-diff scenes, the telemetry stream rail, and the modules
+index. S5 lands Playwright, axe, screenshots, and the final gates. This file is
+updated by each slice.
 
 ## Build
 
@@ -130,6 +133,26 @@ curl -sN http://127.0.0.1:4400/api/gnmi/subscribe/S-1/events
 
 When `web/dist` is absent, `/` answers `503 UI_NOT_BUILT` naming
 `npm --prefix web run build`; every API route still works.
+
+## Web
+
+The workbench is framework-free TypeScript with no runtime dependency and no
+CDN asset. The production build is the only thing the Rust server serves.
+
+```bash
+npm --prefix web ci
+npm --prefix web run typecheck
+npm --prefix web run lint
+npm --prefix web run test
+npm --prefix web run build
+cargo run -q -p yangforge-server -- --static-dir web/dist --schema fixtures/yang/sonic \
+  --schema fixtures/yang/real --datastore fixtures/config_db/clean.json --clock-manual
+```
+
+Open `http://127.0.0.1:4400/`. The views are `#/schema`, `#/validate`, `#/diff`,
+`#/telemetry`, and `#/modules`; `Cmd/Ctrl+K` opens the command palette and `?`
+opens the shortcut sheet. The telemetry view advances the manual clock with
+`+1s`/`+10s`/`+1m` so a `SAMPLE` stream and its screenshots are reproducible.
 
 ## CLI
 
@@ -232,7 +255,8 @@ Gate A runs formatting, clippy, the Rust tests, the proptest corpus at 2,000
 cases per property,
 the panic and TypeScript escape scans, the motion-property scan, the fixture
 check, and the corpus verification. The web and compose blocks are guarded by
-`web/package.json` and `docker/compose.yaml`; S3 and S4 land those trees.
+`web/package.json` and `docker/compose.yaml`, so a partial checkout can still
+run the Rust gates.
 Gate C verifies every commit signature, the `Signed-off-by` trailer, linear
 history, a clean tree, and the attribution and slop scans. `test-gate-c.sh`
 proves the gate rejects both probes on a disposable clone.

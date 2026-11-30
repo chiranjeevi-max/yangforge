@@ -19,11 +19,16 @@ struct TestApp {
 
 fn test_app() -> TestApp {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    test_app_with_static(manifest.join("../../web/dist"))
+}
+
+fn test_app_with_static(static_dir: PathBuf) -> TestApp {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixtures = manifest.join("../../fixtures");
     let config = Config {
         bind: "127.0.0.1".parse().expect("bind"),
         port: 4400,
-        static_dir: manifest.join("../../web/dist"),
+        static_dir,
         fixtures_root: fixtures.clone(),
         allow_paths: Vec::new(),
         schema_dirs: vec![fixtures.join("yang/real"), fixtures.join("yang/sonic")],
@@ -560,7 +565,13 @@ async fn a_mutating_route_enforces_media_type_and_origin() {
 
 #[tokio::test]
 async fn the_spa_answers_503_until_the_build_exists() {
-    let test = test_app();
+    // web/dist is a build artifact that exists once the web tree has landed.
+    // Point this case at a directory that is guaranteed absent so it still
+    // exercises the 503 path rather than depending on the checkout state.
+    let missing =
+        std::env::temp_dir().join(format!("yangforge-missing-static-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing);
+    let test = test_app_with_static(missing);
     let (status, _, body) = get(&test.app, "/").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"]["code"], json!("UI_NOT_BUILT"));
