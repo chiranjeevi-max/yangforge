@@ -64,6 +64,10 @@ pub enum FindingClass {
     PatternUnsupported,
     /// A `must` or `when` is outside the subset.
     XPathUnsupported,
+    /// A supported `must` evaluated to false.
+    MustViolation,
+    /// A supported `when` evaluated to false.
+    WhenViolation,
     /// A deviation was not applied.
     DeviationUnapplied,
     /// A row targets a feature-disabled node.
@@ -95,6 +99,8 @@ impl FindingClass {
             Self::NoncanonicalValue => "noncanonical_value",
             Self::PatternUnsupported => "pattern_unsupported",
             Self::XPathUnsupported => "xpath_unsupported",
+            Self::MustViolation => "must_violation",
+            Self::WhenViolation => "when_violation",
             Self::DeviationUnapplied => "deviation_unapplied",
             Self::NodeNotEnabled => "node_not_enabled",
             Self::LeafrefUnverifiable => "leafref_unverifiable",

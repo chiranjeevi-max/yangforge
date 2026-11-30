@@ -239,6 +239,8 @@ pub const ALL_CLASSES: &[FindingClass] = &[
     FindingClass::NoncanonicalValue,
     FindingClass::PatternUnsupported,
     FindingClass::XPathUnsupported,
+    FindingClass::MustViolation,
+    FindingClass::WhenViolation,
     FindingClass::DeviationUnapplied,
     FindingClass::NodeNotEnabled,
     FindingClass::LeafrefUnverifiable,

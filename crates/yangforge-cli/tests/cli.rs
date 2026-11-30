@@ -101,7 +101,7 @@ fn validate_exits_2_on_findings_and_strict_promotion() {
         "json",
     ]);
     assert_eq!(code(&output), 2, "{}", text(&output));
-    assert!(text(&output).contains("\"error\":21"), "{}", text(&output));
+    assert!(text(&output).contains("\"error\":22"), "{}", text(&output));
     let output = run(&[
         "validate",
         "--schema",

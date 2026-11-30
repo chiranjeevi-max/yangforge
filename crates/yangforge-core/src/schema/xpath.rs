@@ -632,7 +632,16 @@ pub trait Context {
 
 /// Evaluates an expression as a boolean.
 pub fn evaluate(expr: &Expr, context: &dyn Context) -> Result<bool, XPathUnsupported> {
-    match evaluate_value(expr, context, context.root())? {
+    evaluate_at(expr, context, context.root())
+}
+
+/// Evaluates an expression with an explicit context node.
+pub fn evaluate_at(
+    expr: &Expr,
+    context: &dyn Context,
+    current: XNode,
+) -> Result<bool, XPathUnsupported> {
+    match evaluate_value(expr, context, current)? {
         Value::Bool(value) => Ok(value),
         Value::Number(value) => Ok(value != 0),
         Value::String(value) => Ok(!value.is_empty()),

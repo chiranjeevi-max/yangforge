@@ -76,7 +76,7 @@ argument  = quoted *( "+" quoted ) / unquoted
 
 Statement cardinality is checked, not assumed: exactly one `type` per leaf or leaf-list, at most one `key` per list, `path` only inside a `leafref`, `fraction-digits` only inside `decimal64`, `require-instance` only inside `leafref` or `instance-identifier`, and `modifier invert-match` only inside `pattern`. A key leaf may not carry `when` or `if-feature` (RFC 7950 §7.8.2). A keyword in the wrong parent is `statement_not_allowed` with both spans.
 ### 3.3 Subset boundaries
-- **XPath.** `must` and `when` accept location paths with at most four `..` steps, one predicate per step whose form is `[leaf = literal]` or `[leaf = current()/../leaf]`, the operators `= != < <= > >=`, `and`, `or`, `not()`, `count()`, `current()`, `deref()`, and the YANG 1.1 functions `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`. Anything else is `xpath_unsupported`; the constrained node is reported `unverifiable`, never valid.
+- **XPath.** `must` and `when` accept location paths with at most four `..` steps, one predicate per step whose form is `[leaf = literal]` or `[leaf = current()/../leaf]`, the operators `= != < <= > >=`, `and`, `or`, `not()`, `count()`, `current()`, `deref()`, and the YANG 1.1 functions `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`. Anything else is `xpath_unsupported`; the constrained node is reported `unverifiable`, never valid. A supported expression is evaluated at each populated instance inside the bound tables; a false result is `must_violation` or `when_violation`, and a `when` on a `case` or `choice` applies to every populated node below it.
 - **Regular expressions.** XSD syntax with YANG 1.1's implicit anchoring at head and tail (RFC 7950 §10.2.1): literals, `.` (any character except LF and CR), character classes with ranges and `^` negation, groups, alternation, and `? * + {m} {m,} {m,n}`. Class subtraction, `\p{...}`, and Unicode block escapes are `pattern_unsupported`. Supported patterns compile to a bounded NFA; evaluation never backtracks.
 - **Deviation.** A module containing `deviation` loads, but its target is not modified. Every constraint inherited from a deviated target, and the target itself, is `unverifiable` with the deviation's span, so a green report cannot mean "this module was applied".
 - **Features.** Features default to disabled, so an unrequested feature cannot silently enable constraints. A `--feature module:name` flag enables one; the compile records every excluded path. A snapshot row that targets an excluded node is `node_not_enabled`, naming the feature, not `unknown_table`.
@@ -162,6 +162,8 @@ Keys split on the manifest separator and right-align to the declared leaves, so 
 | `invalid_mac` | error | octet index and `multicast` reason |
 | `invalid_type`, `missing_key`, `duplicate_key`, `missing_mandatory` | error | expected form, key leaf, or owning row |
 | `value_conflict` | error | two VLAN rows with one `vlan_id`, or a name/ID disagreement |
+| `must_violation` | error | a supported `must` is false for the populated instance |
+| `when_violation` | error | a populated node has a supported `when` that is false |
 | `unknown_field`, `unmapped_table` | warning | promoted by `--strict` |
 | `noncanonical_value` | info | MAC case, leading zero, host bits set, key default applied |
 | `pattern_unsupported`, `xpath_unsupported`, `deviation_unapplied`, `node_not_enabled`, `leafref_unverifiable` | unverifiable | reason and the statement span |

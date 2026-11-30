@@ -25,6 +25,19 @@ module probe {
       leaf text { type string { pattern '\p{L}+'; } }
       leaf limited { type string; must "deref(../name)"; }
       leaf deviated { type string; }
+      leaf enabled { type boolean; }
+      leaf detail {
+        when "../enabled = 'true'";
+        must "../enabled = 'true'";
+        type string;
+      }
+      leaf level { type uint8; must "../level <= 10"; }
+      choice shape {
+        case boxed {
+          when "boolean(../enabled)";
+          leaf width { type string; }
+        }
+      }
     }
   }
   deviation "/p:probe/p:ROWS/p:deviated" { deviate not-supported; }
@@ -57,6 +70,10 @@ fn probe_binding() -> Binding {
             ("text".to_string(), "text".to_string()),
             ("limited".to_string(), "limited".to_string()),
             ("deviated".to_string(), "deviated".to_string()),
+            ("enabled".to_string(), "enabled".to_string()),
+            ("detail".to_string(), "detail".to_string()),
+            ("level".to_string(), "level".to_string()),
+            ("width".to_string(), "width".to_string()),
         ]
         .into_iter()
         .collect(),
@@ -174,5 +191,66 @@ module mac-probe {
             .findings()
             .iter()
             .any(|finding| finding.class == FindingClass::NoncanonicalValue)
+    );
+}
+
+#[test]
+fn supported_must_and_when_are_evaluated_and_unsupported_ancestors_are_reported() {
+    let schema = compile_probe();
+    let bindings = BindingSet::new(vec![probe_binding()]).expect("bindings");
+    let text =
+        r#"{"ROWS": {"r1": {"enabled": "false", "detail": "x", "level": "20", "width": "w"}}}"#;
+    let projected = project("config_db.json", text.as_bytes(), &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    let classes: Vec<(FindingClass, String)> = report
+        .findings()
+        .iter()
+        .map(|finding| (finding.class, finding.pointer.clone()))
+        .collect();
+
+    assert!(
+        classes.contains(&(FindingClass::WhenViolation, "/ROWS/r1/detail".to_string())),
+        "{}",
+        report.to_json()
+    );
+    assert!(
+        report
+            .findings()
+            .iter()
+            .any(|finding| finding.class == FindingClass::MustViolation
+                && finding.pointer == "/ROWS/r1/detail"),
+        "{}",
+        report.to_json()
+    );
+    assert!(
+        report
+            .findings()
+            .iter()
+            .any(|finding| finding.class == FindingClass::MustViolation
+                && finding.pointer == "/ROWS/r1/level"),
+        "{}",
+        report.to_json()
+    );
+    assert!(
+        report
+            .findings()
+            .iter()
+            .any(|finding| finding.class == FindingClass::XPathUnsupported
+                && finding.pointer == "/ROWS/r1/width"),
+        "{}",
+        report.to_json()
+    );
+    assert_eq!(report.summary.error, 3, "{}", report.to_json());
+
+    let ok_text = r#"{"ROWS": {"r2": {"enabled": "true", "detail": "x", "level": "5"}}}"#;
+    let ok_projected = project("config_db.json", ok_text.as_bytes(), &bindings).expect("project");
+    let ok_report = validate(&schema, &bindings, &ok_projected, false);
+    assert!(
+        !ok_report.findings().iter().any(|finding| matches!(
+            finding.class,
+            FindingClass::MustViolation | FindingClass::WhenViolation
+        )),
+        "{}",
+        ok_report.to_json()
     );
 }

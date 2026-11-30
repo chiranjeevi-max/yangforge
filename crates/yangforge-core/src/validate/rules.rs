@@ -6,16 +6,17 @@ use crate::configdb::Projected;
 use crate::configdb::import::ProjectionKind;
 use crate::error::Severity;
 use crate::instance::value::FieldValue;
-use crate::schema::Schema;
-use crate::schema::node::flags;
+use crate::schema::node::{NodeKind, flags};
 use crate::schema::pattern::{Match, Pattern};
 use crate::schema::types::{BaseType, TypeDef, TypeError};
-use crate::schema::xpath::XPathSupport;
+use crate::schema::xpath;
+use crate::schema::{Constraint, Schema};
 use crate::span::Span;
 use crate::validate::cidr::parse_cidr;
 use crate::validate::findings::{ConstraintSource, FindingBuilder, FindingClass, Findings};
 use crate::validate::mac::parse_mac;
 use crate::validate::report::ValidationReport;
+use crate::validate::xpath_context::ValidationXPath;
 
 /// Validates one projected snapshot.
 pub fn validate(
@@ -72,8 +73,17 @@ pub fn validate(
         );
     }
 
+    let xpath = ValidationXPath::new(schema, bindings, &projected.instance);
     for binding in bindings.iter() {
-        validate_binding(schema, bindings, projected, binding, strict, &mut findings);
+        validate_binding(
+            schema,
+            bindings,
+            projected,
+            binding,
+            strict,
+            &xpath,
+            &mut findings,
+        );
     }
     validate_vlan_conflicts(projected, &mut findings, text);
     ValidationReport::from_findings(&findings, projected.coverage.clone(), strict)
@@ -85,6 +95,7 @@ fn validate_binding(
     projected: &Projected,
     binding: &Binding,
     strict: bool,
+    xpath: &ValidationXPath<'_>,
     findings: &mut Findings,
 ) {
     let text = projected.doc.text.as_str();
@@ -146,6 +157,7 @@ fn validate_binding(
                 row.span,
                 node,
                 module.as_deref(),
+                xpath,
                 binding.constraints.get(key_leaf),
                 binding
                     .refs
@@ -182,6 +194,7 @@ fn validate_binding(
                         span,
                         node,
                         module.as_deref(),
+                        xpath,
                         binding.constraints.get(config_field),
                         binding
                             .refs
@@ -216,6 +229,7 @@ fn validate_binding(
                             span,
                             node,
                             module.as_deref(),
+                            xpath,
                             binding.constraints.get(config_field),
                             binding
                                 .refs
@@ -292,6 +306,7 @@ fn check_value(
     span: Span,
     node: u32,
     module: Option<&str>,
+    xpath: &ValidationXPath<'_>,
     constraint: Option<&ConstraintSpec>,
     reference_covered: bool,
 ) {
@@ -341,38 +356,25 @@ fn check_value(
             constraint, type_def, type_class,
         );
     }
+    {
+        let mut check = XPathCheck {
+            schema,
+            xpath,
+            findings,
+            text,
+            table,
+            key,
+            pointer,
+            span,
+            node,
+            module,
+            field,
+            value,
+        };
+        check.run();
+    }
     if unsupported.is_some() {
         return;
-    }
-    if let Some(constraints) = schema.constraints.get(&node) {
-        for constraint in constraints {
-            if let XPathSupport::Unsupported(error) = &constraint.support {
-                findings.push(
-                    FindingBuilder {
-                        class: FindingClass::XPathUnsupported,
-                        severity: None,
-                        pointer: pointer.to_string(),
-                        table,
-                        key,
-                        field: Some(field),
-                        value: Some(value.to_string()),
-                        schema_path: Some(schema.display_path(node)),
-                        module: module.map(str::to_string),
-                        span,
-                        message: format!(
-                            "{} `{}`: {error}",
-                            match constraint.kind {
-                                crate::schema::ConstraintKind::Must => "must",
-                                crate::schema::ConstraintKind::When => "when",
-                            },
-                            constraint.expression
-                        ),
-                        source: None,
-                    }
-                    .build(text),
-                );
-            }
-        }
     }
     if schema
         .node(node)
@@ -394,6 +396,145 @@ fn check_value(
                 source: None,
             }
             .build(text),
+        );
+    }
+}
+
+struct XPathCheck<'a> {
+    schema: &'a Schema,
+    xpath: &'a ValidationXPath<'a>,
+    findings: &'a mut Findings,
+    text: &'a str,
+    table: &'a str,
+    key: &'a str,
+    pointer: &'a str,
+    span: Span,
+    node: u32,
+    module: Option<&'a str>,
+    field: &'a str,
+    value: &'a str,
+}
+
+impl XPathCheck<'_> {
+    fn run(&mut self) {
+        let own = self
+            .schema
+            .constraints
+            .get(&self.node)
+            .cloned()
+            .unwrap_or_default();
+        for constraint in &own {
+            self.check(self.node, constraint);
+        }
+        for ancestor in self.ancestors() {
+            let constraints = self
+                .schema
+                .constraints
+                .get(&ancestor)
+                .cloned()
+                .unwrap_or_default();
+            for constraint in &constraints {
+                self.check(ancestor, constraint);
+            }
+        }
+    }
+
+    fn ancestors(&self) -> Vec<u32> {
+        let mut ancestors = Vec::new();
+        let mut current = self
+            .schema
+            .node(self.node)
+            .map(|node| node.parent)
+            .filter(|parent| *parent != crate::schema::node::NO_NODE);
+        while let Some(id) = current {
+            if matches!(
+                self.schema.kind(id),
+                Some(NodeKind::Choice | NodeKind::Case)
+            ) {
+                ancestors.push(id);
+            }
+            current = self
+                .schema
+                .node(id)
+                .map(|node| node.parent)
+                .filter(|parent| *parent != crate::schema::node::NO_NODE);
+        }
+        ancestors
+    }
+
+    fn check(&mut self, constraint_node: u32, constraint: &Constraint) {
+        let xpath = self.xpath;
+        let Ok(expression) = xpath::parse(&constraint.expression) else {
+            self.push_unsupported(constraint_node, constraint, "the expression is unsupported");
+            return;
+        };
+        if let Err(reason) = xpath.decidable(&expression, constraint_node) {
+            self.push_unsupported(constraint_node, constraint, &reason);
+            return;
+        }
+        let Some(context) = xpath.node_for(self.table, self.key, constraint_node, Some(self.value))
+        else {
+            self.push_unsupported(
+                constraint_node,
+                constraint,
+                "the context node is not materialised",
+            );
+            return;
+        };
+        match xpath::evaluate_at(&expression, xpath, context) {
+            Ok(true) => {}
+            Ok(false) => self.push_violation(constraint_node, constraint),
+            Err(error) => {
+                self.push_unsupported(constraint_node, constraint, &error.reason);
+            }
+        }
+    }
+
+    fn push_violation(&mut self, constraint_node: u32, constraint: &Constraint) {
+        let (class, keyword) = match constraint.kind {
+            crate::schema::ConstraintKind::Must => (FindingClass::MustViolation, "must"),
+            crate::schema::ConstraintKind::When => (FindingClass::WhenViolation, "when"),
+        };
+        self.findings.push(
+            FindingBuilder {
+                class,
+                severity: None,
+                pointer: self.pointer.to_string(),
+                table: self.table,
+                key: self.key,
+                field: Some(self.field),
+                value: Some(self.value.to_string()),
+                schema_path: Some(self.schema.display_path(constraint_node)),
+                module: self.module.map(str::to_string),
+                span: self.span,
+                message: format!("{keyword} `{}` is false", constraint.expression),
+                source: None,
+            }
+            .build(self.text),
+        );
+    }
+
+    fn push_unsupported(&mut self, constraint_node: u32, constraint: &Constraint, reason: &str) {
+        let keyword = match constraint.kind {
+            crate::schema::ConstraintKind::Must => "must",
+            crate::schema::ConstraintKind::When => "when",
+        };
+        self.findings.push(
+            FindingBuilder {
+                class: FindingClass::XPathUnsupported,
+                severity: None,
+                pointer: self.pointer.to_string(),
+                table: self.table,
+                key: self.key,
+                field: Some(self.field),
+                value: Some(self.value.to_string()),
+                schema_path: Some(self.schema.display_path(constraint_node)),
+                module: self.module.map(str::to_string),
+                span: self.span,
+                message: format!("{keyword} `{}`: {reason}", constraint.expression),
+                source: None,
+            }
+            .build(self.text),
         );
     }
 }

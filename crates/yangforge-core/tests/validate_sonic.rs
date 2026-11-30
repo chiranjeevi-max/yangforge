@@ -112,11 +112,12 @@ const CLEAN: &str = r#"{
 }"#;
 
 #[test]
-fn a_clean_sonic_snapshot_has_no_findings() {
+fn a_clean_sonic_snapshot_has_no_errors_but_reports_the_case_when() {
     let report = validate_text(CLEAN);
     assert_eq!(report.summary.error, 0, "{}", report.to_json());
     assert_eq!(report.summary.warning, 0, "{}", report.to_json());
-    assert_eq!(report.findings_total, 0, "{}", report.to_json());
+    assert_eq!(report.summary.unverifiable, 2, "{}", report.to_json());
+    assert_eq!(report.by_class.get("xpath_unsupported"), Some(&2));
     assert_eq!(report.coverage.tables_mapped, 6);
 }
 
@@ -243,4 +244,32 @@ fn a_manifest_cidr_constraint_applies_to_a_key_leaf() {
         })
         .unwrap_or_else(|| panic!("cidr: {}", report.to_json()));
     assert_eq!(finding.pointer, "/BGP_NEIGHBOR/not-an-ip");
+}
+
+#[test]
+fn an_ipv6_acl_rule_with_an_ipv4_source_is_unverifiable_not_green() {
+    let text = r#"{
+      "ACL_TABLE": {
+        "DATAACL": {"stage": "INGRESS", "type": "L3", "ports": []}
+      },
+      "ACL_RULE": {
+        "DATAACL|RULE_1": {
+          "IP_TYPE": "IPV6",
+          "PRIORITY": "100",
+          "SRC_IP": "10.0.0.0/8"
+        }
+      }
+    }"#;
+    let report = validate_text(text);
+    assert_eq!(report.summary.error, 0, "{}", report.to_json());
+    let finding = report
+        .findings()
+        .iter()
+        .find(|finding| {
+            finding.class == FindingClass::XPathUnsupported
+                && finding.pointer == "/ACL_RULE/DATAACL|RULE_1/SRC_IP"
+        })
+        .unwrap_or_else(|| panic!("case when: {}", report.to_json()));
+    assert!(finding.message.contains("when"));
+    assert!(report.summary.unverifiable >= 1);
 }
