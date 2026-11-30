@@ -820,10 +820,10 @@ impl Runner {
         self.check(
             "validate faults counts",
             response.status == 200
-                && error == Some(21)
+                && error == Some(22)
                 && warning == Some(2)
-                && unverifiable == Some(4)
-                && total == Some(27)
+                && unverifiable == Some(5)
+                && total == Some(29)
                 && !run_id.is_empty(),
             &format!(
                 "status {} error {error:?} warning {warning:?} unverifiable {unverifiable:?} total {total:?}",
@@ -852,7 +852,7 @@ impl Runner {
             .map(<[Json]>::len);
         self.check(
             "findings page exact total",
-            response.status == 200 && total == Some(21) && returned == Some(5),
+            response.status == 200 && total == Some(22) && returned == Some(5),
             &response.text(),
         );
     }
@@ -871,7 +871,7 @@ impl Runner {
             .and_then(Json::as_u64);
         self.check(
             "strict promotion",
-            response.status == 200 && error == Some(23),
+            response.status == 200 && error == Some(24),
             &response.text(),
         );
     }
@@ -1232,7 +1232,7 @@ impl Runner {
         let attachment = response.headers.contains_key("content-disposition");
         self.check(
             "export attachment",
-            response.status == 200 && total == Some(27) && exported == Some(27) && attachment,
+            response.status == 200 && total == Some(29) && exported == Some(29) && attachment,
             &format!(
                 "status {} total {total:?} exported {exported:?} attachment {attachment}",
                 response.status
