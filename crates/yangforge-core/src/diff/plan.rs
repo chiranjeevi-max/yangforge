@@ -1,7 +1,7 @@
 //! Diff planning: create, update, delete, dependency edges, Tarjan ordering,
 //! and a replay proof.
 
-use crate::binding::manifest::{Binding, RefKind, RefSpec};
+use crate::binding::manifest::{Binding, RefKind};
 use crate::binding::{BindingSet, find_leaf_under};
 use crate::configdb::import::project;
 use crate::diff::cycle;
@@ -10,6 +10,7 @@ use crate::diff::model::{
     Edge, FieldChange, MAX_PLAN_OPS, OpKind, Operation, Plan, PlanCounts, PlanError, field_delta,
 };
 use crate::diff::order;
+use crate::diff::refs::{RefSource, Reference, References};
 use crate::instance::tree::{Instance, Row};
 use crate::instance::value::FieldValue;
 use crate::schema::Schema;
@@ -20,6 +21,7 @@ pub fn diff(
     before_bytes: &[u8],
     after_bytes: &[u8],
     bindings: &BindingSet,
+    schema: &Schema,
 ) -> Result<Plan, PlanError> {
     let before = project("before.json", before_bytes, bindings).map_err(|error| {
         PlanError::InvalidInput {
@@ -50,14 +52,26 @@ pub fn diff(
         });
     }
     operations.sort_by_key(Operation::sort_key);
-    check_safety(&before.instance, &after.instance, bindings, &operations)?;
+    let references = References::new(schema, bindings);
+    check_safety(
+        &before.instance,
+        &after.instance,
+        bindings,
+        &references,
+        &operations,
+    )?;
     let index: BTreeMap<String, usize> = operations
         .iter()
         .enumerate()
         .map(|(index, operation)| (operation.id.clone(), index))
         .collect();
-    let (mut edges, mut trimmed) =
-        build_edges(&before.instance, &after.instance, bindings, &operations);
+    let (mut edges, mut trimmed) = build_edges(
+        &before.instance,
+        &after.instance,
+        bindings,
+        &references,
+        &operations,
+    );
     edges.sort_by(|left, right| (&left.from, &left.to).cmp(&(&right.from, &right.to)));
     trimmed.sort_by(|left, right| (&left.from, &left.to).cmp(&(&right.from, &right.to)));
     let adjacency = adjacency(&operations, &edges, &index);
@@ -226,6 +240,7 @@ fn check_safety(
     before: &Instance,
     after: &Instance,
     bindings: &BindingSet,
+    references: &References,
     operations: &[Operation],
 ) -> Result<(), PlanError> {
     let create_ids: BTreeSet<String> = operations
@@ -242,7 +257,7 @@ fn check_safety(
                         continue;
                     };
                     for row in table.rows.values() {
-                        for reference in &binding.refs {
+                        for reference in references.for_table(&binding.table) {
                             if !reference
                                 .tables
                                 .iter()
@@ -252,7 +267,10 @@ fn check_safety(
                             }
                             if reference_values_for(binding, row, reference)
                                 .iter()
-                                .any(|value| value == &operation.key)
+                                .any(|value| {
+                                    value == &operation.key
+                                        && reference_applies(reference, value, before, after)
+                                })
                             {
                                 referrers.push(row.pointer.clone());
                             }
@@ -273,7 +291,7 @@ fn check_safety(
                 let Some(binding) = bindings.get(&operation.table) else {
                     continue;
                 };
-                for reference in &binding.refs {
+                for reference in references.for_table(&operation.table) {
                     let values = reference_values_for(binding, row, reference);
                     let before_values = operation
                         .before
@@ -282,6 +300,11 @@ fn check_safety(
                         .unwrap_or_default();
                     for value in values {
                         if operation.kind == OpKind::Update && before_values.contains(&value) {
+                            continue;
+                        }
+                        if reference.source == RefSource::Yang
+                            && !reference_applies(reference, &value, before, after)
+                        {
                             continue;
                         }
                         let mut matches = 0u32;
@@ -311,7 +334,6 @@ fn check_safety(
             }
         }
     }
-    let _ = before;
     Ok(())
 }
 
@@ -319,6 +341,7 @@ fn build_edges(
     before: &Instance,
     after: &Instance,
     bindings: &BindingSet,
+    references: &References,
     operations: &[Operation],
 ) -> (Vec<Edge>, Vec<Edge>) {
     let mut edges = Vec::new();
@@ -328,6 +351,7 @@ fn build_edges(
         by_id.insert(operation.id.clone(), operation);
     }
     for binding in bindings.iter() {
+        let table_references = references.for_table(&binding.table);
         for operation in operations
             .iter()
             .filter(|operation| operation.table == binding.table)
@@ -337,13 +361,13 @@ fn build_edges(
                     if let Some(row) = &operation.after {
                         add_create_edges(
                             before,
-                            after,
                             binding,
                             operation,
                             row,
                             &by_id,
                             &mut edges,
                             &mut trimmed,
+                            table_references,
                         );
                     }
                 }
@@ -361,12 +385,13 @@ fn build_edges(
                             &by_id,
                             &mut edges,
                             &mut trimmed,
+                            table_references,
                         );
                     }
                 }
                 OpKind::Delete => {
                     if let Some(row) = &operation.before {
-                        for reference in &binding.refs {
+                        for reference in table_references {
                             for value in reference_values_for(binding, row, reference) {
                                 for target_table in &reference.tables {
                                     if let Some(target) =
@@ -396,15 +421,15 @@ fn build_edges(
 #[allow(clippy::too_many_arguments)]
 fn add_create_edges(
     before: &Instance,
-    after: &Instance,
     binding: &Binding,
     operation: &Operation,
     row: &Row,
     by_id: &BTreeMap<String, &Operation>,
     edges: &mut Vec<Edge>,
     trimmed: &mut Vec<Edge>,
+    references: &[Reference],
 ) {
-    for reference in &binding.refs {
+    for reference in references {
         for value in reference_values_for(binding, row, reference) {
             let mut matched = false;
             for target_table in &reference.tables {
@@ -438,7 +463,6 @@ fn add_create_edges(
                     matched = true;
                 }
             }
-            let _ = after;
         }
     }
 }
@@ -454,8 +478,9 @@ fn add_update_edges(
     by_id: &BTreeMap<String, &Operation>,
     edges: &mut Vec<Edge>,
     trimmed: &mut Vec<Edge>,
+    references: &[Reference],
 ) {
-    for reference in &binding.refs {
+    for reference in references {
         let before_values = reference_values_for(binding, before_row, reference);
         let after_values = reference_values_for(binding, after_row, reference);
         for value in after_values
@@ -497,7 +522,7 @@ fn add_update_edges(
     }
 }
 
-fn reference_values_for(binding: &Binding, row: &Row, reference: &RefSpec) -> Vec<String> {
+fn reference_values_for(binding: &Binding, row: &Row, reference: &Reference) -> Vec<String> {
     if binding.key.leaves.contains(&reference.leaf) {
         return row
             .normalized
@@ -516,7 +541,7 @@ fn reference_values_for(binding: &Binding, row: &Row, reference: &RefSpec) -> Ve
 }
 
 fn target_table<'a>(
-    reference: &'a RefSpec,
+    reference: &'a Reference,
     value: &str,
     after: &Instance,
     before: &Instance,
@@ -532,6 +557,19 @@ fn target_table<'a>(
 
 fn row_exists(instance: &Instance, table: &str, key: &str) -> bool {
     instance.row(table, key).is_some()
+}
+
+fn reference_applies(
+    reference: &Reference,
+    value: &str,
+    before: &Instance,
+    after: &Instance,
+) -> bool {
+    reference.source == RefSource::Manifest
+        || reference
+            .tables
+            .iter()
+            .any(|table| row_exists(before, table, value) || row_exists(after, table, value))
 }
 
 fn adjacency(

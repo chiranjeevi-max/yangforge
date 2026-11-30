@@ -8,6 +8,7 @@
 #![cfg(feature = "proptest-corpus")]
 
 use proptest::prelude::*;
+use yangforge_core::Schema;
 use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project;
 use yangforge_core::diff::{OpKind, diff};
@@ -140,7 +141,12 @@ proptest! {
         let after_text = snapshot(&after_rows);
         let before = instance(&before_text);
         let after = instance(&after_text);
-        match diff(before_text.as_bytes(), after_text.as_bytes(), &bindings()) {
+        match diff(
+            before_text.as_bytes(),
+            after_text.as_bytes(),
+            &bindings(),
+            &Schema::empty(),
+        ) {
             Ok(plan) => {
                 let replayed = replay(before, &plan.ops);
                 prop_assert_eq!(semantic(&replayed), semantic(&after));

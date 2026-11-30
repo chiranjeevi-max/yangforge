@@ -37,12 +37,17 @@ pub fn run(
     if schema_paths.is_empty() {
         return Err(Failure::input("diff needs --schema"));
     }
-    let _schema = load_schema_many(schema_paths)?;
+    let schema = load_schema_many(schema_paths)?;
     let before_text = read_snapshot(before)?;
     let after_text = read_snapshot(after)?;
     let bindings = bindings();
-    let plan =
-        diff(before_text.as_bytes(), after_text.as_bytes(), &bindings).map_err(plan_failure)?;
+    let plan = diff(
+        before_text.as_bytes(),
+        after_text.as_bytes(),
+        &bindings,
+        &schema,
+    )
+    .map_err(plan_failure)?;
     match format {
         Format::Json => println!("{}", plan_json(&plan, convergence)),
         Format::Markdown => print!("{}", markdown(&plan)),

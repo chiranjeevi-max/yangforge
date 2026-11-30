@@ -6,6 +6,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use yangforge_core::Schema;
 use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project;
 use yangforge_core::diff::{OpKind, diff};
@@ -54,7 +55,13 @@ fn a_returned_plan_replays_to_the_after_snapshot() {
     }"#;
     let before = instance(before_text);
     let after = instance(after_text);
-    let plan = diff(before_text.as_bytes(), after_text.as_bytes(), &bindings()).expect("plan");
+    let plan = diff(
+        before_text.as_bytes(),
+        after_text.as_bytes(),
+        &bindings(),
+        &Schema::empty(),
+    )
+    .expect("plan");
     let mut state = before;
     for op in &plan.ops {
         match op.kind {

@@ -225,9 +225,44 @@ impl Schema {
         }
     }
 
+    /// An empty schema with no modules.
+    pub fn empty() -> Self {
+        Self::new()
+    }
+
     /// One node.
     pub fn node(&self, id: u32) -> Option<&Node> {
         self.nodes.get(usize::try_from(id).unwrap_or(usize::MAX))
+    }
+
+    /// The nearest ancestor that is a data node, skipping choice and case.
+    pub fn data_parent(&self, id: u32) -> Option<u32> {
+        let mut current = self.node(id)?.parent;
+        while current != NO_NODE {
+            if !matches!(self.kind(current), Some(NodeKind::Choice | NodeKind::Case)) {
+                return Some(current);
+            }
+            current = self.node(current)?.parent;
+        }
+        None
+    }
+
+    /// A data child by local name, looking through choice and case.
+    pub fn data_child(&self, parent: Option<u32>, name: &str) -> Option<u32> {
+        let candidates: Vec<u32> = match parent {
+            Some(parent) => self.children(parent).collect(),
+            None => self.roots.clone(),
+        };
+        for id in candidates {
+            if matches!(self.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
+                if let Some(found) = self.data_child(Some(id), name) {
+                    return Some(found);
+                }
+            } else if self.name(id) == Some(name) {
+                return Some(id);
+            }
+        }
+        None
     }
 
     /// The local name of a node.

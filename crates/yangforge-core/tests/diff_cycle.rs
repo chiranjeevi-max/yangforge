@@ -6,6 +6,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use yangforge_core::Schema;
 use yangforge_core::binding::BindingSet;
 use yangforge_core::binding::manifest::{
     Binding, ConstraintSpec, FORMAT, KeySpec, RefKind, RefSpec,
@@ -38,7 +39,12 @@ fn binding(table: &str, target: &str, rank: u32) -> Binding {
 fn a_reference_cycle_is_a_typed_error() {
     let bindings =
         BindingSet::new(vec![binding("A", "B", 10), binding("B", "A", 11)]).expect("bindings");
-    let error = diff(b"{}", br#"{"A": {"x": {}}, "B": {"x": {}}}"#, &bindings);
+    let error = diff(
+        b"{}",
+        br#"{"A": {"x": {}}, "B": {"x": {}}}"#,
+        &bindings,
+        &Schema::empty(),
+    );
     match error {
         Err(PlanError::Cycle { members, edges }) => {
             assert_eq!(members.len(), 2);
@@ -51,7 +57,7 @@ fn a_reference_cycle_is_a_typed_error() {
 #[test]
 fn a_self_reference_is_a_typed_error() {
     let bindings = BindingSet::new(vec![binding("A", "A", 10)]).expect("bindings");
-    let error = diff(b"{}", br#"{"A": {"x": {}}}"#, &bindings);
+    let error = diff(b"{}", br#"{"A": {"x": {}}}"#, &bindings, &Schema::empty());
     assert!(
         matches!(error, Err(PlanError::Cycle { .. })),
         "got {error:?}"

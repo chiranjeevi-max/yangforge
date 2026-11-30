@@ -6,6 +6,7 @@
 //! Diff ordering rules and the fail-closed plan bounds.
 
 use std::collections::BTreeMap;
+use yangforge_core::Schema;
 use yangforge_core::binding::manifest::{
     Binding, ConstraintSpec, FORMAT, KeySpec, RefKind, RefSpec,
 };
@@ -17,7 +18,12 @@ fn bindings() -> BindingSet {
 }
 
 fn plan(before: &str, after: &str) -> yangforge_core::Plan {
-    match diff(before.as_bytes(), after.as_bytes(), &bindings()) {
+    match diff(
+        before.as_bytes(),
+        after.as_bytes(),
+        &bindings(),
+        &Schema::empty(),
+    ) {
         Ok(plan) => plan,
         Err(error) => panic!("diff failed: {error}"),
     }
@@ -143,7 +149,12 @@ fn a_delete_while_referenced_is_blocked() {
     let after = r#"{
       "ACL_TABLE": {"DATAACL": {"type": "L3", "ports": ["Ethernet0"]}}
     }"#;
-    let error = diff(before.as_bytes(), after.as_bytes(), &bindings());
+    let error = diff(
+        before.as_bytes(),
+        after.as_bytes(),
+        &bindings(),
+        &Schema::empty(),
+    );
     assert!(matches!(
         error,
         Err(PlanError::DeleteWhileReferenced { .. })
@@ -155,7 +166,7 @@ fn a_dangling_create_is_blocked() {
     let after = r#"{
       "ACL_TABLE": {"DATAACL": {"type": "L3", "ports": ["Ethernet404"]}}
     }"#;
-    let error = diff(b"{}", after.as_bytes(), &bindings());
+    let error = diff(b"{}", after.as_bytes(), &bindings(), &Schema::empty());
     assert!(matches!(error, Err(PlanError::DanglingAfter { .. })));
 }
 
@@ -171,7 +182,7 @@ fn a_plan_over_ten_thousand_operations_is_refused() {
         ));
     }
     let after = format!("{{\"PORT\": {{{rows}}}}}");
-    let error = diff(b"{}", after.as_bytes(), &bindings());
+    let error = diff(b"{}", after.as_bytes(), &bindings(), &Schema::empty());
     match error {
         Err(PlanError::TooLarge { count }) => assert_eq!(count, 10_001),
         other => panic!("expected plan_too_large, got {other:?}"),
@@ -221,7 +232,12 @@ fn a_two_table_reference_cycle_is_typed() {
     let bindings = BindingSet::new(vec![a, b]).expect("bindings");
     let before = r#"{}"#;
     let after = r#"{"A": {"x": {}}, "B": {"x": {}}}"#;
-    let error = diff(before.as_bytes(), after.as_bytes(), &bindings);
+    let error = diff(
+        before.as_bytes(),
+        after.as_bytes(),
+        &bindings,
+        &Schema::empty(),
+    );
     assert!(
         matches!(error, Err(PlanError::Cycle { .. })),
         "got {error:?}"

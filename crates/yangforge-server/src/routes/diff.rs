@@ -36,10 +36,16 @@ async fn create_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         .read_snapshot(snapshot(&json!({"snapshot": after_value}))?)
         .await?;
     let permit = state.acquire_work()?;
+    let generation = state.generation();
     let bindings = Arc::clone(&state.inner.bindings);
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        diff(before.as_bytes(), after.as_bytes(), &bindings)
+        diff(
+            before.as_bytes(),
+            after.as_bytes(),
+            &bindings,
+            &generation.compiled.schema,
+        )
     });
     let plan = match tokio::time::timeout(Duration::from_secs(10), task).await {
         Ok(Ok(Ok(plan))) => plan,

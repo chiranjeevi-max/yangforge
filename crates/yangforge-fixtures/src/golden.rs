@@ -123,7 +123,7 @@ pub fn generate(root: &Path) -> Result<usize, FixtureError> {
 
     let before = read(&root.join("diff/create-target-before.json"))?;
     let after = read(&root.join("diff/create-target-after.json"))?;
-    let plan = diff(&before, &after, &bindings)
+    let plan = diff(&before, &after, &bindings, &schema)
         .map_err(|error| FixtureError::Invalid(format!("plan-order: {error}")))?;
     write(&golden.join("plan-order.json"), plan_json(&plan).as_bytes())?;
 
@@ -160,7 +160,7 @@ pub fn check(root: &Path) -> Result<usize, FixtureError> {
     )?;
     let before = read(&root.join("diff/create-target-before.json"))?;
     let after = read(&root.join("diff/create-target-after.json"))?;
-    let plan = diff(&before, &after, &bindings)
+    let plan = diff(&before, &after, &bindings, &schema)
         .map_err(|error| FixtureError::Invalid(format!("plan-order: {error}")))?;
     compare(&golden.join("plan-order.json"), plan_json(&plan).as_bytes())?;
     let cycle = cycle_fixture()?;
@@ -225,7 +225,7 @@ fn cycle_fixture() -> Result<PlanError, FixtureError> {
     let bindings =
         BindingSet::new(vec![a, b]).map_err(|error| FixtureError::Invalid(error.to_string()))?;
     let after = br#"{"A": {"x": {}}, "B": {"x": {}}}"#;
-    match diff(b"{}", after, &bindings) {
+    match diff(b"{}", after, &bindings, &Schema::empty()) {
         Err(error @ PlanError::Cycle { .. }) => Ok(error),
         Err(other) => Err(FixtureError::Invalid(format!(
             "expected a cycle, found {other}"
