@@ -1,5 +1,6 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { expectNoSeriousA11y, waitSchemaReady } from "./helpers";
+import { expectNoSeriousA11y, gotoBoot, waitSchemaReady } from "./helpers";
 
 test("VF-01: required schema states stay visible below 600", async ({ page, isMobile }) => {
   test.skip(!isMobile, "narrow widths are the mobile project");
@@ -392,6 +393,22 @@ test("VF-12: a route change moves focus to the view heading and announces it", a
   await expect(heading).toBeFocused();
   await expect(heading).toHaveAttribute("data-programmatic-focus", "");
   expect(await heading.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe("none");
+});
+
+test("VF-13: the visible tooltip sits inside the topbar landmark", async ({ page }) => {
+  await gotoBoot(page);
+  await page.locator(".palette-button").focus();
+  const tooltip = page.locator(".tooltip");
+  await expect(tooltip).toBeVisible();
+  expect(await tooltip.evaluate((node) => node.closest("header.topbar") !== null)).toBe(true);
+  const results = await new AxeBuilder({ page }).withTags([
+    "wcag2a",
+    "wcag2aa",
+    "wcag21a",
+    "wcag21aa",
+    "best-practice",
+  ]).analyze();
+  expect(results.violations.map((violation) => violation.id)).not.toContain("region");
 });
 
 
