@@ -148,8 +148,12 @@ fn resolve_one(
                             return None;
                         }
                     },
-                    None => program
-                        .module_name(program.module_of(path_unit))
+                    None => schema
+                        .module(node_id)
+                        .map_or_else(
+                            || program.module_name(program.module_of(path_unit)),
+                            |module| module.name.as_str(),
+                        )
                         .to_string(),
                 };
                 let candidates: Vec<u32> = match current {

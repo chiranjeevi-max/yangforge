@@ -310,6 +310,35 @@ module l {
 }
 
 #[test]
+fn a_relative_leafref_in_a_foreign_grouping_uses_the_using_module() {
+    let grouping = r#"
+module grp {
+  yang-version 1.1;
+  namespace "urn:test:grp";
+  prefix g;
+  grouping common {
+    leaf name { type string; }
+    leaf selected { type leafref { path "../name"; } }
+  }
+}
+"#;
+    let user = r#"
+module user {
+  yang-version 1.1;
+  namespace "urn:test:user";
+  prefix u;
+  import grp { prefix g; }
+  container c { uses g:common; }
+}
+"#;
+    let schema = compile_ok(&[unit("grp.yang", grouping), unit("user.yang", user)]);
+    let selected = schema.find_display("/u:c/selected").expect("selected");
+    let type_def = schema.type_of(selected).expect("type");
+    assert_eq!(type_def.leafref_path.as_deref(), Some("../name"));
+    assert_eq!(type_def.base, yangforge_core::BaseType::String);
+}
+
+#[test]
 fn if_feature_defaults_to_disabled_and_records_the_path() {
     let module = r#"
 module f {
