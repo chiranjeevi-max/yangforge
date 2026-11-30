@@ -1162,6 +1162,11 @@
   color: var(--ink);
 }
 
+/* A revision is one token; wrapping it mid-value breaks the 28 px scan line. */
+.revision-cell {
+  white-space: nowrap;
+}
+
 .module-search {
   width: 180px;
   max-width: 46vw;

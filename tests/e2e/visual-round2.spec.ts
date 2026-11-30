@@ -324,4 +324,24 @@ test("VF-07: the rail compacts its ticks when the plot narrows", async ({
   expect(labels.length).toBeLessThan(7);
 });
 
+test("VF-10: a module revision stays on one line at 320", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the desktop project can host the 320 px viewport");
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/#/modules");
+  await expect(page.locator(".module-row").first()).toBeVisible();
+  await page.waitForTimeout(250);
+  const revision = await page.evaluate(() => {
+    const row = document.querySelector('.module-row[data-module="ietf-yang-types"]');
+    const cell = row?.children[1] ?? null;
+    return {
+      text: cell?.textContent ?? "",
+      whiteSpace: cell === null ? "" : getComputedStyle(cell).whiteSpace,
+      rowHeight: row === null ? 0 : row.getBoundingClientRect().height,
+    };
+  });
+  expect(revision.text).toBe("2013-07-15");
+  expect(revision.whiteSpace).toBe("nowrap");
+  expect(revision.rowHeight).toBeLessThanOrEqual(30);
+});
+
 

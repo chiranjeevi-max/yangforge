@@ -240,7 +240,7 @@ export function createModulesView(context: ViewContext): View {
     });
     const name = el("td", { class: "mono module-name" });
     name.append(el("span", { class: "cell-clip", text: item.module.name }));
-    const revision = el("td", { class: "mono", text: item.module.revision ?? "\u2014" });
+    const revision = el("td", { class: "mono revision-cell", text: item.module.revision ?? "\u2014" });
     const prefix = el("td", { class: "mono", text: item.module.prefix });
     const vendor = el("td", { text: item.provenance?.vendor ?? "not recorded" });
     const nodes = el("td", { class: "mono num", text: formatCount(item.nodes) });
