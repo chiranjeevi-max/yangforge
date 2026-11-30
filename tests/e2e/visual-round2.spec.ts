@@ -411,4 +411,30 @@ test("VF-13: the visible tooltip sits inside the topbar landmark", async ({ page
   expect(results.violations.map((violation) => violation.id)).not.toContain("region");
 });
 
+test("VF-14: metadata numerals render in tabular mono", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the subtitle is hidden at 390");
+  await page.setViewportSize({ width: 1_440, height: 900 });
+  await page.goto("/#/validate");
+  await expect(page.locator(".validate-view .table-foot-cell").first()).toBeVisible();
+  const styles = await page.evaluate(() => {
+    const read = (selector: string): { family: string; numeric: string } => {
+      const node = document.querySelector(selector);
+      if (node === null) {
+        return { family: "", numeric: "" };
+      }
+      const style = getComputedStyle(node);
+      return { family: style.fontFamily, numeric: style.fontVariantNumeric };
+    };
+    return {
+      subtitle: read(".schema-view .view-sub"),
+      coverage: read(".validate-view .coverage-note"),
+      foot: read(".validate-view .table-foot-cell"),
+    };
+  });
+  for (const sample of [styles.subtitle, styles.coverage, styles.foot]) {
+    expect(sample.family).toContain("mono");
+    expect(sample.numeric).toBe("tabular-nums");
+  }
+});
+
 
