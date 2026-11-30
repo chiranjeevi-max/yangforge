@@ -425,6 +425,16 @@ fn apply_enums(
         if !allowed {
             continue;
         }
+        if let Some(existing) = items.iter().find(|item| item.name == name) {
+            program.error_with_related(
+                DiagCode::EnumNameDuplicate,
+                unit,
+                statement.span,
+                format!("enum name `{name}` is already used"),
+                existing.span,
+            );
+            return None;
+        }
         let explicit = statement
             .child(Keyword::Value)
             .and_then(Statement::argument)
@@ -521,6 +531,16 @@ fn apply_bits(
         };
         if !allowed {
             continue;
+        }
+        if let Some(existing) = items.iter().find(|item| item.name == name) {
+            program.error_with_related(
+                DiagCode::BitNameDuplicate,
+                unit,
+                statement.span,
+                format!("bit name `{name}` is already used"),
+                existing.span,
+            );
+            return None;
         }
         let explicit = statement
             .child(Keyword::Position)

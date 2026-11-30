@@ -190,3 +190,50 @@ module k {
         Some(yangforge_core::DiagCode::KeyDefault)
     );
 }
+
+#[test]
+fn duplicate_enum_and_bit_names_are_rejected() {
+    let enum_module = r#"
+module e {
+  yang-version 1.1;
+  namespace "urn:e";
+  prefix e;
+  leaf x { type enumeration { enum a { value 1; } enum a { value 2; } } }
+}
+"#;
+    let error = match compile(
+        &[LoadUnit {
+            filename: "e.yang".to_string(),
+            text: enum_module.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(_) => panic!("duplicate enum name compiled"),
+        Err(error) => error,
+    };
+    let first = error.first_error().expect("diagnostic");
+    assert_eq!(first.code.as_str(), "enum_name_duplicate");
+    assert_eq!(first.span.line, 6);
+
+    let bit_module = r#"
+module b {
+  yang-version 1.1;
+  namespace "urn:b";
+  prefix b;
+  leaf x { type bits { bit a { position 1; } bit a { position 2; } } }
+}
+"#;
+    let error = match compile(
+        &[LoadUnit {
+            filename: "b.yang".to_string(),
+            text: bit_module.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(_) => panic!("duplicate bit name compiled"),
+        Err(error) => error,
+    };
+    let first = error.first_error().expect("diagnostic");
+    assert_eq!(first.code.as_str(), "bit_name_duplicate");
+    assert_eq!(first.span.line, 6);
+}

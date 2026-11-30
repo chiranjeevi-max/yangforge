@@ -179,8 +179,12 @@ pub enum DiagCode {
     LengthOutOfBase,
     /// Two enums declare one value.
     EnumValueDuplicate,
+    /// Two enums declare one name.
+    EnumNameDuplicate,
     /// Two bits declare one position.
     BitPositionDuplicate,
+    /// Two bits declare one name.
+    BitNameDuplicate,
     /// A default value does not satisfy its type.
     DefaultInvalid,
     /// A key leaf carries a default.
@@ -278,7 +282,9 @@ impl DiagCode {
         Self::RangeOutOfBase,
         Self::LengthOutOfBase,
         Self::EnumValueDuplicate,
+        Self::EnumNameDuplicate,
         Self::BitPositionDuplicate,
+        Self::BitNameDuplicate,
         Self::DefaultInvalid,
         Self::KeyDefault,
         Self::ConfigUnderState,
@@ -365,7 +371,9 @@ impl DiagCode {
             Self::RangeOutOfBase => "range_out_of_base",
             Self::LengthOutOfBase => "length_out_of_base",
             Self::EnumValueDuplicate => "enum_value_duplicate",
+            Self::EnumNameDuplicate => "enum_name_duplicate",
             Self::BitPositionDuplicate => "bit_position_duplicate",
+            Self::BitNameDuplicate => "bit_name_duplicate",
             Self::DefaultInvalid => "default_invalid",
             Self::KeyDefault => "key_default",
             Self::ConfigUnderState => "config_under_state",
