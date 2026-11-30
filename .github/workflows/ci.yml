@@ -1,3 +1,5 @@
+# The rust, web, and compose jobs together run the same commands as
+# scripts/gate-a.sh. The e2e job runs scripts/gate-b.sh's Playwright work.
 name: CI
 
 on:
@@ -37,6 +39,14 @@ jobs:
         run: cargo run -q -p yangforge-fixtures --bin gen-fixtures -- --out fixtures --check
       - name: Corpus verification
         run: cargo run -q -p yangforge-fixtures --bin verify-yang -- --dir fixtures/yang
+      - name: Binding verification
+        run: cargo run -q -p yangforge-fixtures --bin verify-bindings -- --dir fixtures
+      - name: Schema fixture check
+        run: cargo run -q -p yangforge-fixtures --bin gen-schema -- --out fixtures --check
+      - name: config_db fixture check
+        run: cargo run -q -p yangforge-fixtures --bin gen-config-db -- --out fixtures --check
+      - name: Golden fixture check
+        run: cargo run -q -p yangforge-fixtures --bin gen-golden -- --out fixtures --check
 
   web:
     name: Web gates
@@ -62,6 +72,23 @@ jobs:
         run: bash scripts/check-no-any.sh
       - name: Motion property scan
         run: node scripts/check-motion-props.mjs
+
+  compose:
+    name: Compose integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build server image
+        run: docker compose -p yangforge -f docker/compose.yaml build
+      - name: Build integration image
+        run: docker compose -p yangforge -f docker/compose.yaml --profile test build
+      - name: Start modules and server
+        run: docker compose -p yangforge -f docker/compose.yaml up -d --wait
+      - name: Run the integration client
+        run: docker compose -p yangforge -f docker/compose.yaml run --rm integration
+      - name: Tear down
+        if: always()
+        run: docker compose -p yangforge -f docker/compose.yaml down -v --remove-orphans
 
   e2e:
     name: Playwright and axe
