@@ -103,8 +103,18 @@ export function emptyStats(): DrawStats {
 const FONT_10 = monoFont(10);
 const FONT_11 = monoFont(11, 500);
 
+/*
+ * Structural strokes at the boxes LOD are meaning-bearing: they carry the
+ * parent/child relation when labels are suppressed. #5d666f is 3.36:1 on the
+ * canvas and 3.22:1 on the node fill, clearing 1.4.11-adjacent contrast;
+ * CANVAS_LINE stays the decorative hairline for the labelled LOD.
+ */
+export const CANVAS_LINE = "#1e242a";
+export const CANVAS_STRUCTURE = "#5d666f";
+
 const COLOR = {
-  line: "#1e242a",
+  line: CANVAS_LINE,
+  structure: CANVAS_STRUCTURE,
   lineStrong: "#2b333b",
   ink: "#e4e7e4",
   ink2: "#98a2a8",
@@ -455,9 +465,10 @@ export function drawSchemaTree(
   const marks = scale < MARK_SCALE;
   const showBoxes = scale < LABEL_SCALE;
 
-  // Edges first, batched into one stroke. Marks LOD omits them entirely.
+  // Edges first, batched into one stroke. Marks LOD omits them entirely;
+  // boxes LOD draws them as structure so the tree does not fall apart.
   if (!marks) {
-    ctx.strokeStyle = COLOR.line;
+    ctx.strokeStyle = showBoxes ? COLOR.structure : COLOR.line;
     ctx.lineWidth = 1;
     ctx.beginPath();
     const edgeStride =
@@ -566,7 +577,9 @@ export function drawSchemaTree(
         ? COLOR.accent
         : isHovered
           ? COLOR.lineStrong
-          : COLOR.line;
+          : showBoxes
+            ? COLOR.structure
+            : COLOR.line;
       ctx.lineWidth = 1;
       ctx.strokeRect(boxX, boxY, boxW, boxH);
 
