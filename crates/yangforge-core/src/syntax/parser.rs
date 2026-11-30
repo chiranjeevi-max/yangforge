@@ -664,21 +664,9 @@ impl<'a> Parser<'a> {
                 (value, span)
             }
             TokenKind::Plus => {
-                self.error(
-                    DiagCode::ExpectedString,
-                    start,
-                    "`+` cannot start an argument",
-                );
+                let span = self.current.span;
                 self.advance();
-                if matches!(&self.current.kind, TokenKind::Quoted(_)) {
-                    let quoted = self.current.quoted()?;
-                    let value = quoted.value.to_string();
-                    let span = self.current.span;
-                    self.advance();
-                    (value, span)
-                } else {
-                    return None;
-                }
+                ("+".to_string(), span)
             }
             TokenKind::RBrace | TokenKind::Eof => {
                 if !matches!(rule, ArgRule::Forbidden | ArgRule::Optional) {

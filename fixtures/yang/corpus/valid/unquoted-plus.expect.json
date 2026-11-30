@@ -1,0 +1,11 @@
+{
+  "format": "yangforge.yang-expect/1",
+  "case": "valid/unquoted-plus.yang",
+  "kind": "valid",
+  "module": "unquoted-plus",
+  "class": null,
+  "line": null,
+  "column": null,
+  "clause": "RFC 7950 §6.1.3",
+  "note": "A standalone plus sign is a legal unquoted string."
+}

@@ -247,6 +247,23 @@ fn argument_validation_is_typed() {
 }
 
 #[test]
+fn a_standalone_plus_is_an_unquoted_argument() {
+    let source = "module m { yang-version 1.1; namespace \"u\"; prefix m; description +; }";
+    let report = parse_module("m.yang", source);
+    assert!(report.is_ok(), "{:?}", report.diagnostics());
+    let Some(module) = report.module() else {
+        return;
+    };
+    assert_eq!(
+        module
+            .root
+            .child(Keyword::Description)
+            .and_then(|statement| statement.argument()),
+        Some("+")
+    );
+}
+
+#[test]
 fn a_leaf_only_keyword_rejects_a_body() {
     let error = first_error(
         "module m { namespace \"u\"; prefix m; leaf x { type string; config true { } } }",

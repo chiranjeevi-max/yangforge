@@ -1,0 +1,11 @@
+module unquoted-plus {
+  yang-version 1.1;
+  namespace "urn:test:unquoted-plus";
+  prefix up;
+
+  leaf symbol {
+    type string;
+    description +;
+    default +;
+  }
+}
