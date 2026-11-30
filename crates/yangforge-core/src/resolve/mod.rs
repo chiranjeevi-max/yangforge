@@ -591,4 +591,26 @@ mod tests {
             diagnostic.message
         );
     }
+
+    #[test]
+    fn the_compile_diagnostic_cap_retains_one_thousand_and_counts_the_rest() {
+        use crate::error::Diagnostic;
+        use crate::limits::MAX_DIAGNOSTICS_PER_COMPILE;
+        use crate::span::Span;
+
+        let diagnostics = (0..(MAX_DIAGNOSTICS_PER_COMPILE + 23))
+            .map(|index| {
+                Diagnostic::error(
+                    DiagCode::UnknownKeyword,
+                    "m.yang",
+                    Span::new(0, 1, 1, 1),
+                    format!("error {index}"),
+                )
+            })
+            .collect();
+        let error = super::CompileError::with_total(diagnostics, 1_500);
+        assert_eq!(error.diagnostics.len(), MAX_DIAGNOSTICS_PER_COMPILE);
+        assert_eq!(error.total, 1_500);
+        assert!(error.truncated);
+    }
 }
