@@ -270,7 +270,8 @@ holds 96 failing fragments, each paired with a hand-written sibling
 named in `fixtures/yang/PROVENANCE.md`, and `fixtures/yang/real` holds the
 IETF modules. `verify-yang` parses every one; the resolver tests compile the
 SONiC and OpenConfig sets together.
-`fixtures/yang/stress/stress-1000.yang` is generated and labelled in
+`fixtures/yang/stress/stress-1000.yang` and the 12,000-row
+`fixtures/config_db/large-12k.json` are generated and labelled in
 `fixtures/corpus.json`.
 
 ```bash
