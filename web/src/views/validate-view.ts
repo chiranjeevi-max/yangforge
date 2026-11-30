@@ -14,6 +14,7 @@ import {
   formatLineColumn,
   formatValue,
   middlePointer,
+  middleText,
 } from "../util/fmt";
 import type { AppState } from "../store/store";
 import { VALIDATE_FIXTURES } from "../app/actions.ts";
@@ -393,7 +394,12 @@ export function createValidateView(context: ViewContext): View {
     const head = el("div", { class: "inspector-head" });
     head.append(el("span", { class: "rail-label", text: "finding" }));
     head.append(severityBadge(finding.severity));
-    head.append(el("span", { class: "inspector-id mono", text: finding.id }));
+    const findingId = el("span", { class: "inspector-id mono", title: finding.id });
+    findingId.append(
+      el("span", { text: middleText(finding.id, 22), ariaHidden: true }),
+      el("span", { class: "sr-only", text: finding.id }),
+    );
+    head.append(findingId);
     const body = el("div", { class: "inspector-scroll" });
     const pointerBox = el("div", { class: "inspector-path" });
     pointerBox.append(

@@ -344,4 +344,28 @@ test("VF-10: a module revision stays on one line at 320", async ({ page, isMobil
   expect(revision.rowHeight).toBeLessThanOrEqual(30);
 });
 
+test("VF-11: a long finding id keeps its discriminating tail", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "the sheet is the narrow inspector");
+  await page.goto("/#/validate");
+  const row = page.locator('.finding-row[data-finding="F-ref_ambiguous-f08c9336"]');
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.locator(".inspector")).toHaveClass(/open/);
+  const id = page.locator(".inspector-id");
+  await expect(id).toHaveAttribute("title", "F-ref_ambiguous-f08c9336");
+  const shown = await id.evaluate((node) => {
+    const visible = node.querySelector('[aria-hidden="true"]');
+    return {
+      text: visible?.textContent ?? "",
+      overflow: node.scrollWidth > node.clientWidth + 1,
+    };
+  });
+  expect(shown.text).toContain("\u2026");
+  expect(shown.text.endsWith("f08c9336")).toBe(true);
+  expect(shown.overflow).toBe(false);
+});
+
 
