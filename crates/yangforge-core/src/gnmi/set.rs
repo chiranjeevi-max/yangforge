@@ -2,10 +2,10 @@
 //!
 //! Every operation applies to a clone; the caller swaps the clone only when the
 //! whole request succeeds. A rejected request reports the first failure with
-//! the request path and its RFC 6901 pointer.
+//! the request path and an RFC 6901 pointer into the Set request body.
 
 use crate::gnmi::path::{
-    GnmiPath, ResolveError, ResolvedElem, ResolvedPath, find_child, parse_path, pointer_of, resolve,
+    GnmiPath, ResolveError, ResolvedElem, ResolvedPath, find_child, parse_path, resolve,
 };
 use crate::gnmi::store::{Datastore, Entry, resolved_canonical};
 use crate::gnmi::value::StoreValue;
@@ -13,6 +13,7 @@ use crate::schema::Schema;
 use crate::schema::node::NodeKind;
 use crate::schema::node::flags;
 use crate::schema::types::TypeError;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// A value supplied by a Set request.
@@ -117,7 +118,12 @@ pub struct SetError {
     pub class: &'static str,
     /// Request path as written, when available.
     pub path: String,
-    /// RFC 6901 pointer.
+    /// RFC 6901 pointer into the Set request body.
+    ///
+    /// A path failure points at `/delete/{i}` or `/{replace|update}/{i}/path`;
+    /// a value failure points at `/{replace|update}/{i}/value` and the member
+    /// inside it. A whole-candidate check points at the operand that wrote the
+    /// failing entry, or at the whole document (`""`) when no operand did.
     pub pointer: String,
     /// Human-readable reason.
     pub message: String,
@@ -135,6 +141,30 @@ impl fmt::Display for SetError {
 
 impl std::error::Error for SetError {}
 
+/// The RFC 6901 location of one replace or update operand in the request body.
+struct Operand {
+    /// `/replace/{i}` or `/update/{i}`.
+    base: String,
+}
+
+impl Operand {
+    fn new(field: &str, index: usize) -> Self {
+        Self {
+            base: format!("/{field}/{index}"),
+        }
+    }
+
+    /// The pointer to the operand's `path` member.
+    fn path_pointer(&self) -> String {
+        format!("{}/path", self.base)
+    }
+
+    /// The pointer to the operand's `value` member.
+    fn value_pointer(&self) -> String {
+        format!("{}/value", self.base)
+    }
+}
+
 /// Applies a Set to a clone of the datastore.
 pub fn apply(
     schema: &Schema,
@@ -142,6 +172,7 @@ pub fn apply(
     request: &SetRequest,
 ) -> Result<(Datastore, SetOutcome), SetError> {
     let mut candidate = store.clone();
+    let mut origins: BTreeMap<String, String> = BTreeMap::new();
     let mut outcome = SetOutcome {
         types_checked: true,
         keys_checked: true,
@@ -150,16 +181,33 @@ pub fn apply(
         constraints_checked: false,
         ..SetOutcome::default()
     };
-    for path in &request.delete {
-        delete_path(schema, &mut candidate, path, &mut outcome)?;
+    for (index, path) in request.delete.iter().enumerate() {
+        let pointer = format!("/delete/{index}");
+        delete_path(schema, &mut candidate, path, &pointer, &mut outcome)?;
     }
-    for update in &request.replace {
-        replace_path(schema, &mut candidate, update, &mut outcome)?;
+    for (index, update) in request.replace.iter().enumerate() {
+        let operand = Operand::new("replace", index);
+        replace_path(
+            schema,
+            &mut candidate,
+            update,
+            &operand,
+            &mut origins,
+            &mut outcome,
+        )?;
     }
-    for update in &request.update {
-        update_leaf(schema, &mut candidate, update, &mut outcome)?;
+    for (index, update) in request.update.iter().enumerate() {
+        let operand = Operand::new("update", index);
+        update_leaf(
+            schema,
+            &mut candidate,
+            update,
+            &operand,
+            &mut origins,
+            &mut outcome,
+        )?;
     }
-    validate_candidate(schema, &candidate, &mut outcome)?;
+    validate_candidate(schema, &candidate, &origins, &mut outcome)?;
     outcome.noop = outcome.changes.is_empty();
     Ok((candidate, outcome))
 }
@@ -179,10 +227,11 @@ fn delete_path(
     schema: &Schema,
     store: &mut Datastore,
     path: &GnmiPath,
+    pointer: &str,
     outcome: &mut SetOutcome,
 ) -> Result<(), SetError> {
-    let resolved = resolve(schema, path, false).map_err(|error| resolve_set_error(&error, path))?;
-    let pointer = pointer_of(path);
+    let resolved =
+        resolve(schema, path, false).map_err(|error| resolve_set_error(&error, path, pointer))?;
     if resolved.is_root() {
         let keys: Vec<String> = store
             .entries
@@ -204,12 +253,12 @@ fn delete_path(
     let Some(node) = resolved.node() else {
         return Ok(());
     };
-    ensure_config(schema, node, path)?;
+    ensure_config(schema, node, &path.canonical(), pointer)?;
     if schema.is_key(node) {
         return Err(SetError {
             class: "key_delete",
             path: path.canonical(),
-            pointer,
+            pointer: pointer.to_string(),
             message: "a list key leaf cannot be deleted".to_string(),
         });
     }
@@ -232,25 +281,28 @@ fn update_leaf(
     schema: &Schema,
     store: &mut Datastore,
     update: &SetUpdate,
+    operand: &Operand,
+    origins: &mut BTreeMap<String, String>,
     outcome: &mut SetOutcome,
 ) -> Result<(), SetError> {
+    let path_pointer = operand.path_pointer();
+    let value_pointer = operand.value_pointer();
     let resolved = resolve(schema, &update.path, false)
-        .map_err(|error| resolve_set_error(&error, &update.path))?;
-    let pointer = pointer_of(&update.path);
+        .map_err(|error| resolve_set_error(&error, &update.path, &path_pointer))?;
     let Some(node) = resolved.node() else {
         return Err(SetError {
             class: "path_not_data",
             path: update.path.canonical(),
-            pointer,
+            pointer: path_pointer,
             message: "the root cannot be updated; use replace".to_string(),
         });
     };
-    ensure_config(schema, node, &update.path)?;
+    ensure_config(schema, node, &update.path.canonical(), &path_pointer)?;
     if schema.is_key(node) {
         return Err(SetError {
             class: "key_conflict",
             path: update.path.canonical(),
-            pointer,
+            pointer: path_pointer,
             message: "a list key leaf is part of the identity and cannot be updated".to_string(),
         });
     }
@@ -259,7 +311,7 @@ fn update_leaf(
         return Err(SetError {
             class: "invalid_type",
             path: update.path.canonical(),
-            pointer,
+            pointer: path_pointer,
             message: format!(
                 "update targets a {}; only leaves and leaf-lists take a scalar",
                 kind.map_or("unknown", NodeKind::as_str)
@@ -269,11 +321,22 @@ fn update_leaf(
     let value = scalar_value(schema, node, &update.value, outcome).map_err(|message| SetError {
         class: type_class(schema, node, &update.value),
         path: update.path.canonical(),
-        pointer,
+        pointer: value_pointer.clone(),
         message,
     })?;
     let key = resolved_canonical(schema, &resolved);
-    set_entry(store, outcome, key, node, value, "update");
+    set_entry(
+        store,
+        outcome,
+        origins,
+        LeafWrite {
+            key,
+            node,
+            value,
+            op: "update",
+        },
+        &value_pointer,
+    );
     Ok(())
 }
 
@@ -281,17 +344,20 @@ fn replace_path(
     schema: &Schema,
     store: &mut Datastore,
     update: &SetUpdate,
+    operand: &Operand,
+    origins: &mut BTreeMap<String, String>,
     outcome: &mut SetOutcome,
 ) -> Result<(), SetError> {
+    let path_pointer = operand.path_pointer();
+    let value_pointer = operand.value_pointer();
     let resolved = resolve(schema, &update.path, false)
-        .map_err(|error| resolve_set_error(&error, &update.path))?;
-    let pointer = pointer_of(&update.path);
+        .map_err(|error| resolve_set_error(&error, &update.path, &path_pointer))?;
     if resolved.is_root() {
         let SetValue::Object(members) = &update.value else {
             return Err(SetError {
                 class: "invalid_type",
                 path: update.path.canonical(),
-                pointer,
+                pointer: value_pointer,
                 message: "replacing the root takes an object".to_string(),
             });
         };
@@ -304,18 +370,29 @@ fn replace_path(
         for key in keys {
             store.entries.remove(&key);
         }
-        apply_object(schema, store, None, "", members, outcome)?;
+        apply_object(
+            schema,
+            store,
+            None,
+            &ObjectLocation {
+                path: "",
+                pointer: &value_pointer,
+            },
+            members,
+            origins,
+            outcome,
+        )?;
         return Ok(());
     }
     let Some(node) = resolved.node() else {
         return Ok(());
     };
-    ensure_config(schema, node, &update.path)?;
+    ensure_config(schema, node, &update.path.canonical(), &path_pointer)?;
     if schema.is_key(node) {
         return Err(SetError {
             class: "key_conflict",
             path: update.path.canonical(),
-            pointer,
+            pointer: path_pointer,
             message: "a list key leaf is part of the identity and cannot be replaced".to_string(),
         });
     }
@@ -325,11 +402,22 @@ fn replace_path(
                 scalar_value(schema, node, &update.value, outcome).map_err(|message| SetError {
                     class: type_class(schema, node, &update.value),
                     path: update.path.canonical(),
-                    pointer,
+                    pointer: value_pointer.clone(),
                     message,
                 })?;
             let key = resolved_canonical(schema, &resolved);
-            set_entry(store, outcome, key, node, value, "replace");
+            set_entry(
+                store,
+                outcome,
+                origins,
+                LeafWrite {
+                    key,
+                    node,
+                    value,
+                    op: "replace",
+                },
+                &value_pointer,
+            );
             Ok(())
         }
         Some(NodeKind::Container | NodeKind::List) => {
@@ -337,14 +425,14 @@ fn replace_path(
                 return Err(SetError {
                     class: "invalid_type",
                     path: update.path.canonical(),
-                    pointer,
+                    pointer: value_pointer,
                     message: format!(
                         "replacing a {} takes an object",
                         schema.kind(node).map_or("node", NodeKind::as_str)
                     ),
                 });
             };
-            check_key_conflict(schema, &resolved, members, &update.path)?;
+            check_key_conflict(&resolved, members, &update.path, &value_pointer)?;
             let prefix = resolved_canonical(schema, &resolved);
             store.remove_subtree(&prefix);
             // The addressed list entry's keys live below the subtree that was
@@ -353,6 +441,7 @@ fn replace_path(
             // the candidate still names an entry.
             if schema.kind(node) == Some(NodeKind::List) {
                 seed_path_keys(schema, store, node, &prefix, resolved.keys());
+                origins.insert(prefix.clone(), value_pointer.clone());
             }
             outcome.changes.push(Change {
                 op: "replace",
@@ -360,32 +449,40 @@ fn replace_path(
                 previous: None,
                 value: None,
             });
-            apply_object(schema, store, Some(node), &prefix, members, outcome)
+            apply_object(
+                schema,
+                store,
+                Some(node),
+                &ObjectLocation {
+                    path: &prefix,
+                    pointer: &value_pointer,
+                },
+                members,
+                origins,
+                outcome,
+            )
         }
         Some(kind) => Err(SetError {
             class: "path_not_data",
             path: update.path.canonical(),
-            pointer,
+            pointer: path_pointer,
             message: format!("`{}` nodes are not datastore data", kind.as_str()),
         }),
         None => Err(SetError {
             class: "path_not_found",
             path: update.path.canonical(),
-            pointer,
+            pointer: path_pointer,
             message: "the path has no schema node".to_string(),
         }),
     }
 }
 
 fn check_key_conflict(
-    schema: &Schema,
     resolved: &ResolvedPath,
     members: &[(String, SetValue)],
     path: &GnmiPath,
+    value_pointer: &str,
 ) -> Result<(), SetError> {
-    let Some(node) = resolved.node() else {
-        return Ok(());
-    };
     for key in resolved.keys() {
         let supplied = members.iter().find(|(name, _)| *name == key.key);
         if let Some((_, value)) = supplied
@@ -395,7 +492,7 @@ fn check_key_conflict(
             return Err(SetError {
                 class: "key_conflict",
                 path: path.canonical(),
-                pointer: pointer_of(path),
+                pointer: format!("{value_pointer}/{}", crate::json::escape_token(&key.key)),
                 message: format!(
                     "key `{}` is `{}` in the path and `{text}` in the payload",
                     key.key, key.value
@@ -403,119 +500,187 @@ fn check_key_conflict(
             });
         }
     }
-    let _ = schema;
-    let _ = node;
     Ok(())
+}
+
+/// The request-path and request-pointer pair for one object being applied.
+struct ObjectLocation<'a> {
+    /// Path text used in `SetError.path`.
+    path: &'a str,
+    /// RFC 6901 pointer into the request value.
+    pointer: &'a str,
 }
 
 fn apply_object(
     schema: &Schema,
     store: &mut Datastore,
     base: Option<u32>,
-    base_path: &str,
+    location: &ObjectLocation,
     members: &[(String, SetValue)],
+    origins: &mut BTreeMap<String, String>,
     outcome: &mut SetOutcome,
 ) -> Result<(), SetError> {
     for (name, value) in members {
+        let member_pointer = format!("{}/{}", location.pointer, crate::json::escape_token(name));
         let child = match find_child(schema, base, name) {
             Ok(Some(node)) => node,
             Ok(None) => {
                 return Err(SetError {
                     class: "path_not_found",
-                    path: format!("{base_path}/{name}"),
-                    pointer: format!("{base_path}/{name}"),
+                    path: format!("{}/{name}", location.path),
+                    pointer: member_pointer,
                     message: format!("`{name}` is not a child of the target node"),
                 });
             }
             Err(error) => {
                 return Err(SetError {
                     class: "ambiguous_node",
-                    path: format!("{base_path}/{name}"),
-                    pointer: format!("{base_path}/{name}"),
+                    path: format!("{}/{name}", location.path),
+                    pointer: member_pointer,
                     message: error.to_string(),
                 });
             }
         };
         match schema.kind(child) {
             Some(NodeKind::Leaf | NodeKind::LeafList) => {
-                ensure_config(schema, child, &parse_fallback(base_path))?;
+                ensure_config(
+                    schema,
+                    child,
+                    &format!("{}/{name}", location.path),
+                    &member_pointer,
+                )?;
                 if schema.is_key(child) {
                     continue;
                 }
                 let scalar =
                     scalar_value(schema, child, value, outcome).map_err(|message| SetError {
                         class: type_class(schema, child, value),
-                        path: format!("{base_path}/{name}"),
-                        pointer: format!("{base_path}/{name}"),
+                        path: format!("{}/{name}", location.path),
+                        pointer: member_pointer.clone(),
                         message,
                     })?;
-                let path = join_path(schema, base_path, child, name);
-                set_entry(store, outcome, path, child, scalar, "replace");
+                let path = join_path(schema, location.path, child, name);
+                set_entry(
+                    store,
+                    outcome,
+                    origins,
+                    LeafWrite {
+                        key: path,
+                        node: child,
+                        value: scalar,
+                        op: "replace",
+                    },
+                    &member_pointer,
+                );
             }
             Some(NodeKind::Container) => {
-                ensure_config(schema, child, &parse_fallback(base_path))?;
+                ensure_config(
+                    schema,
+                    child,
+                    &format!("{}/{name}", location.path),
+                    &member_pointer,
+                )?;
                 let SetValue::Object(children) = value else {
                     return Err(SetError {
                         class: "invalid_type",
-                        path: format!("{base_path}/{name}"),
-                        pointer: format!("{base_path}/{name}"),
+                        path: format!("{}/{name}", location.path),
+                        pointer: member_pointer,
                         message: format!("container `{name}` takes an object"),
                     });
                 };
-                let child_path = join_path(schema, base_path, child, name);
-                apply_object(schema, store, Some(child), &child_path, children, outcome)?;
+                let child_path = join_path(schema, location.path, child, name);
+                apply_object(
+                    schema,
+                    store,
+                    Some(child),
+                    &ObjectLocation {
+                        path: &child_path,
+                        pointer: &member_pointer,
+                    },
+                    children,
+                    origins,
+                    outcome,
+                )?;
             }
             Some(NodeKind::List) => {
-                ensure_config(schema, child, &parse_fallback(base_path))?;
+                ensure_config(
+                    schema,
+                    child,
+                    &format!("{}/{name}", location.path),
+                    &member_pointer,
+                )?;
                 let SetValue::Array(entries) = value else {
                     return Err(SetError {
                         class: "invalid_type",
-                        path: join_path(schema, base_path, child, name),
-                        pointer: join_path(schema, base_path, child, name),
+                        path: join_path(schema, location.path, child, name),
+                        pointer: member_pointer,
                         message: format!("list `{name}` takes an array of objects"),
                     });
                 };
-                let list_base = join_path(schema, base_path, child, name);
-                for entry in entries {
+                let list_base = join_path(schema, location.path, child, name);
+                for (index, entry) in entries.iter().enumerate() {
+                    let entry_pointer = format!("{member_pointer}/{index}");
                     let SetValue::Object(children) = entry else {
                         return Err(SetError {
                             class: "invalid_type",
                             path: list_base.clone(),
-                            pointer: list_base.clone(),
+                            pointer: entry_pointer,
                             message: format!("each `{name}` entry must be an object"),
                         });
                     };
-                    let Some((key_path, key_values)) =
-                        list_entry_path(schema, child, &list_base, children, outcome)?
+                    let Some((key_path, key_values)) = list_entry_path(
+                        schema,
+                        child,
+                        &list_base,
+                        children,
+                        &entry_pointer,
+                        outcome,
+                    )?
                     else {
                         return Err(SetError {
                             class: "path_key_required",
                             path: list_base.clone(),
-                            pointer: list_base,
+                            pointer: entry_pointer,
                             message: format!("list `{name}` needs every key in the payload"),
                         });
                     };
+                    origins.insert(key_path.clone(), entry_pointer.clone());
                     for key in &key_values {
                         let key_path_value = format!("{key_path}/{}", key.key);
                         if let Some(key_node) = list_key_node(schema, child, &key.key) {
                             set_entry(
                                 store,
                                 outcome,
-                                key_path_value,
-                                key_node,
-                                StoreValue::Scalar(key.value.clone()),
-                                "replace",
+                                origins,
+                                LeafWrite {
+                                    key: key_path_value,
+                                    node: key_node,
+                                    value: StoreValue::Scalar(key.value.clone()),
+                                    op: "replace",
+                                },
+                                &entry_pointer,
                             );
                         }
                     }
-                    apply_object(schema, store, Some(child), &key_path, children, outcome)?;
+                    apply_object(
+                        schema,
+                        store,
+                        Some(child),
+                        &ObjectLocation {
+                            path: &key_path,
+                            pointer: &entry_pointer,
+                        },
+                        children,
+                        origins,
+                        outcome,
+                    )?;
                 }
             }
             Some(kind) => {
                 return Err(SetError {
                     class: "path_not_data",
-                    path: format!("{base_path}/{name}"),
-                    pointer: format!("{base_path}/{name}"),
+                    path: format!("{}/{name}", location.path),
+                    pointer: member_pointer,
                     message: format!("`{name}` is a {} and cannot be set", kind.as_str()),
                 });
             }
@@ -541,6 +706,7 @@ fn list_entry_path(
     list: u32,
     base_path: &str,
     children: &[(String, SetValue)],
+    value_pointer: &str,
     outcome: &mut SetOutcome,
 ) -> Result<Option<(String, Vec<crate::gnmi::path::KeyValue>)>, SetError> {
     let key_ids = schema.key_ids(list);
@@ -566,7 +732,7 @@ fn list_entry_path(
                     return Err(SetError {
                         class: error.class(),
                         path: format!("{base_path}/{name}"),
-                        pointer: format!("{base_path}/{name}"),
+                        pointer: format!("{value_pointer}/{}", crate::json::escape_token(name)),
                         message: format!("key `{name}` is not a valid value: {}", error.class()),
                     });
                 }
@@ -620,16 +786,30 @@ fn seed_path_keys(
     }
 }
 
-fn set_entry(
-    store: &mut Datastore,
-    outcome: &mut SetOutcome,
+/// One leaf write into the candidate.
+struct LeafWrite {
     key: String,
     node: u32,
     value: StoreValue,
     op: &'static str,
+}
+
+fn set_entry(
+    store: &mut Datastore,
+    outcome: &mut SetOutcome,
+    origins: &mut BTreeMap<String, String>,
+    write: LeafWrite,
+    origin: &str,
 ) {
+    let LeafWrite {
+        key,
+        node,
+        value,
+        op,
+    } = write;
     let previous = store.entries.get(&key).map(|entry| entry.value.clone());
     if previous.as_ref() == Some(&value) {
+        origins.insert(key, origin.to_string());
         return;
     }
     outcome.changes.push(Change {
@@ -638,6 +818,7 @@ fn set_entry(
         previous,
         value: Some(value.clone()),
     });
+    origins.insert(key.clone(), origin.to_string());
     store.entries.insert(
         key,
         Entry {
@@ -740,22 +921,39 @@ fn record_unverifiable(outcome: &mut SetOutcome, message: String) {
     }
 }
 
+/// The request pointer of the operand that wrote `path`, or the closest
+/// ancestor's operand, or the whole request when the entry predates this Set.
+fn origin_for(origins: &BTreeMap<String, String>, path: &str) -> String {
+    let mut current = path;
+    loop {
+        if let Some(origin) = origins.get(current) {
+            return origin.clone();
+        }
+        match current.rfind('/') {
+            Some(index) if index > 0 => current = current.get(..index).unwrap_or(""),
+            _ => return String::new(),
+        }
+    }
+}
+
 fn validate_candidate(
     schema: &Schema,
     store: &Datastore,
+    origins: &BTreeMap<String, String>,
     outcome: &mut SetOutcome,
 ) -> Result<(), SetError> {
     for (key, entry) in &store.entries {
+        let pointer = origin_for(origins, key);
         let path = parse_path(key).map_err(|error| SetError {
             class: "invalid_path",
             path: key.clone(),
-            pointer: format!("/{key}"),
+            pointer: pointer.clone(),
             message: error.to_string(),
         })?;
         let resolved = resolve(schema, &path, false).map_err(|error| SetError {
             class: "path_not_found",
             path: key.clone(),
-            pointer: format!("/{key}"),
+            pointer: pointer.clone(),
             message: error.to_string(),
         })?;
         let Some(node) = resolved.node() else {
@@ -782,8 +980,8 @@ fn validate_candidate(
                 if !store.entries.contains_key(&key_path) {
                     return Err(SetError {
                         class: "missing_key",
-                        path: key_path.clone(),
-                        pointer: key_path,
+                        path: key_path,
+                        pointer: origin_for(origins, &list_path),
                         message: format!("list key `{name}` is absent from the candidate"),
                     });
                 }
@@ -796,7 +994,7 @@ fn validate_candidate(
             return Err(SetError {
                 class: "read_only",
                 path: key.clone(),
-                pointer: format!("/{key}"),
+                pointer,
                 message: "the candidate written under a state node".to_string(),
             });
         }
@@ -816,7 +1014,7 @@ fn validate_candidate(
                         return Err(SetError {
                             class: error.class(),
                             path: key.clone(),
-                            pointer: format!("/{key}"),
+                            pointer: pointer.clone(),
                             message: format!("{error:?}"),
                         });
                     }
@@ -824,11 +1022,15 @@ fn validate_candidate(
             }
         }
     }
-    check_mandatory(schema, store)?;
+    check_mandatory(schema, store, origins)?;
     Ok(())
 }
 
-fn check_mandatory(schema: &Schema, store: &Datastore) -> Result<(), SetError> {
+fn check_mandatory(
+    schema: &Schema,
+    store: &Datastore,
+    origins: &BTreeMap<String, String>,
+) -> Result<(), SetError> {
     let mut prefixes = std::collections::BTreeSet::new();
     for key in store.entries.keys() {
         let Ok(path) = parse_path(key) else {
@@ -870,8 +1072,8 @@ fn check_mandatory(schema: &Schema, store: &Datastore) -> Result<(), SetError> {
                 if !store.entries.contains_key(&child_path) {
                     return Err(SetError {
                         class: "missing_mandatory",
-                        path: canonical,
-                        pointer: child_path,
+                        path: canonical.clone(),
+                        pointer: origin_for(origins, &canonical),
                         message: format!("mandatory leaf `{name}` is absent"),
                     });
                 }
@@ -881,7 +1083,7 @@ fn check_mandatory(schema: &Schema, store: &Datastore) -> Result<(), SetError> {
     Ok(())
 }
 
-fn ensure_config(schema: &Schema, node: u32, path: &GnmiPath) -> Result<(), SetError> {
+fn ensure_config(schema: &Schema, node: u32, path: &str, pointer: &str) -> Result<(), SetError> {
     let writable = schema
         .node(node)
         .is_some_and(|node| node.has(flags::CONFIG));
@@ -890,13 +1092,13 @@ fn ensure_config(schema: &Schema, node: u32, path: &GnmiPath) -> Result<(), SetE
     }
     Err(SetError {
         class: "read_only",
-        path: path.canonical(),
-        pointer: pointer_of(path),
+        path: path.to_string(),
+        pointer: pointer.to_string(),
         message: "the target is `config false` and cannot be written".to_string(),
     })
 }
 
-fn resolve_set_error(error: &ResolveError, path: &GnmiPath) -> SetError {
+fn resolve_set_error(error: &ResolveError, path: &GnmiPath, pointer: &str) -> SetError {
     let class = match error {
         ResolveError::NotFound { .. } => "path_not_found",
         ResolveError::Ambiguous { .. } => "ambiguous_node",
@@ -909,11 +1111,7 @@ fn resolve_set_error(error: &ResolveError, path: &GnmiPath) -> SetError {
     SetError {
         class,
         path: path.canonical(),
-        pointer: pointer_of(path),
+        pointer: pointer.to_string(),
         message: error.to_string(),
     }
-}
-
-fn parse_fallback(path: &str) -> GnmiPath {
-    parse_path(path).unwrap_or_default()
 }

@@ -24,7 +24,7 @@ pub async fn get(State(state): State<AppState>, body: JsonBody) -> Response {
 }
 
 async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let paths = parse_paths(body.get("path"))?;
+    let paths = parse_paths(body.get("path"), "path")?;
     let read_type = match body.get("type").and_then(Value::as_str) {
         None => ReadType::All,
         Some(text) => ReadType::parse(text)
@@ -116,9 +116,9 @@ pub async fn set(State(state): State<AppState>, body: JsonBody) -> Response {
 
 async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     let request = SetRequest {
-        delete: parse_paths(body.get("delete"))?,
-        replace: parse_updates(body.get("replace"))?,
-        update: parse_updates(body.get("update"))?,
+        delete: parse_paths(body.get("delete"), "delete")?,
+        replace: parse_updates(body.get("replace"), "replace")?,
+        update: parse_updates(body.get("update"), "update")?,
     };
     if request.delete.is_empty() && request.replace.is_empty() && request.update.is_empty() {
         return Err(ApiError::invalid("Set has no delete, replace, or update"));
@@ -191,17 +191,17 @@ fn set_error(error: SetError) -> ApiError {
     }))
 }
 
-fn parse_paths(value: Option<&Value>) -> Result<Vec<GnmiPath>, ApiError> {
+fn parse_paths(value: Option<&Value>, field: &str) -> Result<Vec<GnmiPath>, ApiError> {
     let mut out = Vec::new();
     match value {
         None | Some(Value::Null) => {}
-        Some(Value::String(text)) => out.push(parse_one(text)?),
+        Some(Value::String(text)) => out.push(parse_one_at(text, &format!("/{field}"))?),
         Some(Value::Array(items)) => {
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
                 let Some(text) = item.as_str() else {
                     return Err(ApiError::invalid("a path array must contain strings"));
                 };
-                out.push(parse_one(text)?);
+                out.push(parse_one_at(text, &format!("/{field}/{index}"))?);
             }
         }
         Some(_) => return Err(ApiError::invalid("`path` must be a string or array")),
@@ -218,7 +218,17 @@ fn parse_one(text: &str) -> Result<GnmiPath, ApiError> {
     })
 }
 
-fn parse_updates(value: Option<&Value>) -> Result<Vec<SetUpdate>, ApiError> {
+fn parse_one_at(text: &str, pointer: &str) -> Result<GnmiPath, ApiError> {
+    parse_path(text).map_err(|error| {
+        ApiError::invalid(error.to_string()).with_details(json!({
+            "class": error.class,
+            "offset": error.offset,
+            "pointer": pointer,
+        }))
+    })
+}
+
+fn parse_updates(value: Option<&Value>, field: &str) -> Result<Vec<SetUpdate>, ApiError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -241,7 +251,7 @@ fn parse_updates(value: Option<&Value>) -> Result<Vec<SetUpdate>, ApiError> {
             )));
         };
         out.push(SetUpdate {
-            path: parse_one(path)?,
+            path: parse_one_at(path, &format!("/{field}/{index}/path"))?,
             value: set_value(value),
         });
     }

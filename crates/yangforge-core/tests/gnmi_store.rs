@@ -356,6 +356,94 @@ fn a_union_key_lets_a_bgp_neighbor_be_created() {
 }
 
 #[test]
+fn a_set_error_pointer_addresses_the_request_operand() {
+    let schema = sonic_schema();
+    let before = store();
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: Vec::new(),
+        update: vec![SetUpdate {
+            path: parse_path(mtu).expect("path"),
+            value: SetValue::String("not-a-number".to_string()),
+        }],
+    };
+    let error = apply(&schema, &before, &request).expect_err("value");
+    assert_eq!(error.class, "invalid_type", "{error}");
+    assert_eq!(error.pointer, "/update/0/value", "{error}");
+
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: Vec::new(),
+        update: vec![SetUpdate {
+            path: parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[bogus=Ethernet0]/mtu")
+                .expect("path"),
+            value: SetValue::Number("9000".to_string()),
+        }],
+    };
+    let error = apply(&schema, &before, &request).expect_err("path");
+    assert_eq!(error.class, "path_unknown_key", "{error}");
+    assert_eq!(error.pointer, "/update/0/path", "{error}");
+
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path("sonic-vlan:/sonic-vlan/VLAN").expect("path"),
+            value: SetValue::Object(vec![(
+                "VLAN_LIST".to_string(),
+                SetValue::Array(vec![SetValue::Object(vec![
+                    ("name".to_string(), SetValue::String("Vlan200".to_string())),
+                    ("vlanid".to_string(), SetValue::Number("5000".to_string())),
+                ])]),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let error = apply(&schema, &before, &request).expect_err("member");
+    assert_eq!(error.class, "range_violation", "{error}");
+    assert_eq!(
+        error.pointer, "/replace/0/value/VLAN_LIST/0/vlanid",
+        "{error}"
+    );
+
+    let request = SetRequest {
+        delete: vec![
+            parse_path("sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/name").expect("path"),
+        ],
+        replace: Vec::new(),
+        update: Vec::new(),
+    };
+    let error = apply(&schema, &before, &request).expect_err("key");
+    assert_eq!(error.class, "key_delete", "{error}");
+    assert_eq!(error.pointer, "/delete/0", "{error}");
+
+    let request = SetRequest {
+        delete: Vec::new(),
+        replace: vec![SetUpdate {
+            path: parse_path("sonic-vlan:/sonic-vlan/VLAN_MEMBER").expect("path"),
+            value: SetValue::Object(vec![(
+                "VLAN_MEMBER_LIST".to_string(),
+                SetValue::Array(vec![SetValue::Object(vec![
+                    ("name".to_string(), SetValue::String("Vlan100".to_string())),
+                    (
+                        "port".to_string(),
+                        SetValue::String("Ethernet0".to_string()),
+                    ),
+                ])]),
+            )]),
+        }],
+        update: Vec::new(),
+    };
+    let error = apply(&schema, &before, &request).expect_err("mandatory");
+    assert_eq!(error.class, "missing_mandatory", "{error}");
+    assert_eq!(
+        error.pointer, "/replace/0/value/VLAN_MEMBER_LIST/0",
+        "{error}"
+    );
+}
+
+#[test]
 fn deleting_a_leaf_materialises_its_default_on_read() {
     let schema = sonic_schema();
     let before = store();

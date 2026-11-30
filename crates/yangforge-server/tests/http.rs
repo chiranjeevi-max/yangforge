@@ -546,6 +546,69 @@ async fn a_config_write_to_a_state_overlaid_leaf_is_visible_on_the_default_read(
 }
 
 #[tokio::test]
+async fn a_set_error_pointer_addresses_the_request_operand() {
+    let test = test_app();
+    let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update": [{"path": path, "value": "not-a-number"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"]["pointer"],
+        json!("/update/0/value"),
+        "{body}"
+    );
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update": [{
+            "path": "sonic-port:/sonic-port/PORT/PORT_LIST[bogus=Ethernet0]/mtu",
+            "value": 9000
+        }]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["details"]["pointer"],
+        json!("/update/0/path"),
+        "{body}"
+    );
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"replace": [{
+            "path": "sonic-vlan:/sonic-vlan/VLAN",
+            "value": {"VLAN_LIST": [{"name": "Vlan200", "vlanid": 5000}]}
+        }]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"]["pointer"],
+        json!("/replace/0/value/VLAN_LIST/0/vlanid"),
+        "{body}"
+    );
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"delete": ["sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["details"]["pointer"],
+        json!("/delete/0"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn request_policy_refuses_foreign_hosts_origins_and_media_types() {
     let test = test_app();
     let (status, _, body) = call(

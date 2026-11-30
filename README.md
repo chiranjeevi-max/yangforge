@@ -113,7 +113,8 @@ curl -s -X POST http://127.0.0.1:4400/api/gnmi/get \
 ```
 
 A Set is one transaction. A rejected value applies nothing and returns the first
-finding with its request path and RFC 6901 pointer:
+finding with its request path and an RFC 6901 pointer into the request operand
+(for example `/update/0/value`):
 
 ```bash
 curl -s -X POST http://127.0.0.1:4400/api/gnmi/set \
@@ -171,7 +172,9 @@ conflicts. It does **not** evaluate the cross-table binding references or
 `checks.references: false` and `checks.must_when: false`. A verdict from `Set`
 is therefore a type/key/mandatory verdict, not the full validation report that
 `POST /api/config/validate` produces. A failing Set applies nothing and returns
-the first finding with its request path and RFC 6901 pointer.
+the first finding with its request path and an RFC 6901 pointer into the
+offending operand, such as `/update/0/value` or
+`/replace/0/value/VLAN_LIST/0/vlanid`.
 
 ### End-to-end tests
 
