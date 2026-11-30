@@ -188,11 +188,15 @@ export function createShell(deps: ShellDeps): Shell {
     role: "complementary",
     attrs: { "aria-label": "inspector" },
   });
+  const inspectorSheetHead = el("div", { class: "inspector-sheet-head" });
+  inspectorSheetHead.append(el("span", { class: "inspector-sheet-title", text: "details" }));
+  inspectorSheetHead.append(el("span", { class: "inspector-sheet-hint", text: "esc closes" }));
   const inspectorClose = iconButton("close", "close inspector", () => {
     setPanel("right", false);
   }, { className: "inspector-shell-close" });
+  inspectorSheetHead.append(inspectorClose);
   const inspectorMount = el("div", { class: "inspector-mount" });
-  inspector.append(inspectorClose, inspectorMount);
+  inspector.append(inspectorSheetHead, inspectorMount);
 
   const body = el("div", { class: "body" });
   body.append(rail, main, inspector);
@@ -368,6 +372,12 @@ export function createShell(deps: ShellDeps): Shell {
     api: deps.api,
     actions,
     foley,
+    revealInspector() {
+      if (!tabletMedia.matches) {
+        return;
+      }
+      setPanel("right", true);
+    },
   };
   const viewList: View[] = [
     createSchemaView(context),

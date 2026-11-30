@@ -13,6 +13,11 @@ export interface ViewContext {
   api: ApiClient;
   actions: AppActions;
   foley: Foley;
+  /**
+   * Brings the details surface into view. A no-op when the inspector is
+   * already a fixed column; below 1024 it opens the bottom sheet.
+   */
+  revealInspector: () => void;
 }
 
 export interface View {

@@ -80,7 +80,7 @@ function moduleFacts(state: AppState, module: SchemaModule): ModuleFacts {
 }
 
 export function createModulesView(context: ViewContext): View {
-  const { store, actions } = context;
+  const { store, actions, revealInspector } = context;
   const root = el("section", { class: "view modules-view" });
   const inspector = el("div", { class: "inspector-scene" });
 
@@ -257,6 +257,7 @@ export function createModulesView(context: ViewContext): View {
       selected = item.module.name;
       renderTable(store.getState());
       renderInspector(store.getState());
+      revealInspector();
     });
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {

@@ -53,7 +53,7 @@ function valueText(value: unknown): string {
 }
 
 export function createDiffView(context: ViewContext): View {
-  const { store, actions } = context;
+  const { store, actions, revealInspector } = context;
   const root = el("section", { class: "view diff-view" });
   const inspector = el("div", { class: "inspector-scene" });
 
@@ -313,6 +313,7 @@ export function createDiffView(context: ViewContext): View {
         const next = table.tbody.querySelector<HTMLElement>(`[data-op="${CSS.escape(operation.id)}"]`);
         next?.focus();
       }
+      revealInspector();
     });
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {

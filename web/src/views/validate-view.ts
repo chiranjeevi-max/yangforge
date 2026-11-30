@@ -41,7 +41,7 @@ function skeletonRows(count: number): HTMLElement {
 }
 
 export function createValidateView(context: ViewContext): View {
-  const { store, actions } = context;
+  const { store, actions, revealInspector } = context;
   const root = el("section", { class: "view validate-view" });
   const inspector = el("div", { class: "inspector-scene" });
 
@@ -358,6 +358,7 @@ export function createValidateView(context: ViewContext): View {
         const next = table.tbody.querySelector<HTMLElement>(`[data-finding="${finding.id}"]`);
         next?.focus();
       }
+      revealInspector();
     });
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {

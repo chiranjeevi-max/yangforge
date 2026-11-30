@@ -1317,6 +1317,12 @@ dialog::backdrop {
 
 /* ---- responsive rails -------------------------------------------------- */
 
+/* Below 1024 the inspector is a bottom sheet, as DESIGN requires; above it the
+   same node is the fixed 320 px column. */
+.inspector-sheet-head {
+  display: none;
+}
+
 @media (max-width: 1024px) {
   .body {
     grid-template-columns: var(--rail-w) minmax(0, 1fr);
@@ -1324,30 +1330,51 @@ dialog::backdrop {
 
   .inspector {
     position: fixed;
-    top: var(--topbar-h);
+    top: auto;
     right: 0;
     bottom: var(--status-h);
+    left: 0;
     z-index: var(--z-panel);
-    width: var(--inspector-w);
-    max-width: calc(100vw - 24px);
-    border-left: 1px solid var(--line-strong);
-    transform: translateX(100%);
-    opacity: 0.98;
-    transition: transform var(--dur-panel) var(--ease), opacity var(--dur-panel) var(--ease);
+    width: auto;
+    max-width: none;
+    height: min(58vh, 440px);
+    border-top: 1px solid var(--line-strong);
+    border-left: 0;
+    background: var(--panel);
+    transform: translateY(100%);
+    transition: transform var(--dur-panel) var(--ease);
   }
 
   .inspector.open {
-    transform: translateX(0);
-    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .inspector-sheet-head {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 6px 0 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel-2);
+  }
+
+  .inspector-sheet-title {
+    color: var(--ink-2);
+    font-size: var(--fs-10);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .inspector-sheet-hint {
+    margin-left: auto;
+    color: var(--ink-3);
+    font-size: var(--fs-9);
   }
 
   .inspector-shell-close {
     display: inline-flex;
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    z-index: 3;
-    background: var(--panel);
   }
 
   .rail-toggle-right {

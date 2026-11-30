@@ -60,7 +60,7 @@ function skeletonRows(count: number): HTMLElement {
 }
 
 export function createSchemaView(context: ViewContext): View {
-  const { store, actions } = context;
+  const { store, actions, revealInspector } = context;
   const root = el("section", { class: "view schema-view" });
   const inspector = el("div", { class: "inspector-scene" });
 
@@ -224,6 +224,7 @@ export function createSchemaView(context: ViewContext): View {
   let centredFor: string | null = null;
   let lastDetail: SchemaNodeDetail | null = null;
   let lastSelection: string | null = null;
+  let lastErrorRevealed: string | null = null;
   let moduleSignature = "";
   let pathSignature = "";
   const stats: DrawStats = emptyStats();
@@ -383,8 +384,10 @@ export function createSchemaView(context: ViewContext): View {
     if (state.tree.status === "ready" && state.tree.data.nodes.has(value)) {
       actions.focusPath(value);
       ensureCentred(value);
+      revealInspector();
     } else {
       actions.selectNode(value);
+      revealInspector();
     }
   }
 
@@ -464,6 +467,7 @@ export function createSchemaView(context: ViewContext): View {
       actions.toggleNode(node.path);
     } else {
       actions.selectNode(node.path);
+      revealInspector();
     }
   });
 
@@ -641,6 +645,7 @@ export function createSchemaView(context: ViewContext): View {
       actions.selectNode(node.path);
       renderMirror(true);
       focusRow(index);
+      revealInspector();
     });
     return row;
   }
@@ -700,6 +705,7 @@ export function createSchemaView(context: ViewContext): View {
       case " ":
         event.preventDefault();
         actions.selectNode(node.path);
+        revealInspector();
         break;
       case "*": {
         event.preventDefault();
@@ -752,6 +758,7 @@ export function createSchemaView(context: ViewContext): View {
     if (path === null) {
       lastDetail = null;
       lastSelection = null;
+      lastErrorRevealed = null;
       inspector.replaceChildren(
         emptyPanel("no node selected", "move through the outline with the arrow keys, or click a box. every leaf opens its type and constraints here."),
       );
@@ -774,6 +781,10 @@ export function createSchemaView(context: ViewContext): View {
     }
     if (state.node.status === "error") {
       lastSelection = path;
+      if (lastErrorRevealed !== path) {
+        lastErrorRevealed = path;
+        revealInspector();
+      }
       inspector.replaceChildren(
         el("div", { class: "inspector-head" }, [
           el("span", { class: "rail-label", text: "node" }),
@@ -798,6 +809,7 @@ export function createSchemaView(context: ViewContext): View {
       return;
     }
     lastSelection = path;
+    lastErrorRevealed = null;
     lastDetail = state.node.data;
     renderDetail(state.node.data);
   }

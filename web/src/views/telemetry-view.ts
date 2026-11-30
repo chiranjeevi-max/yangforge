@@ -57,7 +57,7 @@ function changedValue(event: StreamEvent): boolean {
 }
 
 export function createTelemetryView(context: ViewContext): View {
-  const { store, actions } = context;
+  const { store, actions, revealInspector } = context;
   const root = el("section", { class: "view telemetry-view" });
   const inspector = el("div", { class: "inspector-scene" });
 
@@ -683,6 +683,7 @@ export function createTelemetryView(context: ViewContext): View {
         const next = eventTable.tbody.querySelector<HTMLElement>(`[data-seq="${String(event.seq)}"]`);
         next?.focus();
       }
+      revealInspector();
     });
     row.addEventListener("keydown", (eventKey) => {
       if (eventKey.key === "Enter" || eventKey.key === " ") {

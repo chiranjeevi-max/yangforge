@@ -50,3 +50,39 @@ test("VF-01: required schema states stay visible below 600", async ({ page, isMo
   await expect(page.getByRole("button", { name: "retry crawl" })).toBeVisible();
   await expect(page.getByRole("button", { name: "load minimal.yang" })).toBeVisible();
 });
+
+test("VF-02: selection reveals the details sheet with its actions", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "the sheet only exists below 1024");
+
+  await page.goto("/#/validate");
+  await expect(page.locator(".validate-view .finding-row").first()).toBeVisible();
+  await page.locator(".validate-view .finding-row").first().click();
+  const inspector = page.locator(".inspector");
+  await expect(inspector).toHaveClass(/open/);
+  await expect
+    .poll(async () => (await inspector.boundingBox())?.y ?? 0)
+    .toBeLessThan(385);
+  const box = await inspector.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box?.width ?? 0).toBeGreaterThan(370);
+  expect(box?.y ?? 0).toBeGreaterThan(300);
+  expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(820);
+  await expect(page.locator(".inspector-sheet-head")).toBeVisible();
+  await expect(page.locator(".inspector-sheet-head")).toContainText("details");
+  await expect(page.locator(".inspector .inspector-path-text").first()).toBeVisible();
+
+  await page.goto("/#/schema");
+  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
+  await page.locator(".path-input").fill("/missing:node");
+  await page.locator(".path-input").press("Enter");
+  await expect(inspector).toHaveClass(/open/);
+  await expect(
+    page.locator(".inspector .empty-panel", { hasText: "path did not resolve" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".inspector").getByRole("button", { name: "load minimal.yang" }),
+  ).toBeVisible();
+});

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { assertNoOverflow, gotoView, watchRuntime } from "./helpers";
 
-test("reads module provenance from the server manifest", async ({ page }) => {
+test("reads module provenance from the server manifest", async ({ page, isMobile }) => {
   const issues = watchRuntime(page);
   await gotoView(page, "modules");
   await expect(page.locator(".module-row").first()).toBeVisible();
@@ -18,6 +18,11 @@ test("reads module provenance from the server manifest", async ({ page }) => {
   await expect(page.locator(".inspector-section", { hasText: "module" })).toContainText(
     "yang/sonic/sonic-port.yang",
   );
+  if (isMobile) {
+    await expect(page.locator(".inspector")).toHaveClass(/open/);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".inspector")).not.toHaveClass(/open/);
+  }
 
   const ietf = page.locator('.module-row[data-module="ietf-yang-types"]');
   await expect(ietf).toContainText("IETF");

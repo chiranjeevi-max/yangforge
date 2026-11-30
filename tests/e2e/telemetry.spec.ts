@@ -50,7 +50,10 @@ test("SAMPLE emits at least two clock-driven events, stops, and reconnects", asy
   expect(issues).toEqual([]);
 });
 
-test("ON_CHANGE accepts admin_status and shows the changed field", async ({ page }) => {
+test("ON_CHANGE accepts admin_status and shows the changed field", async ({
+  page,
+  isMobile,
+}) => {
   const issues = watchRuntime(page);
   await gotoView(page, "telemetry");
   await page.locator(".seg-item", { hasText: "ON_CHANGE" }).click();
@@ -76,6 +79,10 @@ test("ON_CHANGE accepts admin_status and shows the changed field", async ({ page
   await row.click();
   await expect(page.locator(".telemetry-delta .before .compare-value")).toHaveText(current);
   await expect(page.locator(".telemetry-delta .after .compare-value")).toHaveText(next);
+  if (isMobile) {
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".inspector")).not.toHaveClass(/open/);
+  }
 
   await page.getByRole("button", { name: "stop" }).click();
   expect(issues).toEqual([]);
