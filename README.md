@@ -24,24 +24,23 @@ The server will bind `http://127.0.0.1:4400` and works offline.
 
 ## Status
 
-Slices S1, S2, and S3 are implemented. S1 added the Cargo workspace, the
-corrected gate scripts, the YANG 1.1 lexer, parser, AST, canonical printer, the
-hand-written RFC 7950 corpus, and the fixture generator and verifier. S2 added
-the resolver, type system, schema slab, SONiC and OpenConfig fixtures, the
-hand-written JSON reader, `config_db` projection, binding manifests, the
-validator, and the diff planner with a replay proof. S3 adds the gNMI path,
-datastore, Set, subscription, clock and telemetry model; the axum HTTP server
-with the section 9.2 endpoint table, request policy, run retention, and SSE
-streams; the full CLI; the compose harness; and the dependency-free integration
-client.
+Slices S1 through S5 are implemented. S1 added the Cargo workspace, the gate
+scripts, the YANG 1.1 lexer, parser, AST, canonical printer, the hand-written
+RFC 7950 corpus, and the fixture generator and verifier. S2 added the resolver,
+type system, schema slab, SONiC and OpenConfig fixtures, the hand-written JSON
+reader, `config_db` projection, binding manifests, the validator, and the diff
+planner with a replay proof. S3 added the gNMI path, datastore, Set,
+subscription, clock and telemetry model; the axum HTTP server with the section
+9.2 endpoint table, request policy, run retention, and SSE streams; the full
+CLI; the compose harness; and the dependency-free integration client.
 
 S4 added the framework-free TypeScript workbench under `web/`: the
 deterministic schema canvas and its virtualized DOM mirror, gNMI path
 completion, the validation and ordered-diff scenes, the telemetry stream rail,
-and the modules index. S5 lands the production image, the Playwright and axe
-suite, deterministic screenshots, the two extra CI jobs, and the final gate run.
-The image now always builds `web/dist`; a source checkout with no build still
-gets the documented `503 UI_NOT_BUILT` response.
+and the modules index. S5 added the production image, the Playwright and axe
+suite, deterministic screenshots, the CI jobs, and the final gate run. The
+image always builds `web/dist`; a source checkout with no build still gets the
+documented `503 UI_NOT_BUILT` response.
 
 ## Build
 
