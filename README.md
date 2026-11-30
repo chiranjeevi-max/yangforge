@@ -216,8 +216,9 @@ cargo run -q -p yangforge-cli -- stream --schema fixtures/yang/real --schema fix
 
 Exit codes are 0 success, 1 usage/I/O/parse/compile, 2 findings at or above
 `--fail-on` or a blocked plan, 3 refused, and 4 a documented bound exceeded.
-`--json` is available on every command. `set --out` writes a canonical datastore
-manifest that `get` and `stream` read back.
+`parse`, `compile`, `tree`, `validate`, `diff`, `get`, `set`, and `stream` all
+accept `--json`; `--limit` caps their printed table rows. `set --out` writes a
+canonical datastore manifest that `get` and `stream` read back.
 
 ## Compose
 
