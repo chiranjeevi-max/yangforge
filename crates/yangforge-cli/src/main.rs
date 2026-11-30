@@ -363,17 +363,23 @@ fn dispatch(
             allowed_host,
             clock_manual,
             clock_rate,
-        } => cmd::serve::run(
-            bind,
-            port,
-            static_dir,
-            fixtures_root,
-            schema,
-            datastore,
-            allowed_host,
-            clock_manual,
-            clock_rate,
-        ),
+        } => {
+            check_max_bytes(&schema, max_bytes)?;
+            if let Some(datastore) = &datastore {
+                check_max_bytes(std::slice::from_ref(datastore), max_bytes)?;
+            }
+            cmd::serve::run(
+                bind,
+                port,
+                static_dir,
+                fixtures_root,
+                schema,
+                datastore,
+                allowed_host,
+                clock_manual,
+                clock_rate,
+            )
+        }
     }
 }
 
