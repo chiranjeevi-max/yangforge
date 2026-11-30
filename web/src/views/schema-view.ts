@@ -269,6 +269,10 @@ export function createSchemaView(context: ViewContext): View {
       ? `sampled ${String(stats.drawn)} of ${String(stats.visible)}`
       : lod;
     hudDrawn.textContent = `${String(stats.drawn)}/${String(stats.visible)}`;
+    host.root.dataset["drawn"] = String(stats.drawn);
+    host.root.dataset["visible"] = String(stats.visible);
+    host.root.dataset["inView"] = String(stats.inView);
+    host.root.dataset["strideDropped"] = String(stats.strideDropped);
     hudFrame.textContent = `${host.lastFrameMs().toFixed(2)} ms`;
     if (layout !== null && layout.visible > 0) {
       const state = store.getState();

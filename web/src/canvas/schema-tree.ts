@@ -90,6 +90,10 @@ export interface TreeLayout {
 export interface DrawStats {
   drawn: number;
   visible: number;
+  /** Nodes whose box fell inside the viewport before any stride drop. */
+  inView: number;
+  /** Nodes inside the viewport skipped by the draw-budget stride. */
+  strideDropped: number;
   labels: number;
   lod: "bands" | "marks" | "boxes" | "labels";
   sampled: boolean;
@@ -97,7 +101,16 @@ export interface DrawStats {
 }
 
 export function emptyStats(): DrawStats {
-  return { drawn: 0, visible: 0, labels: 0, lod: "labels", sampled: false, bands: 0 };
+  return {
+    drawn: 0,
+    visible: 0,
+    inView: 0,
+    strideDropped: 0,
+    labels: 0,
+    lod: "labels",
+    sampled: false,
+    bands: 0,
+  };
 }
 
 const FONT_10 = monoFont(10);
@@ -449,6 +462,8 @@ export function drawSchemaTree(
   stats.labels = 0;
   stats.sampled = false;
   stats.bands = 0;
+  stats.inView = 0;
+  stats.strideDropped = 0;
   stats.visible = layout.visible;
   const scale = camera.scale;
   const selected = selectedPath === null ? undefined : layout.byPath.get(selectedPath);
@@ -543,9 +558,11 @@ export function drawSchemaTree(
       if (screenY < -40 || screenY > height + 40) {
         continue;
       }
+      stats.inView += 1;
       const isSelected = id === selected;
       const isHovered = id === hovered;
       if (nodeStride > 1 && id % nodeStride !== 0 && !isSelected && !isHovered) {
+        stats.strideDropped += 1;
         continue;
       }
       stats.drawn += 1;

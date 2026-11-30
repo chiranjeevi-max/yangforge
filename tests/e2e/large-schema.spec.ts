@@ -96,15 +96,33 @@ test("a generated 7,100-node schema proves the crawl cap, the 4,000-node draw bu
         { timeout: 30_000 },
       )
       .not.toBe("0");
-    const text = (await lod.innerText()).replaceAll(",", "");
-    const match = /sampled (\d+) of (\d+)/.exec(text);
-    expect(match).not.toBeNull();
-    const drawn = Number.parseInt(match?.[1] ?? "0", 10);
-    const visible = Number.parseInt(match?.[2] ?? "0", 10);
-    expect(drawn).toBeGreaterThan(0);
-    expect(drawn).toBeLessThanOrEqual(4_000);
-    expect(drawn).toBeLessThan(visible);
-    expect(visible).toBeGreaterThan(6_000);
+    const surface = page.locator(".schema-canvas");
+    await expect
+      .poll(
+        async () =>
+          Number(await surface.getAttribute("data-in-view")),
+        { timeout: 30_000 },
+      )
+      .toBeGreaterThan(0);
+    const stats = await surface.evaluate((node) => ({
+      drawn: Number(node.getAttribute("data-drawn")),
+      inView: Number(node.getAttribute("data-in-view")),
+      strideDropped: Number(node.getAttribute("data-stride-dropped")),
+      visible: Number(node.getAttribute("data-visible")),
+    }));
+    const stride = Math.ceil(stats.visible / 4_000);
+    expect(stats.visible).toBeGreaterThan(6_000);
+    expect(stats.drawn).toBeGreaterThan(0);
+    expect(stats.drawn).toBeLessThanOrEqual(4_000);
+    expect(stats.drawn).toBeLessThan(stats.visible);
+    expect(stats.inView).toBeGreaterThan(0);
+    expect(stride).toBeGreaterThan(1);
+    // The frame budget must actually drop stride-sampled nodes inside the
+    // viewport, and the painter must account for every one it considered.
+    expect(stats.strideDropped).toBeGreaterThan(0);
+    expect(stats.drawn + stats.strideDropped).toBe(stats.inView);
+    expect(stats.drawn).toBeGreaterThanOrEqual(Math.floor(stats.inView / stride) - 2);
+    expect(stats.drawn).toBeLessThanOrEqual(Math.ceil(stats.inView / stride) + 2);
 
     await page.locator(".path-input").fill("/missing:node");
     await page.locator(".path-input").press("Enter");
