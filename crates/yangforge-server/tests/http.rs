@@ -397,6 +397,64 @@ async fn a_union_leafref_key_set_is_accepted_and_reported_unverifiable() {
 }
 
 #[tokio::test]
+async fn a_config_write_to_a_state_overlaid_leaf_is_visible_on_the_default_read() {
+    let test = test_app();
+    let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/index";
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/get",
+        json!({"path": path, "type": "ALL"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["notification"][0]["update"][0]["value"], json!(1));
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update": [{"path": path, "value": 2}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], json!(true));
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/get",
+        json!({"path": path, "type": "ALL"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["notification"][0]["update"][0]["value"],
+        json!(2),
+        "the default read must show the written configuration value: {body}"
+    );
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/get",
+        json!({"path": path, "type": "CONFIG"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["notification"][0]["update"][0]["value"], json!(2));
+
+    let (status, _, body) = post(
+        &test.app,
+        "/api/gnmi/get",
+        json!({"path": path, "type": "STATE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["notification"][0]["update"][0]["value"],
+        json!(1),
+        "the overlay remains the state reading: {body}"
+    );
+}
+
+#[tokio::test]
 async fn request_policy_refuses_foreign_hosts_origins_and_media_types() {
     let test = test_app();
     let (status, _, body) = call(
