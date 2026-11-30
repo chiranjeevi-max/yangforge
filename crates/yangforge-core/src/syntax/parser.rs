@@ -877,12 +877,10 @@ impl<'a> Parser<'a> {
     }
 
     fn record(&mut self, diagnostic: Diagnostic) {
-        if !self.diagnostics.push(diagnostic) {
-            self.fatal = true;
-        }
-        if self.diagnostics.is_full() {
-            self.fatal = true;
-        }
+        // The collector counts every diagnostic, retaining only the first
+        // `MAX_DIAGNOSTICS_PER_MODULE`; stopping at the cap would make the
+        // reported total the cap rather than the number of errors in the file.
+        let _ = self.diagnostics.push(diagnostic);
     }
 
     fn advance(&mut self) {

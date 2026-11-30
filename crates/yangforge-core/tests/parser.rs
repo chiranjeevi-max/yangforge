@@ -307,7 +307,7 @@ fn the_diagnostic_cap_is_recorded_as_truncated() {
     assert!(!report.is_ok());
     assert_eq!(report.diagnostics().len(), 200);
     assert!(report.diagnostics_report().truncated());
-    assert_eq!(report.diagnostics_report().total(), 200);
+    assert_eq!(report.diagnostics_report().total(), 250);
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! Diagnostic collection and the parse result.
 //!
 //! The collector caps retained diagnostics per module. Once the cap is reached
-//! it sets `truncated` and refuses further pushes; the parser stops at that
-//! point instead of continuing without a record.
+//! it sets `truncated`, keeps counting, and refuses to retain the excess, so
+//! `total` stays the exact number of diagnostics the parser produced.
 
 use crate::error::Diagnostic;
 use crate::syntax::ast::Module;

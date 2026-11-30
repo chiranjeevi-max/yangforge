@@ -256,7 +256,7 @@ rejection, and one export.
 
 Every diagnostic carries the byte offset, end offset, 1-based line, and 1-based
 column. At most 200 diagnostics are retained per module; `truncated` and the
-observed total are reported.
+exact total the parser produced are reported.
 
 ## Corpus
 
