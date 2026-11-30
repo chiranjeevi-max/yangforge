@@ -1,6 +1,6 @@
 //! Manifest parsing and validation.
 
-use crate::json::{JsonError, JsonValue, parse};
+use crate::json::{JsonError, JsonKind, JsonValue, parse};
 use crate::schema::Schema;
 use crate::schema::node::NodeKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -490,12 +490,30 @@ fn parse_constraint(
         }
     }
     if let Some(canonical) = value.get("canonical") {
-        constraint.canonical = canonical.as_str() == Some("true");
+        constraint.canonical = parse_flag(table, field, "canonical", canonical)?;
     }
     if let Some(unicast) = value.get("unicast") {
-        constraint.unicast = unicast.as_str() == Some("true");
+        constraint.unicast = parse_flag(table, field, "unicast", unicast)?;
     }
     Ok(constraint)
+}
+
+fn parse_flag(
+    table: &str,
+    field: &str,
+    name: &str,
+    value: &JsonValue,
+) -> Result<bool, BindingError> {
+    match &value.kind {
+        JsonKind::Bool(flag) => Ok(*flag),
+        JsonKind::String(text) if text == "true" => Ok(true),
+        JsonKind::String(text) if text == "false" => Ok(false),
+        _ => Err(BindingError::new(
+            table,
+            &format!("/constraints/{field}/{name}"),
+            format!("`{name}` must be a boolean"),
+        )),
+    }
 }
 
 fn string(value: &JsonValue, name: &str, pointer: &str) -> Result<String, BindingError> {
@@ -640,7 +658,7 @@ pub fn binding_json(binding: &Binding) -> Result<String, BindingError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FORMAT, RefKind, parse_binding};
+    use super::{FORMAT, RefKind, binding_json, parse_binding};
 
     const MANIFEST: &str = r#"{
       "format": "yangforge.binding.v1",
@@ -670,6 +688,33 @@ mod tests {
             Some("68..9216")
         );
         assert_eq!(binding.rank, 10);
+    }
+
+    #[test]
+    fn a_json_boolean_constraint_survives_a_round_trip() {
+        let manifest = MANIFEST.replace(
+            "\"constraints\": {\"mtu\": {\"range\": \"68..9216\"}}",
+            "\"constraints\": {\"name\": {\"kind\": \"mac\", \"canonical\": true, \"unicast\": true}}",
+        );
+        let parsed = parse_binding(manifest.as_bytes()).expect("parse");
+        let constraint = parsed.constraints.get("name").expect("constraint");
+        assert!(constraint.canonical);
+        assert!(constraint.unicast);
+        let rendered = binding_json(&parsed).expect("render");
+        let reparsed = parse_binding(rendered.as_bytes()).expect("reparse");
+        let constraint = reparsed.constraints.get("name").expect("constraint");
+        assert!(constraint.canonical);
+        assert!(constraint.unicast);
+    }
+
+    #[test]
+    fn a_constraint_flag_rejects_a_non_boolean() {
+        let manifest = MANIFEST.replace(
+            "\"constraints\": {\"mtu\": {\"range\": \"68..9216\"}}",
+            "\"constraints\": {\"mtu\": {\"range\": \"68..9216\", \"canonical\": 1}}",
+        );
+        let error = parse_binding(manifest.as_bytes()).expect_err("flag type");
+        assert!(error.message.contains("canonical"), "{}", error.message);
     }
 
     #[test]
