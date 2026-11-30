@@ -273,6 +273,54 @@ fn the_process_holds_at_most_64_subscriptions() {
 }
 
 #[test]
+fn a_counter_samples_from_the_clock_start_not_the_epoch() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (status, body) = subscribe(
+            &test.app,
+            json!({"subscription": [{
+                "path": "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/speed",
+                "mode": "SAMPLE",
+                "sample_interval": "100ms"
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["subscription"].as_str().expect("id").to_string();
+        let (status, _) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 300})).await;
+        assert_eq!(status, StatusCode::OK);
+        let response = events_request(&test.app, &id, None).await;
+        let text = collect_events(response, 4).await;
+        let mut sync = None;
+        let mut samples = Vec::new();
+        for line in text.lines().filter_map(|line| line.strip_prefix("data: ")) {
+            let event: Value = serde_json::from_str(line).expect("event json");
+            let value = event["value"].as_u64();
+            match event["reason"].as_str() {
+                Some("sync") => sync = value,
+                Some("sample") => {
+                    if let Some(value) = value {
+                        samples.push(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            sync,
+            Some(100_000),
+            "the counter starts at its base: {text}"
+        );
+        assert_eq!(
+            samples,
+            vec![110_000, 120_000, 130_000],
+            "one sample per 100 ms of clock time: {text}"
+        );
+    });
+}
+
+#[test]
 fn a_missing_subscription_answers_404() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {

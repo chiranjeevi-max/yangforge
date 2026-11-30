@@ -275,6 +275,14 @@ fn elapsed_ms(now_ns: u64) -> u64 {
     now_ns.saturating_sub(yangforge_core::gnmi::START_NS) / 1_000_000
 }
 
+/// The telemetry ordinal: whole 10 ms ticks since the simulated clock start.
+///
+/// The fixture's `base`, `step`, and `max` describe a counter over the run, so
+/// the absolute epoch tick would saturate it on the first sample.
+fn telemetry_ordinal(now_ns: u64) -> u64 {
+    now_ns.saturating_sub(yangforge_core::gnmi::START_NS) / yangforge_core::gnmi::TICK_NS
+}
+
 fn current_bytes(
     schema: &yangforge_core::Schema,
     datastore: &Datastore,
@@ -284,10 +292,7 @@ fn current_bytes(
     path: &ValidatedPath,
 ) -> usize {
     if let Some(point) = telemetry.get(&path.canonical) {
-        return point
-            .sample(now / yangforge_core::gnmi::TICK_NS)
-            .to_string()
-            .len();
+        return point.sample(telemetry_ordinal(now)).to_string().len();
     }
     let Ok(notifications) = get(
         schema,
@@ -322,7 +327,7 @@ fn current_events(
 ) -> Vec<(String, Option<Vec<Rendered>>)> {
     let schema = &generation.compiled.schema;
     if let Some(point) = telemetry.get(&path.canonical) {
-        let sample = point.sample(now / yangforge_core::gnmi::TICK_NS);
+        let sample = point.sample(telemetry_ordinal(now));
         let rendered = if let Ok(value) = i64::try_from(sample) {
             Rendered::Number(i128::from(value))
         } else {
