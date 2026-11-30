@@ -527,12 +527,14 @@ pub fn get(
             ReadType::All | ReadType::State | ReadType::Operational
         ) {
             for (key, entry) in state.matching(&prefix) {
-                // `ALL` is the union of configuration and state. A path the
-                // configuration datastore holds is configuration data even
-                // when the fixture overlays a reading for it, so the write is
-                // the value a default read reports; `STATE` still shows the
-                // overlay.
-                if read_type == ReadType::All && updates.contains_key(key) {
+                // `ALL` is the union of configuration and state. A value the
+                // configuration datastore actually stores is configuration
+                // data even when the fixture overlays a reading for it, so the
+                // write is the value a default read reports. A read-time
+                // default is not a stored write and must not mask the overlay.
+                if read_type == ReadType::All
+                    && updates.get(key).is_some_and(|update| !update.defaulted)
+                {
                     continue;
                 }
                 add_update(schema, &mut updates, key, entry, false);

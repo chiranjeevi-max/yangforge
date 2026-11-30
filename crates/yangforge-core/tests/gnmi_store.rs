@@ -9,7 +9,7 @@ use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project;
 use yangforge_core::gnmi::{
     Clock, Datastore, Encoding, Mode, PathSubscription, ReadType, SetRequest, SetUpdate, SetValue,
-    SubscribeRequest, Telemetry, TelemetryKind, apply, from_instance, get, parse_path,
+    StoreValue, SubscribeRequest, Telemetry, TelemetryKind, apply, from_instance, get, parse_path,
     validate_request,
 };
 use yangforge_core::{CompileOptions, LoadUnit, Schema, compile};
@@ -597,6 +597,73 @@ fn the_clock_and_telemetry_are_closed_form() {
     assert_eq!(telemetry.sample(1), 12);
     assert_eq!(telemetry.sample(2), 14);
     assert_eq!(telemetry.sample(3), 12);
+}
+
+#[test]
+fn a_default_does_not_mask_a_state_overlay_on_an_all_read() {
+    let schema = sonic_schema();
+    let stage = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/stage";
+    let mut config = store();
+    assert_eq!(
+        config.remove_subtree(stage),
+        1,
+        "the clean snapshot holds an explicit stage to remove"
+    );
+    let mut state = Datastore::new();
+    state
+        .insert_path(
+            &schema,
+            stage,
+            StoreValue::Scalar("EGRESS".to_string()),
+            true,
+        )
+        .expect("state entry");
+    let path = parse_path(stage).expect("path");
+    let read = |read_type| {
+        get(
+            &schema,
+            &config,
+            &state,
+            std::slice::from_ref(&path),
+            read_type,
+            0,
+        )
+        .expect("get")
+    };
+    let all = read(ReadType::All);
+    let update = all
+        .first()
+        .and_then(|notification| notification.updates.first())
+        .expect("ALL update");
+    assert_eq!(
+        update.values.first().map(|value| value.display()),
+        Some("EGRESS".to_string()),
+        "a default must lose to the state overlay on an ALL read"
+    );
+    assert!(!update.defaulted, "the overlay value is not a default");
+
+    let config_read = read(ReadType::Config);
+    let update = config_read
+        .first()
+        .and_then(|notification| notification.updates.first())
+        .expect("CONFIG update");
+    assert_eq!(
+        update.values.first().map(|value| value.display()),
+        Some("INGRESS".to_string()),
+        "CONFIG still reports the schema default"
+    );
+    assert!(update.defaulted);
+
+    let state_read = read(ReadType::State);
+    let update = state_read
+        .first()
+        .and_then(|notification| notification.updates.first())
+        .expect("STATE update");
+    assert_eq!(
+        update.values.first().map(|value| value.display()),
+        Some("EGRESS".to_string()),
+        "STATE reports the overlay"
+    );
 }
 
 #[test]
