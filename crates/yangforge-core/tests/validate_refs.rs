@@ -209,6 +209,7 @@ module container-probe {
       leaf name { type string; }
       container sub {
         must "nested = '9100'";
+        when "nested = '9100'";
         leaf nested { type string; }
       }
     }
@@ -271,7 +272,18 @@ module container-probe {
         "the container inside the list must be evaluated: {}",
         report.to_json()
     );
-    assert_eq!(report.summary.error, 2, "{}", report.to_json());
+    assert!(
+        report.findings().iter().any(|finding| {
+            finding.class == FindingClass::WhenViolation
+                && finding
+                    .schema_path
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with("/ROWS/sub"))
+        }),
+        "a container when inside the list must be evaluated: {}",
+        report.to_json()
+    );
+    assert_eq!(report.summary.error, 3, "{}", report.to_json());
 }
 
 #[test]
