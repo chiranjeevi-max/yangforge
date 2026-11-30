@@ -275,6 +275,65 @@ module container-probe {
 }
 
 #[test]
+fn a_container_must_above_a_bound_list_is_not_skipped_without_one_below() {
+    let text = r#"
+module above-probe {
+  yang-version 1.1;
+  namespace "urn:above-probe";
+  prefix ap;
+  container probe {
+    must "ROWS/name = 'never'";
+    list ROWS {
+      key "name";
+      leaf name { type string; }
+      leaf text { type string; }
+    }
+  }
+}
+"#;
+    let schema = match compile(
+        &[LoadUnit {
+            filename: "above-probe.yang".to_string(),
+            text: text.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(compiled) => compiled.schema,
+        Err(error) => panic!("compile: {error}"),
+    };
+    let binding = Binding {
+        format: FORMAT.to_string(),
+        module: "above-probe".to_string(),
+        table: "ROWS".to_string(),
+        schema_path: "/above-probe:probe/ROWS".to_string(),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: BTreeMap::new(),
+        },
+        fields: [("text".to_string(), "text".to_string())]
+            .into_iter()
+            .collect(),
+        constraints: BTreeMap::<String, ConstraintSpec>::new(),
+        refs: Vec::new(),
+        rank: 10,
+    };
+    let bindings = BindingSet::new(vec![binding]).expect("bindings");
+    let text = r#"{"ROWS": {"r1": {"text": "x"}}}"#;
+    let projected = project("config_db.json", text.as_bytes(), &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert!(
+        report.findings().iter().any(|finding| {
+            finding.class == FindingClass::MustViolation
+                && finding.schema_path.as_deref() == Some("/ap:probe")
+        }),
+        "the container above the list must be evaluated without a constrained container below it: {}",
+        report.to_json()
+    );
+    assert_eq!(report.summary.error, 1, "{}", report.to_json());
+}
+
+#[test]
 fn supported_must_and_when_are_evaluated_and_unsupported_ancestors_are_reported() {
     let schema = compile_probe();
     let bindings = BindingSet::new(vec![probe_binding()]).expect("bindings");

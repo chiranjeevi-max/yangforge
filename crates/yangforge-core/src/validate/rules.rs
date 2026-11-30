@@ -268,7 +268,7 @@ fn validate_binding(
                 module: module.as_deref(),
                 field: None,
                 value: None,
-                containers: &containers,
+                containers: Some(&containers),
             };
             check.run();
         }
@@ -368,7 +368,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
             module: site.module,
             field: Some(site.field),
             value: Some(site.value),
-            containers: &[],
+            containers: None,
         };
         check.run();
     }
@@ -414,9 +414,9 @@ struct XPathCheck<'a> {
     field: Option<&'a str>,
     value: Option<&'a str>,
     /// Containers below a bound list whose own constraints are checked once
-    /// per row; empty for a leaf site, whose container constraints are checked
+    /// per row. `None` for a leaf site, whose container constraints are checked
     /// by the row's pass.
-    containers: &'a [u32],
+    containers: Option<&'a [u32]>,
 }
 
 impl XPathCheck<'_> {
@@ -442,7 +442,7 @@ impl XPathCheck<'_> {
             }
         }
         let containers = self.containers;
-        if !containers.is_empty() {
+        if let Some(containers) = containers {
             for &container in containers {
                 let constraints = self
                     .schema
