@@ -1073,6 +1073,35 @@ dialog::backdrop {
   background: var(--bg);
 }
 
+.table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The sticky key column stays opaque so scrolled cells never show through. */
+.data-table .col-sticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+}
+
+.data-table thead .col-sticky {
+  z-index: 3;
+  background: var(--panel-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .data-table tbody tr:hover .col-sticky {
+    background: var(--panel-2);
+  }
+}
+
+.data-table tbody tr[aria-selected="true"] .col-sticky {
+  background: var(--accent-soft-solid);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;

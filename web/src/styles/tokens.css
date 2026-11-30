@@ -28,6 +28,8 @@
   --accent: #d2794a;
   --accent-ink: #170b06;
   --accent-soft: rgb(210 121 74 / 10%);
+  /* accent-soft over --bg, used where a sticky cell needs an opaque fill. */
+  --accent-soft-solid: #1e1714;
   --accent-line: rgb(210 121 74 / 44%);
   --cool: #7f8b92;
 

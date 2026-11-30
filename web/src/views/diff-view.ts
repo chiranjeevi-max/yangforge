@@ -113,7 +113,7 @@ export function createDiffView(context: ViewContext): View {
       { label: "op", width: "44px" },
       { label: "phase", width: "76px" },
       { label: "table", width: "132px" },
-      { label: "key", width: "25%" },
+      { label: "key", width: "25%", sticky: true },
       { label: "reason", width: "38%" },
     ],
   });

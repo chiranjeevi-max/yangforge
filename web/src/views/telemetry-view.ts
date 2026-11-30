@@ -217,7 +217,7 @@ export function createTelemetryView(context: ViewContext): View {
       { label: "seq", width: "58px", align: "right" },
       { label: "time", width: "104px" },
       { label: "op", width: "56px" },
-      { label: "path", width: "34%" },
+      { label: "path", width: "34%", sticky: true },
       { label: "value", width: "18%" },
       { label: "previous", width: "18%" },
       { label: "reason", width: "72px" },

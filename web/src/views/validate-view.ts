@@ -112,7 +112,7 @@ export function createValidateView(context: ViewContext): View {
     columns: [
       { label: "sev", width: "64px" },
       { label: "class", width: "140px" },
-      { label: "pointer", width: "34%" },
+      { label: "pointer", width: "34%", sticky: true },
       { label: "subject", width: "22%" },
       { label: "source", width: "68px" },
       { label: "line", width: "64px", align: "right" },

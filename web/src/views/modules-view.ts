@@ -123,7 +123,7 @@ export function createModulesView(context: ViewContext): View {
     empty: "no modules match this filter",
     className: "module-table-scroll",
     columns: [
-      { label: "module", width: "28%" },
+      { label: "module", width: "28%", sticky: true },
       { label: "revision", width: "104px" },
       { label: "prefix", width: "120px" },
       { label: "vendor", width: "108px" },

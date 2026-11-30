@@ -187,3 +187,54 @@ test("VF-03: the closed inspector is inert at 1024 as well", async ({
   }
 });
 
+test("VF-04: wide tables scroll from the keyboard and pin their key column", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "the narrow table overflow is a mobile case");
+  await page.goto("/#/validate");
+  await expect(page.locator(".validate-view .finding-row").first()).toBeVisible();
+
+  const wrapper = page.locator(".findings-table-scroll");
+  await expect(wrapper).toHaveAttribute("tabindex", "0");
+  await page.waitForTimeout(250);
+  const initial = await page.evaluate(() => {
+    const node = document.querySelector(".findings-table-scroll");
+    const cell = node?.querySelector(".finding-row td:nth-child(3)");
+    return {
+      position: cell === null || cell === undefined ? "" : getComputedStyle(cell).position,
+      overflowing: node !== null && node.scrollWidth > node.clientWidth,
+      left: node?.scrollLeft ?? 0,
+      top: node?.scrollTop ?? 0,
+    };
+  });
+  expect(initial.position).toBe("sticky");
+  expect(initial.overflowing).toBe(true);
+
+  await wrapper.focus();
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("ArrowRight");
+  }
+  const after = await page.evaluate(() => {
+    const node = document.querySelector(".findings-table-scroll");
+    const cell = node?.querySelector(".finding-row td:nth-child(3)");
+    if (node === null || node === undefined || cell === null || cell === undefined) {
+      return null;
+    }
+    return {
+      left: node.scrollLeft,
+      pinned: cell.getBoundingClientRect().x - node.getBoundingClientRect().x,
+    };
+  });
+  expect(after).not.toBeNull();
+  expect(after?.left ?? 0).toBeGreaterThan(initial.left);
+  expect(Math.abs(after?.pinned ?? -1)).toBeLessThanOrEqual(1);
+
+  await page.keyboard.press("PageDown");
+  const scrolledTop = await page.evaluate(
+    () => document.querySelector(".findings-table-scroll")?.scrollTop ?? 0,
+  );
+  expect(scrolledTop).toBeGreaterThan(initial.top);
+});
+
+
