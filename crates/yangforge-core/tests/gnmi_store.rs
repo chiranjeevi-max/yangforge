@@ -286,3 +286,46 @@ fn the_clock_and_telemetry_are_closed_form() {
     assert_eq!(telemetry.sample(2), 14);
     assert_eq!(telemetry.sample(3), 12);
 }
+
+#[test]
+fn defaults_are_not_materialised_under_an_absent_list_entry() {
+    let schema = sonic_schema();
+    let store = store();
+    let leaf_path =
+        parse_path("sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=NOPE]/stage")
+            .expect("path");
+    let notifications = get(
+        &schema,
+        &store,
+        &Datastore::new(),
+        &[leaf_path],
+        ReadType::Config,
+        0,
+    )
+    .expect("get");
+    assert!(
+        notifications
+            .first()
+            .is_some_and(|notification| notification.updates.is_empty()),
+        "an absent list entry must not carry a default"
+    );
+
+    let wildcard =
+        parse_path("sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=NOPE]/*")
+            .expect("path");
+    let notifications = get(
+        &schema,
+        &store,
+        &Datastore::new(),
+        &[wildcard],
+        ReadType::Config,
+        0,
+    )
+    .expect("get");
+    assert!(
+        notifications
+            .first()
+            .is_some_and(|notification| notification.updates.is_empty()),
+        "a wildcard under an absent list entry must not fabricate defaults"
+    );
+}

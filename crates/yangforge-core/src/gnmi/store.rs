@@ -566,6 +566,12 @@ fn materialize_defaults(
         // keyless path would report a value at a path that does not exist.
         return;
     }
+    if let Some(entry) = list_entry_prefix(schema, resolved)
+        && config.matching(&entry).is_empty()
+    {
+        // A default exists only when its containing list entry exists.
+        return;
+    }
     if matches!(schema.kind(node), Some(NodeKind::Leaf | NodeKind::LeafList)) {
         if !config.matching(prefix).is_empty() {
             return;
@@ -619,6 +625,36 @@ fn materialize_defaults(
             },
         );
     }
+}
+
+fn list_entry_prefix(schema: &Schema, resolved: &ResolvedPath) -> Option<String> {
+    let index = resolved.elems.iter().rposition(|elem| {
+        schema.kind(elem.node) == Some(NodeKind::List) && !elem.keys.is_empty()
+    })?;
+    let mut out = String::new();
+    if let Some(origin) = &resolved.origin {
+        out.push_str(origin);
+        out.push(':');
+    }
+    for elem in resolved.elems.get(..=index)? {
+        if matches!(
+            schema.kind(elem.node),
+            Some(NodeKind::Choice | NodeKind::Case)
+        ) {
+            continue;
+        }
+        let name = schema.name(elem.node).unwrap_or("");
+        out.push('/');
+        out.push_str(name);
+        for key in &elem.keys {
+            out.push('[');
+            out.push_str(&key.key);
+            out.push('=');
+            out.push_str(&crate::gnmi::path::escape_key_value(&key.value));
+            out.push(']');
+        }
+    }
+    Some(out)
 }
 
 fn resolve_error(error: &ResolveError, pointer: &str) -> GetError {
