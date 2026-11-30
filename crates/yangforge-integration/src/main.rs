@@ -822,8 +822,8 @@ impl Runner {
             response.status == 200
                 && error == Some(22)
                 && warning == Some(2)
-                && unverifiable == Some(5)
-                && total == Some(29)
+                && unverifiable == Some(17)
+                && total == Some(41)
                 && !run_id.is_empty(),
             &format!(
                 "status {} error {error:?} warning {warning:?} unverifiable {unverifiable:?} total {total:?}",
@@ -1232,7 +1232,7 @@ impl Runner {
         let attachment = response.headers.contains_key("content-disposition");
         self.check(
             "export attachment",
-            response.status == 200 && total == Some(29) && exported == Some(29) && attachment,
+            response.status == 200 && total == Some(41) && exported == Some(41) && attachment,
             &format!(
                 "status {} total {total:?} exported {exported:?} attachment {attachment}",
                 response.status

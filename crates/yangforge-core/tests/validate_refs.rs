@@ -21,6 +21,7 @@ module probe {
   container probe {
     list ROWS {
       key "name";
+      must "name != 'bad'";
       leaf name { type string; }
       leaf text { type string { pattern '\p{L}+'; } }
       leaf limited { type string; must "deref(../name)"; }
@@ -241,6 +242,18 @@ fn supported_must_and_when_are_evaluated_and_unsupported_ancestors_are_reported(
         report.to_json()
     );
     assert_eq!(report.summary.error, 3, "{}", report.to_json());
+
+    let list_text = r#"{"ROWS": {"bad": {"enabled": "true", "detail": "x", "level": "5"}}}"#;
+    let list_projected =
+        project("config_db.json", list_text.as_bytes(), &bindings).expect("project");
+    let list_report = validate(&schema, &bindings, &list_projected, false);
+    assert!(
+        list_report.findings().iter().any(|finding| {
+            finding.class == FindingClass::MustViolation && finding.pointer == "/ROWS/bad"
+        }),
+        "{}",
+        list_report.to_json()
+    );
 
     let ok_text = r#"{"ROWS": {"r2": {"enabled": "true", "detail": "x", "level": "5"}}}"#;
     let ok_projected = project("config_db.json", ok_text.as_bytes(), &bindings).expect("project");

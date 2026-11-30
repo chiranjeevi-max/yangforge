@@ -262,6 +262,23 @@ fn validate_binding(
                 }
             }
         }
+        {
+            let mut check = XPathCheck {
+                schema,
+                xpath,
+                findings,
+                text,
+                table: &binding.table,
+                key: &row.key_text,
+                pointer: &row.pointer,
+                span: row.span,
+                node: list,
+                module: module.as_deref(),
+                field: None,
+                value: None,
+            };
+            check.run();
+        }
         for reference in &binding.refs {
             check_reference(
                 schema,
@@ -358,8 +375,8 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
             span: site.span,
             node: site.node,
             module: site.module,
-            field: site.field,
-            value: site.value,
+            field: Some(site.field),
+            value: Some(site.value),
         };
         check.run();
     }
@@ -402,8 +419,8 @@ struct XPathCheck<'a> {
     span: Span,
     node: u32,
     module: Option<&'a str>,
-    field: &'a str,
-    value: &'a str,
+    field: Option<&'a str>,
+    value: Option<&'a str>,
 }
 
 impl XPathCheck<'_> {
@@ -463,7 +480,7 @@ impl XPathCheck<'_> {
             self.push_unsupported(constraint_node, constraint, &reason);
             return;
         }
-        let Some(context) = xpath.node_for(self.table, self.key, constraint_node, Some(self.value))
+        let Some(context) = xpath.node_for(self.table, self.key, constraint_node, self.value)
         else {
             self.push_unsupported(
                 constraint_node,
@@ -493,8 +510,8 @@ impl XPathCheck<'_> {
                 pointer: self.pointer.to_string(),
                 table: self.table,
                 key: self.key,
-                field: Some(self.field),
-                value: Some(self.value.to_string()),
+                field: self.field,
+                value: self.value.map(str::to_string),
                 schema_path: Some(self.schema.display_path(constraint_node)),
                 module: self.module.map(str::to_string),
                 span: self.span,
@@ -517,8 +534,8 @@ impl XPathCheck<'_> {
                 pointer: self.pointer.to_string(),
                 table: self.table,
                 key: self.key,
-                field: Some(self.field),
-                value: Some(self.value.to_string()),
+                field: self.field,
+                value: self.value.map(str::to_string),
                 schema_path: Some(self.schema.display_path(constraint_node)),
                 module: self.module.map(str::to_string),
                 span: self.span,

@@ -116,8 +116,8 @@ fn a_clean_sonic_snapshot_has_no_errors_but_reports_the_case_when() {
     let report = validate_text(CLEAN);
     assert_eq!(report.summary.error, 0, "{}", report.to_json());
     assert_eq!(report.summary.warning, 0, "{}", report.to_json());
-    assert_eq!(report.summary.unverifiable, 2, "{}", report.to_json());
-    assert_eq!(report.by_class.get("xpath_unsupported"), Some(&2));
+    assert_eq!(report.summary.unverifiable, 4, "{}", report.to_json());
+    assert_eq!(report.by_class.get("xpath_unsupported"), Some(&4));
     assert_eq!(report.coverage.tables_mapped, 6);
 }
 

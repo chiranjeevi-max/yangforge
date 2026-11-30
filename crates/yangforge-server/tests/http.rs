@@ -201,8 +201,8 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["summary"]["error"], json!(0));
-    assert_eq!(body["summary"]["unverifiable"], json!(2));
-    assert_eq!(body["findings_total"], json!(2));
+    assert_eq!(body["summary"]["unverifiable"], json!(4));
+    assert_eq!(body["findings_total"], json!(4));
 
     let (status, _, body) = post(
         &test.app,
@@ -213,8 +213,8 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["summary"]["error"], json!(22));
     assert_eq!(body["summary"]["warning"], json!(2));
-    assert_eq!(body["summary"]["unverifiable"], json!(5));
-    assert_eq!(body["findings_total"], json!(29));
+    assert_eq!(body["summary"]["unverifiable"], json!(17));
+    assert_eq!(body["findings_total"], json!(41));
     assert_eq!(body["coverage"]["tables_mapped"], json!(7));
     assert_eq!(body["coverage"]["rows_skipped"], json!(2));
     let run = body["run_id"].as_str().expect("run id").to_string();
@@ -227,7 +227,7 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"], json!(22));
     assert_eq!(body["findings"].as_array().map(Vec::len), Some(5));
-    assert_eq!(body["findings_total"], json!(29));
+    assert_eq!(body["findings_total"], json!(41));
 
     let (status, _, body) = post(
         &test.app,
@@ -451,8 +451,8 @@ async fn export_limits_rows_and_sets_an_attachment() {
     let (status, headers, body) = get(&test.app, "/api/export?view=findings&format=json").await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers.get(header::CONTENT_DISPOSITION).is_some());
-    assert_eq!(body["total"], json!(29));
-    assert_eq!(body["exported"], json!(29));
+    assert_eq!(body["total"], json!(41));
+    assert_eq!(body["exported"], json!(41));
     assert_eq!(body["truncated"], json!(false));
     let (status, headers, _) = get(&test.app, "/api/export?view=findings&format=markdown").await;
     assert_eq!(status, StatusCode::OK);
