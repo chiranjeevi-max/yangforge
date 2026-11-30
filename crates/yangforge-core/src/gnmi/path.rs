@@ -760,6 +760,16 @@ mod tests {
         });
         assert_eq!(decoded.ok().flatten().as_deref(), Some("10/8"));
         assert_eq!(escape_key_value("10/8"), "10%2F8");
+        // `=` and `:` are literal value bytes; only `%`, `/`, `[`, and `]`
+        // need encoding. Round-tripping a key with `=` must not change it.
+        assert_eq!(escape_key_value("a=b"), "a=b");
+        let path = parse_path("/a[k=a=b]").expect("path");
+        assert_eq!(
+            path.elems
+                .first()
+                .and_then(|elem| elem.keys.first().map(|key| key.value.as_str())),
+            Some("a=b")
+        );
     }
 
     #[test]
