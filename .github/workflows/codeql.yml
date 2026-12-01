@@ -16,6 +16,7 @@ permissions:
 jobs:
   analyze:
     name: Analyze Rust
+    if: ${{ !github.event.repository.private || vars.CODEQL_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
