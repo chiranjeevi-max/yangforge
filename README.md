@@ -1,18 +1,14 @@
-# YangForge
+# ![YangForge — SONiC configuration workbench](docs/images/yangforge-hero.png)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="web/public/assets/yangforge-mark-dark.png">
   <img src="web/public/assets/yangforge-mark-light.png" width="48" height="48" alt="YangForge Schema fork mark" align="right">
 </picture>
 
-YangForge is a local workbench for reviewing SONiC configuration snapshots.
-It compiles YANG 1.1, shows the value and constraint behind a validation
-finding, and orders changes between two snapshots by dependency. A gNMI
-simulator lets you inspect data and replay telemetry on a manual clock.
-
-[![Schema canvas filtered to sonic-port, with the selected mtu leaf and its declared range in the inspector](docs/images/schema-inspector.webp)](docs/images/schema-inspector.webp?raw=true)
-
-*The selected `mtu` leaf shows its type, range, and source in the model.*
+YangForge compiles YANG 1.1 and validates SONiC configuration snapshots locally.
+It shows the value and constraint behind a validation finding and orders
+changes between snapshots by dependency. Its gNMI simulator lets you inspect
+data and replay telemetry on a manual clock.
 
 ## Quick start
 
@@ -30,6 +26,13 @@ OpenConfig modules and the `clean.json` snapshot.
 The compiler resolves imports and submodules, expands groupings and augments,
 and follows leafrefs. The **modules** view shows each module’s source,
 revision, license, and compile diagnostics.
+
+In **schema**, select `sonic-port` and enter `/port:sonic-port/PORT/PORT_LIST/mtu`
+in the path field. Press `Enter` to select the leaf shown below.
+
+[![Schema canvas filtered to sonic-port, with the selected mtu leaf and its declared range in the inspector](docs/images/schema-inspector.webp)](docs/images/schema-inspector.webp?raw=true)
+
+*The selected `mtu` leaf shows its type, range, and source in the model.*
 
 ## Follow a validation finding
 
@@ -135,6 +138,8 @@ fixture, web, and Docker Compose checks.
   upstream terms, and checksums.
 
 ## License
+
+Copyright 2026 Chiranjeevi Uddanti
 
 YangForge’s original work is licensed under the [Apache License 2.0](LICENSE).
 Vendored YANG modules retain the terms in the [fixture provenance](fixtures/yang/PROVENANCE.md).
