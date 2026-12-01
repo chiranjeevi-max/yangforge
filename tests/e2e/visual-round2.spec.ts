@@ -63,13 +63,14 @@ test("VF-02: selection reveals the details sheet with its actions", async ({
   await page.locator(".validate-view .finding-row").first().click();
   const inspector = page.locator(".inspector");
   await expect(inspector).toHaveClass(/open/);
-  await expect
-    .poll(async () => (await inspector.boundingBox())?.y ?? 0)
-    .toBeLessThan(385);
+  await inspector.evaluate(async (sheet) => {
+    await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
+  });
   const box = await inspector.boundingBox();
   expect(box).not.toBeNull();
   expect(box?.width ?? 0).toBeGreaterThan(370);
   expect(box?.y ?? 0).toBeGreaterThan(300);
+  expect(box?.y ?? 0).toBeLessThan(385);
   expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(820);
   await expect(page.locator(".inspector-sheet-head")).toBeVisible();
   await expect(page.locator(".inspector-sheet-head")).toContainText("details");
