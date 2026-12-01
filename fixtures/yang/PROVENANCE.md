@@ -20,9 +20,11 @@ the Simplified BSD License grant in their text. They are not edited here.
 `sonic/*.yang` are copies from
 [sonic-net/sonic-buildimage](https://github.com/sonic-net/sonic-buildimage) at
 commit `97d70e3e8b388956c6160f647304cd72090e198e`, under
-`src/sonic-yang-models/yang-models/`. The modules are published under the
-Apache License 2.0; the repository's `LICENSE` applies. The set is the seven
-tables the binding manifests cover plus their import closure
+`src/sonic-yang-models/yang-models/`. The package uses the
+[Apache License 2.0](LICENSE-APACHE-2.0) and carries the notice
+`Copyright 2019 Microsoft, Inc`. See the [upstream package license](https://github.com/sonic-net/sonic-buildimage/blob/97d70e3e8b388956c6160f647304cd72090e198e/src/sonic-yang-models/LICENSE).
+
+The set covers the seven tables in the binding manifests and their import closure
 (`sonic-types`, `sonic-extension`, `sonic-vrf`, `sonic-bgp-common`,
 `sonic-bgp-peergroup`, `sonic-route-map`, `sonic-loopback-interface`,
 `sonic-routing-policy-sets`).
@@ -70,10 +72,10 @@ file.
 [openconfig/public](https://github.com/openconfig/public) tag `v1.0.0`, commit
 `f04dff4e782f9795da6e06323353c44000853a07`, under `release/models/`.
 `iana-if-type.yang` comes from the same tag's `third_party/ietf/` directory.
-The OpenConfig modules are published under the Apache License 2.0; the IANA
-module carries the IETF Trust Legal Provisions notice. The files are not
-edited. `openconfig-interfaces` and `openconfig-vlan` are the two models the
-schema tests exercise; the remaining files are their import closure.
+The OpenConfig modules use the [Apache License 2.0](LICENSE-APACHE-2.0). The
+IANA module carries the IETF Trust Legal Provisions notice. The files match the
+pinned source. The schema tests exercise `openconfig-interfaces` and
+`openconfig-vlan`. The remaining files are their import closure.
 
 | File | SHA-256 |
 |---|---|
