@@ -160,3 +160,34 @@ test("the painter writes the reusable stats object without allocating a result",
   assert.ok(stats.labels >= 1);
   assert.ok(calls.some(([name]) => name === "fillRect"));
 });
+
+test("schema connectors meet both node borders after panning and zooming", () => {
+  const listPath = "/port:sonic-port/PORT/PORT_LIST";
+  const layout = buildSchemaLayout(
+    tree(),
+    new Set(["/port:sonic-port", "/port:sonic-port/PORT", listPath]),
+    { module: null, kind: null },
+    measure,
+  );
+  const paths = [];
+  const boxes = [];
+  const ctx = {
+    beginPath() {},
+    moveTo(x, y) { paths.push([[x, y]]); },
+    lineTo(x, y) { paths.at(-1).push([x, y]); },
+    stroke() {},
+    fillRect() {},
+    strokeRect(x, y, width, height) { boxes.push({ x, y, width, height }); },
+    fillText() {},
+  };
+
+  drawSchemaTree(ctx, 1200, 800, layout, { x: 37, y: 31, scale: 1.3 }, null, null, emptyStats());
+
+  const listId = layout.byPath.get(listPath);
+  const mtuId = layout.byPath.get(listPath + "/mtu");
+  const list = boxes[listId];
+  const mtu = boxes[mtuId];
+  const edge = paths[layout.edges.findIndex(({ from, to }) => from === listId && to === mtuId)];
+  assert.deepEqual(edge[0], [list.x + list.width, list.y + list.height / 2]);
+  assert.deepEqual(edge.at(-1), [mtu.x, mtu.y + mtu.height / 2]);
+});

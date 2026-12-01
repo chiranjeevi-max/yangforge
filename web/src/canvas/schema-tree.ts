@@ -507,15 +507,18 @@ export function drawSchemaTree(
       ) {
         continue;
       }
-      const x1 = from.x + from.w / 2;
-      const y1 = from.y;
-      const x2 = to.x - to.w / 2;
-      const y2 = to.y;
-      const midX = Math.round((x1 + x2) / 2) + 0.5;
-      ctx.moveTo(Math.round(x1) + 0.5, Math.round(y1) + 0.5);
-      ctx.lineTo(midX, Math.round(y1) + 0.5);
-      ctx.lineTo(midX, Math.round(y2) + 0.5);
-      ctx.lineTo(Math.round(x2) + 0.5, Math.round(y2) + 0.5);
+      // Match the node box's rounded left coordinate and width at fractional zoom.
+      const fromWidth = from.w * scale;
+      const fromLeft = Math.round(from.x * scale + camera.x - fromWidth / 2) + 0.5;
+      const x1 = fromLeft + Math.max(2, Math.round(fromWidth));
+      const y1 = Math.round(from.y * scale + camera.y) + 0.5;
+      const x2 = Math.round(to.x * scale + camera.x - (to.w * scale) / 2) + 0.5;
+      const y2 = Math.round(to.y * scale + camera.y) + 0.5;
+      const midX = Math.round(edge.midX * scale + camera.x) + 0.5;
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(midX, y1);
+      ctx.lineTo(midX, y2);
+      ctx.lineTo(x2, y2);
     }
     ctx.stroke();
   }
