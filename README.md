@@ -1,5 +1,11 @@
 # ![YangForge — SONiC configuration workbench](docs/images/yangforge-hero.png)
 
+[![Rust 1.99.0][rust-badge]](rust-toolchain.toml) [![Node.js 22.18 or newer][node-badge]](#quick-start) [![PRs welcome][prs-badge]](#build-and-test)
+
+[rust-badge]: https://img.shields.io/badge/Rust-1.99.0-42515c?labelColor=30363d&style=flat
+[node-badge]: https://img.shields.io/badge/Node.js-22.18%2B-42515c?labelColor=30363d&style=flat
+[prs-badge]: https://img.shields.io/badge/PRs-welcome-944d35?labelColor=30363d&style=flat
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="web/public/assets/yangforge-mark-dark.png">
   <img src="web/public/assets/yangforge-mark-light.png" width="48" height="48" alt="YangForge Schema fork mark" align="right">
@@ -115,6 +121,9 @@ The [endpoint reference](ARCHITECTURE.md#92-endpoints) lists every GET, POST,
 and DELETE route with its request and response details.
 
 ## Build and test
+
+PRs are welcome. For parser or validation fixes, a small YANG module or
+`config_db` fixture helps reviewers reproduce the issue.
 
 ```bash
 cargo test --locked --workspace
