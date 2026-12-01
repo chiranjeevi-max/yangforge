@@ -1,6 +1,6 @@
 module sonic-types {
     yang-version 1.1;
-
+    // YangForge moved the blank line after the module header below yang-version.
 
     namespace "http://github.com/Azure/sonic-head";
     prefix sonic-types;

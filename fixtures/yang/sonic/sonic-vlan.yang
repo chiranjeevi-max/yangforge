@@ -1,6 +1,6 @@
 module sonic-vlan {
     yang-version 1.1;
-
+    // YangForge moved the blank line after the module header below yang-version.
 
 	namespace "http://github.com/Azure/sonic-vlan";
 	prefix vlan;

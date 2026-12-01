@@ -1,10 +1,14 @@
-# yangforge Architecture
+# YangForge architecture
 
-Binding design for slices S1-S5. Amendments are appended under [Rulings](#rulings) with a reason.
+System contracts and limits for YangForge. [Rulings](#rulings) records changes to those decisions.
+
 ## 1. Scope
+
 yangforge compiles YANG 1.1 module text into a queryable schema, validates SONiC `config_db.json` against that schema and its table bindings, orders the changes between two snapshots into a dependency-safe plan, and simulates the gNMI paths, reads, writes, and telemetry a switch would expose. Inputs are files: YANG modules, binding manifests, config_db snapshots, gNMI request bodies. It never contacts a switch, never opens a gRPC session, never writes a configuration, and never needs a network namespace. gNMI is simulated over an in-memory datastore; `Set` mutates only that store and only after the whole transaction validates. Non-goals: full XPath 1.0, the complete XSD regular-expression language, YIN, NETCONF, RESTCONF, protobuf/gRPC wire compatibility, OpenConfig model completeness, and SONiC tables outside the binding manifests. It listens on `http://127.0.0.1:4400`.
+
 ## 2. System map and crate boundaries
-```
+
+```text
  fixtures/yang/**       fixtures/bindings/**       fixtures/config_db/**
         └──────────────────────┬──────────────────────────┘
                                ▼
@@ -14,8 +18,9 @@ yangforge compiles YANG 1.1 module text into a queryable schema, validates SONiC
                  ▼             ▼              ▼
           yangforge-fixtures  cli          server ── web/dist (Vite)
 ```
+
 | Crate | Responsibility | I/O |
-|---|---|---|
+| --- | --- | --- |
 | `yangforge-core` | lexer, parser, AST, resolver, type system, schema, JSON reader with spans, config_db projection, validator, diff, gNMI paths, datastore, subscription state machine, report model | none |
 | `yangforge-fixtures` | vendored-module manifest, corpus generators, snapshot and plan goldens, binding check | write-only |
 | `yangforge-cli` | `parse`, `compile`, `tree`, `validate`, `diff`, `get`, `set`, `stream`, `serve` | yes |
@@ -29,12 +34,15 @@ yangforge compiles YANG 1.1 module text into a queryable schema, validates SONiC
 3. Identity is `(module namespace, local name, keys)`, never a bare node name, for every lookup, finding, plan edge, and stream path.
 4. Nothing outside the modelled subset becomes a pass: an unsupported pattern, XPath, deviation, or feature-disabled target yields `unverifiable` with the reason, and the report counts it separately.
 5. Compilation, findings, plan operations, and stream events sort by a documented key; two runs over identical bytes produce identical JSON and identical screenshots. No clock, hash seed, or hash-map iteration order reaches an output.
+
 ## 3. The grammar accepted
+
 ### 3.1 Lexical layer
+
 A module is UTF-8 without a BOM, at most 4 MiB; the whole load is at most 256 modules and 64 MiB of source. The lexer emits `{`, `}`, `;`, a standalone `+`, a quoted string, an unquoted word, and EOF, each with a byte span. Newlines and whitespace separate tokens and are otherwise insignificant, except inside strings.
 
 | Rule | Accepted | Rejected |
-|---|---|---|
+| --- | --- | --- |
 | comment | `//` to end of line; `/* ... */` ends at the first `*/` | an unterminated block (`unterminated_comment`); a `/*` inside is content, not a nested start |
 | single-quoted string | every byte up to the next `'`, backslash literal | an embedded `'` (split and concatenate instead) |
 | double-quoted string | `\n`, `\t`, `\"`, `\\`, and every other character literally | a backslash before any other character (`invalid_escape`) |
@@ -45,14 +53,17 @@ A module is UTF-8 without a BOM, at most 4 MiB; the whole load is at most 256 mo
 | keyword | an identifier, or `prefix:identifier` for an extension statement | a second colon |
 
 Spans are byte offsets plus 1-based line and column; a tab in the source advances the column to the next multiple of 8, while a tab in the whitespace examined by the string-indentation rule counts as eight spaces (RFC 7950 §6.1.3). Errors are capped at 200 per module and 1,000 per compile, each cap recorded as `truncated` with the total.
+
 ### 3.2 Statement forms
-```
+
+```text
 module    = "module" identifier "{" *statement "}"
 statement = keyword [ argument ] ( ";" | "{" *statement "}" )
 argument  = quoted *( "+" quoted ) / unquoted
 ```
+
 | Statement | Argument | Allowed under | Compiled as |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `module`, `submodule` | identifier | root | one load unit; submodule merged into the parent's definition table |
 | `yang-version` | `1.1` or `1` | root, first statement | semantics are always 1.1; absent or `1` raises `legacy-yang-version` info |
 | `namespace`, `prefix`, `belongs-to` | URI, identifier, module | header / submodule | namespace registry key, module-local alias, parent alias |
@@ -75,27 +86,40 @@ argument  = quoted *( "+" quoted ) / unquoted
 | `rpc`, `action`, `input`, `output`, `notification` | identifier | module / data | separate operation tree; never addressable as datastore data |
 
 Statement cardinality is checked, not assumed: exactly one `type` per leaf or leaf-list, at most one `key` per list, `path` only inside a `leafref`, `fraction-digits` only inside `decimal64`, `require-instance` only inside `leafref` or `instance-identifier`, and `modifier invert-match` only inside `pattern`. A key leaf may not carry `when` or `if-feature` (RFC 7950 §7.8.2). A keyword in the wrong parent is `statement_not_allowed` with both spans.
+
 ### 3.3 Subset boundaries
+
 - **XPath.** `must` and `when` accept location paths with at most four `..` steps, one predicate per step whose form is `[leaf = literal]` or `[leaf = current()/../leaf]`, the operators `= != < <= > >=`, `and`, `or`, `not()`, `count()`, and `current()`. The YANG 1.1 functions `deref()`, `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`, and `text()` are outside the evaluated subset; every one is classified `xpath_unsupported`, never evaluated. Anything else is `xpath_unsupported` too; the constrained node is reported `unverifiable`, never valid. A supported expression is evaluated at each populated instance inside the bound tables; a false result is `must_violation` or `when_violation`, and a `when` on a `case` or `choice` applies to every populated node below it.
 - **Regular expressions.** XSD syntax with YANG 1.1's implicit anchoring at head and tail (RFC 7950 §10.2.1): literals, `.` (any character except LF and CR), character classes with ranges and `^` negation, groups, alternation, and `? * + {m} {m,} {m,n}`. Class subtraction, `\p{...}`, and Unicode block escapes are `pattern_unsupported`. Supported patterns compile to a bounded NFA; evaluation never backtracks.
 - **Deviation.** A module containing `deviation` loads, but its target is not modified. Every constraint inherited from a deviated target, and the target itself, is `unverifiable` with the deviation's span, so a green report cannot mean "this module was applied".
 - **Features.** Features default to disabled, so an unrequested feature cannot silently enable constraints. A `--feature module:name` flag enables one; the compile records every excluded path. A snapshot row that targets an excluded node is `node_not_enabled`, naming the feature, not `unknown_table`.
 - **Opaque nodes.** `anydata` and `anyxml` are typed nodes with no modelled children. State, notification, and action payloads are outside the datastore and outside config_db.
 - **YANG 1.0.** `yang-version 1` loads with 1.1 semantics and a `legacy-yang-version` info; the 1.1-only keywords are still accepted, because silently rejecting them would reject real vendor modules that mislabel themselves.
+
 ### 3.4 Fixtures and corpus
-`fixtures/yang/sonic/` and `fixtures/yang/openconfig/` hold copies of the public modules at a pinned commit, with `PROVENANCE.md` naming the repository, commit, and license; a compile test parses every one. A vendored module is byte-identical to upstream except for one `yang-version` line move in 13 of the 14 SONiC copies, because RFC 7950 §7.1.2 requires that line first and the parser refuses the upstream order. Six of those copies needed the semantic move (upstream had `yang-version` after `namespace` and `prefix`); seven already had it first and differ only by a blank line moved below it. `PROVENANCE.md` names both groups and the one file that is byte-identical; the IETF and OpenConfig copies are exact. The corpus under `fixtures/yang/corpus/` is hand-written: at least 40 valid modules and 60 invalid fragments, each paired with `<name>.expect.json` naming the diagnostic class, line, and column, and the RFC 7950 clause the case exercises. A corpus case is never regenerated from the parser under test; the expectation is written from the RFC, and `verify-yang` compares both directions. Generated fixtures are limited to scale (`stress-1000.yang`, the 12,000-row snapshot) and are labelled as generated in their manifest, so real text and synthetic text cannot be mistaken for each other.
+
+`fixtures/yang/sonic/` and `fixtures/yang/openconfig/` hold copies of the public modules at a pinned commit, with `PROVENANCE.md` naming the repository, commit, and license; a compile test parses every one. The pinned SONiC set includes six copies with the `yang-version` statement moved before namespace and prefix and seven with the blank line moved below it. The modified copies carry a change notice near the module header. The remaining SONiC copy and the IETF and OpenConfig modules match their pinned upstream files. See [fixture provenance](fixtures/yang/PROVENANCE.md) for the file list and checksums. The corpus under `fixtures/yang/corpus/` is hand-written: at least 40 valid modules and 60 invalid fragments, each paired with `<name>.expect.json` naming the diagnostic class, line, and column, and the RFC 7950 clause the case exercises. A corpus case is never regenerated from the parser under test; the expectation is written from the RFC, and `verify-yang` compares both directions. Generated fixtures are limited to scale (`stress-1000.yang`, the 12,000-row snapshot) and are labelled as generated in their manifest, so real text and synthetic text cannot be mistaken for each other.
+
 ## 4. Resolution
+
 ### 4.1 Load and namespaces
+
 `compile` indexes a directory by filename (`<module>[@<revision>].yang`), parses every file, then resolves imports by module name. An import with `revision-date` selects that revision or fails `revision_not_found`; without one, the newest revision wins and a tie is `module_conflict`. Two loaded modules may not share a namespace URI. An import cycle is `import_cycle` with the full chain, because a cycle makes augment order and prefix scope ambiguous. Prefixes are module-local: inside a module, `p:name` resolves only through that module's `import` list (or, in a submodule, `belongs-to`); an unprefixed name resolves in the current module's definition table. A prefix may not shadow a built-in type name, and duplicate prefixes in one module are `duplicate_prefix`.
+
 ### 4.2 Definition scopes
+
 A `typedef`, `grouping`, `identity`, or `feature` is visible from the statement that defines it and every descendant, including inside `grouping` bodies. A definition nested in a container or grouping is invisible to siblings and to importers; a top-level definition is visible to importers through a prefix. Resolution walks an explicit scope stack built during the AST pass, so a grouping copied by `uses` carries the typedef bindings of its original scope, not the use site's. A name that resolves to two definitions at the same scope is `duplicate_definition` before any schema is built.
+
 ### 4.3 `uses`, `refine`, `augment`
+
 `uses` expands depth-first. Each expansion pushes `(module, grouping, source span)` on a stack; a repeat of the same pair is `grouping_cycle` naming the chain, and 64 open expansions is `grouping_depth`. `refine` is applied to the expanded copy only, with the RFC 7950 §7.13.2 substatement set; a refine target that does not exist in the copy is `refine_target_missing`. A `uses` may carry `when`, which is inherited by every node it copies.
 
 `augment` targets an absolute schema node identifier (`/prefix:a/prefix:b`) or a relative path inside a `uses`. All modules expand before any augment applies, so an augment may target a node another module's `uses` produced. Application order is the import topological order, then module name, then source order. An augment that targets a node added earlier in that order resolves; one that targets a node added later is `augment_late_target`, and a target that still does not exist after the pass is `augment_target_missing`. A target removed or never created by a feature is `augment_target_disabled`. Two augments that add the same child name to the same parent are `duplicate_child` with both spans.
+
 ### 4.4 Recursive structures
+
 | Structure | Cap | On repeat |
-|---|---|---|
+| --- | --- | --- |
 | `uses` expansion | 64 open | `grouping_cycle` with the chain |
 | `typedef` chain | 32 | `typedef_cycle` with the chain |
 | `leafref` chain | 16 | `leafref_cycle` with the chain |
@@ -107,12 +131,15 @@ A `typedef`, `grouping`, `identity`, or `feature` is visible from the statement 
 | statement nesting | 64 | `statement_depth` |
 
 A cycle is detected before the fourth visit, so the error names at least three edges even for a two-node loop; detection uses the stack itself, not a visited set, so the message is the actual chain.
+
 ## 5. Compiled schema
+
 ### 5.1 Node identity and path canonicalisation
+
 Every node is a `NodeId(u32)` into one slab. A schema node's stable identity is the canonical path of `{namespace, local name}` steps; an instance identity adds the list key values in key order at each list step. The display form of `sonic-port`'s port list is `/sonic-port:sonic-port/PORT/PORT_LIST`; a leaf inside it is that path plus `/name`, and its identity is the four `{namespace, name}` pairs. Node ids are per compile generation and never cross an API boundary. Three renderings exist:
 
 | Form | Example | Used for |
-|---|---|---|
+| --- | --- | --- |
 | identity | `{(sonic-port-ns,sonic-port),(sonic-port-ns,PORT),(sonic-port-ns,PORT_LIST)}` | map keys, plan edges, dedup |
 | display | `/sonic-port:sonic-port/PORT/PORT_LIST` | UI, docs, messages |
 | gNMI | `sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]` | paths, subscriptions |
@@ -120,11 +147,15 @@ Every node is a `NodeId(u32)` into one slab. A schema node's stable identity is 
 The first column shows the module's namespace URI as `sonic-port-ns`; the identity is the URI, never the prefix, because two modules may choose the same prefix.
 
 The display form prints the prefix at the root and whenever the defining module changes, so an augmented child cannot be mistaken for a local one. A gNMI path carries the origin as a module name and no prefixes in its steps; a bare path whose first step matches two modules is `ambiguous_node` (409) with both origins, never a first-match. List keys canonicalise by schema key order, and keys sort by name in rendering while retaining schema order in identity. A key value keeps the RFC 3986 unreserved bytes plus `=` and `:` literal and percent-encodes every other byte (`%` `%25`, `/` `%2F`, `[` `%5B`, `]` `%5D`); this matches the §8.1 grammar, where `=` and `:` are legal in a value.
+
 ### 5.2 Node model
+
 `Node` is 48 bytes, pinned by a compile-time assertion: `{name: u32, module: u16, kind: u8, flags: u8, parent: u32, first_child: u32, next_sibling: u32, type_id: u32, first_key: u32, line: u32, column: u16, key_count: u8, path_hash: u64}`. Children are a sibling list, not a `Vec` per node; a parent's children are contiguous in creation order, which is also the display order. `path_hash` is FNV-1a-64 for cheap inequality; equality still walks the parent chain, because a hash collision must not merge two nodes. A module is `{namespace: u32, prefix: u32, revision: u32, source: u32}` with the source bytes retained for finding excerpts.
+
 ### 5.3 Type system
+
 | Type | Value | Restrictions | JSON / config_db lexical form |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `int8`..`int64`, `uint8`..`uint64` | signed or unsigned integer | `range` intervals | JSON number for 8/16/32-bit, string for 64-bit (RFC 7951); config_db canonical decimal, no `+`, leading zero is `noncanonical_value` |
 | `decimal64` | scaled `i128` with `fraction-digits` 1..18 | `range` over the decimal form | JSON string (RFC 7951); config_db decimal with at most that many fraction digits |
 | `string` | UTF-8 | `length` in characters, `pattern` list | JSON string; any UTF-8 |
@@ -143,18 +174,27 @@ The display form prints the prefix at the root and whenever the defining module 
 A `leafref` path is evaluated with the leafref node as the context node (or, inside a typedef, the node that uses the typedef), so a relative `../name` names its parent's child and an absolute path starts at the schema root. One equality predicate per key at a list step (`[key = current()/../name]`) is accepted; multiple adjacent predicates are allowed when a list has several keys. The target must be a leaf or leaf-list of the same schema tree, its type becomes the leafref's type, and a container or list target is `leafref_target_kind`. `require-instance` defaults to true and controls existence; `false` makes the reference syntactic only and is recorded as `leafref_not_required`. A leafref inside a union is supported only when it is the union's sole member; otherwise the leaf is `leafref_unsupported` and every instance is `unverifiable`, because a union of several reference targets has no single existence rule.
 
 The instance check recognises four target shapes: the adjacent segments `VLAN/VLAN_LIST`, `ACL_TABLE/ACL_TABLE_LIST`, `PORT/PORT_LIST`, and `PORTCHANNEL/PORTCHANNEL_LIST`. Prefixes are stripped before matching, and the key leaf is `name` except under `ACL_TABLE`, where it is `ACL_TABLE_NAME`. Every other target is `leafref_unverifiable`, including a path to a bound table outside this list (for example `VLAN_MEMBER/VLAN_MEMBER_LIST`) and a relative path that does not contain one of the four pairs. The classifier is a segment-name match, not a schema walk: it ignores the defining module, so a same-named list in another module is checked against the bound table; it does not resolve the target module or prefix, does not verify the target key against the schema, and does not expand relative steps. An unrecognised target is never treated as satisfied.
+
 ### 5.4 Memory bounds
+
 The slab holds at most 200,000 nodes (9.6 MB) and retained source is at most 64 MiB across modules. Type definitions, restriction tables, and interned names are bounded by the source and statement caps rather than by a separate byte budget. A compile that would exceed the node bound is refused `SCHEMA_TOO_LARGE` with the exact node count; a statement or source bound is refused `LIMIT_EXCEEDED` with the exact count or byte total, and the previous generation stays active. The server retains four generations for new requests, and a live subscription holds an `Arc` that keeps its generation alive past eviction.
+
 ## 6. Validation
+
 ### 6.1 Two instance shapes, one engine
+
 `config_db.json` snapshot is projected into the canonical instance tree through binding manifests; a gNMI datastore is already that tree. Both are validated by the same rule engine, and every canonical node keeps `origin: Option<RowOrigin>` so a finding can be rendered against the source row and byte span. A manifest declares `{format: "yangforge.binding.v1", module, table, schema_path, key: {separator, leaves[], defaults{}}, fields{config_db name -> leaf}, constraints{leaf -> {range?, pattern?, kind?, canonical?, unicast?}}, refs[{leaf, tables[], kind: identity|member}], rank}`. Seven tables ship: `PORT`, `PORTCHANNEL`, `VLAN`, `VLAN_MEMBER`, `ACL_TABLE`, `ACL_RULE`, `BGP_NEIGHBOR`. A reference is `identity` when the field names a target key (`VLAN_MEMBER.name`), `member` when an array field lists target keys (`ACL_TABLE.ports`), and `tables[]` may hold more than one target: `VLAN_MEMBER.port` resolves to `PORT` or `PORTCHANNEL`, and a value present in both is `ref_ambiguous`.
+
 ### 6.2 Projection rules
+
 Keys split on the manifest separator and right-align to the declared leaves, so `BGP_NEIGHBOR` accepts both `10.0.0.1` and `default|10.0.0.1` with the leading `vrf_name` defaulting to `default`. Too many tokens is `key_shape`, with the separator and expected leaf count. Every config_db value is a JSON string and every array element is a string; any other scalar is `invalid_type` naming the expected string. Coercion then follows section 5.3, and a failure is `invalid_type` with the expected lexical form. Field names not mapped by the manifest are `unknown_field` warnings; tables with no manifest are `unmapped_table` warnings with their row counts. `--strict` promotes both to errors, and the report always states its scope: `coverage` carries `tables_total`, `tables_mapped`, `rows`, `rows_validated`, `rows_skipped`, `fields_unmapped`, and `findings_total`. A green report therefore says exactly which tables were not checked.
+
 ### 6.3 Diagnostic classes
+
 `broken_leafref(P) :=` a YANG leafref at `P` has `require-instance true` and no instance of its target path exists in the same tree. The instance check recognises the four bound-table shapes in section 5.3; any other target is `leafref_unverifiable` rather than `broken_leafref`. `unreferenced_binding(R,F) :=` row `R`'s manifest reference field `F` names no row in any of its declared target tables, including a key-borne reference. `range_violation(P) :=` the value parses as the leaf's base type and lies outside every declared interval, or a string/binary length is outside `length`. `pattern_mismatch(P) :=` the pattern is in the supported subset and the whole value does not match. `invalid_cidr(P) :=` a field typed as an address or prefix by its YANG leaf or by a manifest constraint fails its parser. `invalid_mac(P) :=` a field declared `mac` by its YANG leaf or by a manifest constraint is not six colon- or hyphen-separated hex octets, or a manifest with `unicast: true` carries the group bit. Every constraint carries `source: yang|binding`, so the report never attributes a binding rule to the module.
 
 | Class | Severity | Extra predicate or detail |
-|---|---|---|
+| --- | --- | --- |
 | `broken_leafref` | error | `confidence: unverifiable` when the target is feature-disabled or deviated |
 | `unreferenced_binding` | error | the named row is absent from every declared target table |
 | `ref_ambiguous` | error | a reference with several target tables matches a row in more than one |
@@ -171,20 +211,31 @@ Keys split on the manifest separator and right-align to the declared leaves, so 
 | `pattern_unsupported`, `xpath_unsupported`, `deviation_unapplied`, `node_not_enabled`, `leafref_unverifiable` | unverifiable | reason and the statement span |
 
 `invalid_cidr` is exact: IPv4 is four decimal octets 0..255 with no leading zero unless the octet is `0`; IPv6 follows RFC 4291 (at most one `::`, 1..4 hex digits per group, optional embedded IPv4 in the low 32 bits, no zone id); a prefix form requires `/0..32` or `/0..128`; a host-bits-set prefix is `noncanonical_value` unless the manifest declares `canonical: true`. `invalid_mac` accepts either separator consistently, rejects mixed separators, and exports uppercase colon form. A VLAN row whose key name and `vlan_id` disagree, or two VLAN rows that carry the same `vlan_id`, is `value_conflict`. `missing_key` means a declared key leaf is absent from a row, `duplicate_key` means two rows normalise to one key, and `missing_mandatory` means a manifest-mapped mandatory leaf is absent.
+
 ### 6.4 Pointers and evidence
+
 Every finding carries the RFC 6901 pointer into the submitted document, with `~` escaped `~0` and `/` escaped `~1`, plus `table`, `key`, `field`, `value`, `schema_path`, `module`, `line`, `column`, and a trimmed source excerpt of at most 240 characters. A key-borne reference points at the row object (`/VLAN_MEMBER/Vlan4094|Ethernet0`) and names the synthetic leaf in `field`; a field reference points at the value (`/ACL_TABLE/DATAACL/ports/1`). A missing mandatory child points at the parent and sets `missing: true`. The JSON reader records a span per value, so line and column are exact even after duplicate-key rejection, which is itself `duplicate_json_key` and fails the snapshot closed before any rule runs.
+
 ### 6.5 Unverifiable, precisely
+
 A check is `unverifiable` when the pattern or XPath is outside the subset (including the unsupported functions `deref()`, `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`, and `text()`), when the target module carries an unapplied deviation, when a leafref target is feature-disabled or falls outside the four bound-table shapes in section 5.3, or when the type is `anydata`/`anyxml`. It is never a pass, never an error, and never folded into the error count. `summary` is `{error, warning, info, unverifiable}`; the UI's status bar shows all four, and a filter that hides `unverifiable` says how many it hid.
+
 ### 6.6 Findings bounds
+
 A validation run retains 20,000 findings, counts every finding by class and severity, and sets `truncated: true` once the cap is reached. `findings_total` and the class counts stay exact. Export returns 2,000 rows and states `total`, `exported`, `truncated` in the body. Finding ids are `F-<class>-<8 hex of fnv1a64(pointer|field|constraint)>` and are stable across runs. A run retains 16 validation results; a 17th evicts the oldest, and an evicted id answers 404 rather than a stale report.
+
 ## 7. Diff engine
+
 ### 7.1 Operations
+
 The unit is an instance: a config_db row `(table, key)` or a YANG list entry `(schema path, keys)`. Rows are compared field by field. Given before `B` and after `A`: `create(r)` for `r ∈ A \ B`, `delete(r)` for `r ∈ B \ A`, and `update(r, Δ)` for `r ∈ A ∩ B` with a non-empty Δ; a key that survives with changed fields is never a delete plus create. Array fields diff element-wise for display, but the stored change is the whole array. A plan carries `{id, before, after, status: ok|blocked, applicable, ops[], trimmed_edges[], findings[], counts}`.
+
 ### 7.2 Dependency edges
+
 For every reference `r.f -> t` declared by a manifest or a YANG leafref, where `t` is present in the relevant snapshot:
 
 | Condition | Edge | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `create(t)` and `create(r)` with `f -> t` | `create(t) → create(r)` | the target exists first |
 | `create(t)` and `update(r, +f=t)` | `create(t) → update(r)` | a new binding needs its target |
 | `delete(r)` where `r.f -> t` in B | `delete(r) → delete(t)` | unbind before removing the target |
@@ -192,37 +243,60 @@ For every reference `r.f -> t` declared by a manifest or a YANG leafref, where `
 | `delete(t)` where `t` still referenced in A | none; plan is `blocked` | `delete_while_referenced` with the referrers |
 
 A `member` reference expands to one edge per array element. An `identity` reference with several target tables expands to one edge per table that actually holds the key. A create whose reference target exists in neither snapshot and is not created by the plan is `dangling_after`; the plan is emitted blocked, because applying it would manufacture the defect the validator exists to find.
+
 ### 7.3 Order and determinism
+
 The graph is condensed with Tarjan's algorithm. Before condensation, every edge whose target already exists in B, is not deleted, and carries no field change is dropped as `satisfied_by_existing`, which breaks the common create-order cycle without weakening a real dependency. A remaining component larger than one node is `plan_cycle`, listing every member and edge, and the plan is blocked. Components are ordered topologically; members inside one component and ready nodes across components are ordered by `(phase, table_rank, key bytes, field)`, with phase `detach=0`, `create=1`, `update=2`, `delete=3`. Table ranks come from the manifest (`PORT` 10, `PORTCHANNEL` 11, `VLAN` 20, `VLAN_MEMBER` 30, `ACL_TABLE` 40, `ACL_RULE` 50, `BGP_NEIGHBOR` 60) and exist only as a tie-break; they never override an edge. Every operation reports the edge that placed it (`reason`), so an operator can see why `VLAN_MEMBER` follows `VLAN`, and why `ACL_RULE` precedes the `ACL_TABLE` delete.
+
 ### 7.4 Ambiguity and convergence
+
 `plan_ambiguous` is reported when one identity has both a delete and a create (impossible after normalisation, retained as an internal check), when a reference with several target tables matches two rows, or when two rows in one table normalise to one key. After ordering, the engine applies the plan to a clone of B and compares the semantic result with A; any difference is `plan_not_convergent` with the first divergent pointer, and the plan is `applicable: false`. A plan is capped at 10,000 operations; beyond it the response is `plan_too_large` with the exact count and **no partial plan**, because a truncated plan is the one artifact that must never be applied.
+
 ## 8. gNMI simulation
+
 ### 8.1 Path grammar
-```
+
+```text
 path   = [ origin ":" ] *( "/" elem )
 elem   = name *( "[" key "=" value "]" )
 name   = 1*( ALPHA / DIGIT / "_" / "-" / "." )
 value  = *( pct / unreserved / "=" / ":" )     ; "/", "[", "]", "%" must be pct-encoded
 ```
+
 An empty path and a bare `/` both denote the root. A trailing slash is `path_trailing_slash`, never a synonym for the root. Duplicate keys in one element are `path_duplicate_key`; an unclosed `[` is `path_unclosed_key`; an empty element name is `path_empty_elem`. Keys are order-insensitive and canonical rendering sorts them. A list element addressed without keys in `Get` or `Subscribe` is a prefix expansion only when it ends the path; a `Set` path without keys is `path_key_required`. `*` is accepted only as the final element for a prefix wildcard in Get/Subscribe and is refused in Set.
+
 ### 8.2 Resolution
+
 Resolution walks the schema from the root, matching each element name against the parent's children. A name that matches one child resolves; at the root, two matches from different modules are `ambiguous_node` with both origins; inside a parent, duplicate child names are a compile error, so one match is the only possibility. No match is `path_not_found` with the nearest three names and the node's key requirements. Keys are checked against the list's key leaves; an unknown key is `path_unknown_key`, a missing one `path_key_required`. A path that reaches a choice or case passes through it. RPC, action, and notification nodes are not datastore data and answer `path_not_data`.
+
 ### 8.3 Get and Set
+
 `Get {path[], type: ALL|CONFIG|STATE|OPERATIONAL, encoding: JSON|JSON_IETF}` returns one notification per path with the longest common prefix, `update[]`, and the simulated timestamp. Defaults are materialised at read time, not stored, so deleting a leaf restores its default. `STATE` reads `fixtures/state/<name>.json`, an overlay keyed by canonical schema path; `OPERATIONAL` is declared equal to `STATE` here. An `ALL` read reports the configuration value when the configuration datastore and the overlay both hold a path, so a written leaf is never masked by an overlay; the overlay value remains visible under `STATE` and `OPERATIONAL`.
 
 `Set {delete[], replace[], update[]}` is a single transaction: decode every value by schema type, apply to a candidate copy, then swap. The candidate check covers leaf types, list keys, direct mandatory leaves of a list entry, `config false`, and key conflicts. It does **not** evaluate choice, the manifest reference graph, or `must`/`when`; the response's `checks` object reports `references: false` and `must_when: false`. A Set verdict is therefore a type/key/mandatory verdict, not the full report `POST /api/config/validate` produces. A failure applies nothing and returns the first finding with its path and pointer. The `pointer` is an RFC 6901 pointer into the Set request body: `/delete/{i}`, `/{replace|update}/{i}/path`, or `/{replace|update}/{i}/value` followed by the offending payload member (for example `/replace/0/value/VLAN_LIST/0/vlanid`). A whole-candidate check points at the operand that wrote the failing entry, or at the whole document (`""`) when no operand did. `delete` of an absent path is a successful no-op and the result says `noop: true`; deleting a key leaf is `key_delete`; a write to a `config false` node is `read_only`. `update` merges leaves; `replace` replaces the addressed subtree and creates containers on the way, but a list ancestor must exist or be created in the same transaction with all its keys. A key supplied in the path and a different key value in the payload is `key_conflict`. The datastore is immutable: a Set builds a new value arena and swaps an `Arc`, so a concurrent Get sees one complete generation. A schema install rebases both stores and stamps each with the new generation id before publishing the schema; a Get that reads a generation and a store with different ids re-reads instead of rendering one generation's node ids against the other's store.
+
 ### 8.4 Subscribe
+
 `SubscribeRequest {prefix, subscription[{path, mode, sample_interval, heartbeat_interval, suppress_redundant, updates_only}], encoding}` creates a subscription; `GET /api/gnmi/subscribe/{id}/events` is the SSE stream; `DELETE` cancels it. Modes are `ON_CHANGE`, `SAMPLE`, and `TARGET_DEFINED`, which maps to `ON_CHANGE` for config leaves and 1,000 ms `SAMPLE` for telemetry counters. `SAMPLE` requires an explicit 100 ms..3,600 s interval; `0` is refused `sample_interval_required` rather than silently choosing a rate, and the target-defined default is reachable only through `TARGET_DEFINED`. `heartbeat_interval` is 1 s..3,600 s and is accepted only with `ON_CHANGE`; `suppress_redundant` only with `SAMPLE`. The first event is `sync` unless `updates_only`; then only `update`/`delete` events. Every event carries `{seq, subscription, path, op, value, previous, ts_ns, mode, reason}` and seq is monotonic per subscription. A counter path refuses `ON_CHANGE` (`on_change_unsupported`) because the simulated counter changes only when sampled, and pretending otherwise would fabricate events.
+
 ### 8.5 Clock and telemetry
+
 The clock starts at 2026-01-01T00:00:00Z (`1767225600000000000` ns) and advances by 10 ms ticks at `--clock-rate` (default 1.0); `--clock-manual` replaces the ticker, and `POST /api/gnmi/clock {"advance_ms": N}` advances it explicitly, so Playwright runs are reproducible. No event timestamp ever comes from wall time. A telemetry fixture at `fixtures/telemetry/<name>.json` declares `{path, kind: counter|gauge, base, step, period, max}`; a counter is `min(max, base + ordinal*step)`, a gauge is `base + step*tri(ordinal mod period)` with integer triangle arithmetic, and the ordinal is the 10 ms tick since the clock start, so a counter begins at `base` and a gauge at phase zero. There is no random source.
+
 ### 8.6 Stream bounds
+
 At most 256 paths per subscription, 64 subscriptions per process, and one SSE reader per subscription id (a second is `stream_consumed`). A subscription whose path resolves to more than 8 KiB of values is refused `subscription_too_large` with the measured size. Each subscription keeps a 1,024-event ring for the inspector and reports `history_start_seq`; the ring never silently drops an event that the SSE writer has not sent. A reconnect carrying `Last-Event-ID` replays from the ring; a gap closes with `stream_gap` and the exact missing sequence range. The per-subscription channel holds 1,024 events; overflow closes the stream with `stream_overflow` and the exact dropped count. Sample emissions draw from one process-wide token bucket that refills at 2,000 events per simulated second and is capped at a 2,000-event burst; an advance whose due samples exceed the bucket closes the heaviest sample subscriptions with `stream_rate_limit`, naming the pending count, rather than queuing without a bound. One million events per subscription ends it with `stream_event_limit`. A subscription past its `expiry_tick` is closed with `stream_expired`. Closed, expired, and cancelled subscriptions release their slots, so the 64-subscription cap is live rather than cumulative, and the cap check and insert share one lock scope.
+
 ## 9. HTTP API and CLI
+
 ### 9.1 Request policy, from day one
+
 Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed responses. `Host` must be `127.0.0.1:4400`, `localhost:4400`, or `server:4400`; `--allowed-host <authority>` appends one exact authority for the e2e port, and the loopback names for `--port` remain accepted. No CORS headers are sent. Every body-bearing `POST`/`PUT`/`PATCH` must be `application/json`; a bodyless `POST` is allowed but still passes the origin checks. A present `Origin` must be a loopback origin or an allowed host; `Sec-Fetch-Site: cross-site` is refused before a handler runs. Bodies cap at 8 MiB through a custom extractor that returns the JSON envelope, not a framework text rejection; path parameters are parsed by hand. A load path resolves inside `fixtures/` or an explicit `--allow-path`, and `..` or a symlink escape is refused. Inline module source is capped at 1 MiB per module and 8 MiB per request and is never written to disk. Errors are `{"error":{"code","message","details","request_id"}}`: `INVALID_REQUEST` 400, `NOT_FOUND` 404, `AMBIGUOUS_NODE` 409, `BUSY` 503, `FORBIDDEN` 403, `LIMIT_EXCEEDED` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `COMPILE_ERROR`/`VALIDATION_FAILED` 422, `PLAN_BLOCKED` 409, `INTERNAL` 500.
+
 ### 9.2 Endpoints
+
 | Method | Path | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | GET | `/api/health` | `{status, version, uptime_s, schema_id}` |
 | GET | `/api/schema` | modules, revisions, node and type counts, feature set, strong `ETag` |
 | POST | `/api/schema/compile` | `{modules:[{name,source\|path}], features[]}`; generation id, diagnostics, counts |
@@ -245,9 +319,11 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/`, `/assets/*` | Vite production build from `web/dist` |
 
 A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
+
 ### 9.3 CLI
+
 | Command | Purpose |
-|---|---|
+| --- | --- |
 | `parse <module.yang>... [--ast] [--json]` | lex and parse only; diagnostics with spans |
 | `compile <dir> [--feature m:f] [--out schema.json]` | full compile; node counts and diagnostics |
 | `tree <schema.json> [--path <p>] [--depth N]` | print a subtree with types |
@@ -259,11 +335,15 @@ A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix we
 | `serve [--port 4400] [--bind 127.0.0.1] [--static-dir web/dist]` | HTTP server |
 
 Global flags: `--json`, `--limit`, `--no-color`, `--quiet`, `--max-bytes`. `--schema` and `--strict` are per-command options, because only the commands that read a schema or promote warnings take them. `--json` forces the JSON renderer for every one-shot command and overrides `--format`; `--limit` caps printed table rows; `--max-bytes` caps every input file a command reads. Exit codes: `0` success; `1` usage, I/O, parse, or compile failure; `2` findings at or above `--fail-on` or a blocked plan; `3` refused (path outside the allowlist, read-only write, unsupported statement); `4` a section 11 bound exceeded.
+
 ## 10. Frontend
-Framework-free TypeScript under `web/src`, strict with `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`, no `any`, no CDN, no web fonts, no wasm. Icons are inline SVG, the surface is the design language's graphite bench, and the single accent is copper `#D2794A`: the active route, the selected node, the playhead, and the primary action, never a filled chip and never a severity colour. Selection uses a 2 px left rule, a 1 px underline, and a weight step, so copper can never be read as the amber severity.
+
+Framework-free TypeScript under `web/src`, strict with `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`, no `any`, no CDN, no web fonts, no wasm. Control icons are inline SVG. The graphite workbench uses copper `#D2794A`: the active route, the selected node, the playhead, and the primary action, never a filled chip and never a severity colour. Selection uses a 2 px left rule, a 1 px underline, and a weight step, so copper can never be read as the amber severity.
+
+See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules that guide frontend changes.
 
 | Module | Responsibility |
-|---|---|
+| --- | --- |
 | `app/shell.ts`, `app/router.ts` | 40 px bar, 240 px rail, main, 320 px inspector, 26 px status; hash routes `#/schema`, `#/validate`, `#/diff`, `#/telemetry`, `#/modules` |
 | `app/palette.ts`, `app/shortcuts.ts` | Cmd/Ctrl+K palette, `?` sheet, `g s`/`g v`/`g d`/`g t`/`g m` |
 | `api/client.ts`, `api/types.ts` | typed fetch, ETag, abort, one error normaliser, SSE lifecycle with retry and `last-event-id` |
@@ -281,9 +361,11 @@ Framework-free TypeScript under `web/src`, strict with `noUncheckedIndexedAccess
 **Views.** Schema: the canvas, a module filter, a node inspector (type, intervals, patterns with support status, leafref target, must/when with support status), and a path bar that uses autocomplete. Validate: row and finding tables with class, severity, and table filters; selecting a finding shows the pointer breadcrumb, the source excerpt, the value, and the constraint; the coverage strip names the unmapped tables and rows; `open in schema` jumps to the node. Diff: before/after selectors, plan rows with ordinal, op, table, key, and `reason`; the inspector shows field-level `-`/`+`/`~` diffs and related edges; a blocked plan shows its class, message, cycle members when present, and the refusing edges. Telemetry: a single-path subscription form with completion, SAMPLE/ON_CHANGE controls, the stream rail (x = simulated time, one lane per path, 2 px event marks, playhead, the 1,024-event window and `history_start_seq`), an event table, and an event inspector that diffs `value` against `previous` with `-`/`+`/`~` glyphs as well as colour. Get and Set are callable over the HTTP API and the CLI; the telemetry scene does not carry a Get/Set form.
 
 **Chrome and states.** Command palette, `?` sheet, mute toggle, 2 px focus ring with offset, and a polite live region that announces compile, validation, Set, and stream start/stop/error, never every telemetry event. Empty states name the artifact and the exact command that creates it; loading shows skeleton rows; the high-volume state is the generated 7,000-leaf schema used by the e2e run and the 12,000-row diff, with the `sampled` and `crawl capped` readouts; errors name module, line, column, and expected shape, and the schema error offers `load minimal.yang` (or a retry). Motion is `transform`/`opacity` only, 120-260 ms, `cubic-bezier(0.2, 0.8, 0.2, 1)`; press depth is `translateY(1px)` plus a 1 px inset shadow; reduced motion sets durations to 0.01 ms and still changes state. No horizontal overflow at 390 px.
+
 ## 11. Numeric limits
+
 | Input | Bound | Behaviour |
-|---|---|---|
+| --- | --- | --- |
 | module file / load source / modules | 4 MiB / 64 MiB / 256 | `LIMIT_EXCEEDED`, nothing compiled |
 | statements per module / compile | 2,000,000 / 5,000,000 | refused with the exact count |
 | parser diagnostics | 200 per module, 1,000 per compile | `truncated: true`, exact totals |
@@ -299,9 +381,11 @@ Framework-free TypeScript under `web/src`, strict with `noUncheckedIndexedAccess
 | subscriptions / ring / channel | 64 / 1,024 / 1,024 | typed stream close with exact dropped count |
 | stream rate / events per subscription | 2,000/s / 1,000,000 | `stream_rate_limit` / `stream_event_limit` |
 | canvas drawn nodes / labels | 4,000 / 200 per frame | deterministic stride, `sampled` readout |
+
 ## 12. Failure modes
+
 | Condition | Detection | Result | Recovery |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | module ends inside a string or statement | lexer or parser span at EOF | `parse_error` with line/column, module rejected, previous generation kept | fix the module; the UI links the line |
 | import, revision, or prefix missing | load-time index miss | `import_not_found`/`revision_not_found`/`unknown_prefix` with the chain | add the module or flag |
 | grouping, typedef, leafref, or identity cycle | stack repeat before the cap | typed cycle error naming every edge | break the chain |
@@ -315,9 +399,11 @@ Framework-free TypeScript under `web/src`, strict with `noUncheckedIndexedAccess
 | Set validation failure | candidate types, keys, mandatory, config, key conflicts | 422, nothing applied, first finding with path; references and `must`/`when` are not evaluated and `checks` says so | fix the value; the store is unchanged |
 | stalled SSE reader | channel at 1,024 | `stream_overflow`, stream closed, exact dropped count | resubscribe; the inspector keeps its ring |
 | schema generation evicted while streaming | subscription holds an `Arc` | the stream continues on its pinned generation | none needed; new requests use the newest |
+
 ## 13. Tradeoffs
+
 | Decision | Chosen because | Cost |
-|---|---|---|
+| --- | --- | --- |
 | Hand-written lexer, parser, and JSON reader | exact string indentation, duplicate-key rejection, and a span per value are not available from a generic parser | grammar and reader maintenance; the corpus must carry the weight a generated parser would |
 | Own schema model, no libyang binding | no C dependency, no panic path, bounded memory, deterministic order, one process for CLI and server | no full XSD regex or XPath, and deviations are reported instead of applied |
 | Binding manifests instead of inferring SONiC table grammar | config_db uses `:`/`\|` separators, `Vlan100` names, string values, and keys that are leafrefs only by convention; guessing produces confident wrong rows | one checked-in artifact per table, and validation is explicitly scoped to the mapped tables |
@@ -326,7 +412,9 @@ Framework-free TypeScript under `web/src`, strict with `noUncheckedIndexedAccess
 | JSON over HTTP and SSE, no gRPC/protobuf | browser-native, no protoc, no generated code, and the simulator is honest about not being a gNMI endpoint | not wire-compatible with real gNMI clients; documented in scope and in every response's `transport` field |
 | Simulated clock and closed-form telemetry | two runs and two screenshots are byte-identical; no flaky timing | timestamps are not real, and a counter cannot prove a real device's rate |
 | Fail-closed plan size | a truncated plan is worse than no plan | a 10,001-row change needs to be split by table |
+
 ## Rulings
+
 Amendments are appended here by the arbiter, each with the reason it was needed.
 
 - **2026-11-30, §6.1, manifest references are not YANG leafrefs.** SONiC's cross-table references are conventions in `config_db.json`, not `leafref` statements in the vendored modules. They are compiled from the binding manifest into the same rule engine, and the finding class is `unreferenced_binding` rather than `broken_leafref`; the `broken_leafref` class is reserved for a real YANG `leafref`. Both carry the same pointer and target evidence, and the report names the constraint source, so the two cannot be confused.

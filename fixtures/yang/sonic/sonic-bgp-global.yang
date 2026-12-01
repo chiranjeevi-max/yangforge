@@ -2,7 +2,7 @@ module sonic-bgp-global {
     yang-version 1.1;
     namespace "http://github.com/Azure/sonic-bgp-global";
     prefix bgpg;
-
+    // YangForge moved the yang-version statement before namespace and prefix.
     import sonic-vrf {
         prefix vrf;
     }

@@ -1665,92 +1665,92 @@
     },
     {
       "path": "yang/sonic/sonic-acl.yang",
-      "bytes": 5184,
-      "fnv1a64": "ba1b1337d6f683f4",
+      "bytes": 5262,
+      "fnv1a64": "3eaee2d041eda258",
       "module": "sonic-acl",
       "revision": "2019-07-01"
     },
     {
       "path": "yang/sonic/sonic-bgp-common.yang",
-      "bytes": 14330,
-      "fnv1a64": "521fd603f6f0db68",
+      "bytes": 14408,
+      "fnv1a64": "1e1f0f7c57742b06",
       "module": "sonic-bgp-common",
       "revision": "2021-02-26"
     },
     {
       "path": "yang/sonic/sonic-bgp-global.yang",
-      "bytes": 17617,
-      "fnv1a64": "d0cf564c47357be1",
+      "bytes": 17695,
+      "fnv1a64": "c014c2b7574f379b",
       "module": "sonic-bgp-global",
       "revision": "2021-02-26"
     },
     {
       "path": "yang/sonic/sonic-bgp-neighbor.yang",
-      "bytes": 5316,
-      "fnv1a64": "cb20147ed6f139dd",
+      "bytes": 5394,
+      "fnv1a64": "cf6148242285bf27",
       "module": "sonic-bgp-neighbor",
       "revision": "2021-02-26"
     },
     {
       "path": "yang/sonic/sonic-bgp-peergroup.yang",
-      "bytes": 2835,
-      "fnv1a64": "15dbd08786091070",
+      "bytes": 2913,
+      "fnv1a64": "ab23f266a6ec7d1a",
       "module": "sonic-bgp-peergroup",
       "revision": "2021-02-26"
     },
     {
       "path": "yang/sonic/sonic-extension.yang",
-      "bytes": 262,
-      "fnv1a64": "8c0d9898fcdc5695",
+      "bytes": 343,
+      "fnv1a64": "c6b00c9f817627c0",
       "module": "sonic-extension",
       "revision": "2019-07-01"
     },
     {
       "path": "yang/sonic/sonic-loopback-interface.yang",
-      "bytes": 3019,
-      "fnv1a64": "5062744c53fb4d91",
+      "bytes": 3100,
+      "fnv1a64": "018ce8ba2ad1e2c0",
       "module": "sonic-loopback-interface",
       "revision": "2021-04-05"
     },
     {
       "path": "yang/sonic/sonic-port.yang",
-      "bytes": 2611,
-      "fnv1a64": "e76a08c31921b369",
+      "bytes": 2689,
+      "fnv1a64": "6fb738739bd4f679",
       "module": "sonic-port",
       "revision": "2019-07-01"
     },
     {
       "path": "yang/sonic/sonic-portchannel.yang",
-      "bytes": 6272,
-      "fnv1a64": "5c841f9b6bb786f7",
+      "bytes": 6353,
+      "fnv1a64": "8823a65275f64008",
       "module": "sonic-portchannel",
       "revision": "2021-06-13"
     },
     {
       "path": "yang/sonic/sonic-route-map.yang",
-      "bytes": 12206,
-      "fnv1a64": "4c9b2d770786e43b",
+      "bytes": 12284,
+      "fnv1a64": "8f0569747f93ff7d",
       "module": "sonic-route-map",
       "revision": "2021-02-26"
     },
     {
       "path": "yang/sonic/sonic-routing-policy-sets.yang",
-      "bytes": 6704,
-      "fnv1a64": "415e2de5d492e7e2",
+      "bytes": 6782,
+      "fnv1a64": "2306023e0dad4504",
       "module": "sonic-routing-policy-sets",
       "revision": "2021-02-26"
     },
     {
       "path": "yang/sonic/sonic-types.yang",
-      "bytes": 4149,
-      "fnv1a64": "cc14087c8f48d7a4",
+      "bytes": 4230,
+      "fnv1a64": "f9bb449c3bf43397",
       "module": "sonic-types",
       "revision": "2019-07-01"
     },
     {
       "path": "yang/sonic/sonic-vlan.yang",
-      "bytes": 4449,
-      "fnv1a64": "932ae9fae79162b9",
+      "bytes": 4530,
+      "fnv1a64": "70905e1f2d107268",
       "module": "sonic-vlan",
       "revision": "2021-04-22"
     },

@@ -2,7 +2,7 @@ module sonic-route-map {
     yang-version 1.1;
     namespace "http://github.com/Azure/sonic-route-map";
     prefix rmap;
-
+    // YangForge moved the yang-version statement before namespace and prefix.
     import ietf-inet-types {
         prefix inet;
     }
