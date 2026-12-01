@@ -119,14 +119,3 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run desktop and mobile suites
         run: npx playwright test
-        env:
-          SWSYF_SHOT_DIR: ${{ github.workspace }}/screenshots
-      - name: Upload screenshots and trace reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: yangforge-playwright
-          path: |
-            screenshots
-            test-results
-          if-no-files-found: ignore

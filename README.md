@@ -22,26 +22,6 @@ It answers four questions over one compiled schema and one snapshot:
 Nothing here contacts a switch. `Set` writes only the simulator's datastore.
 The server will bind `http://127.0.0.1:4400` and works offline.
 
-## Status
-
-Slices S1 through S5 are implemented. S1 added the Cargo workspace, the gate
-scripts, the YANG 1.1 lexer, parser, AST, canonical printer, the hand-written
-RFC 7950 corpus, and the fixture generator and verifier. S2 added the resolver,
-type system, schema slab, SONiC and OpenConfig fixtures, the hand-written JSON
-reader, `config_db` projection, binding manifests, the validator, and the diff
-planner with a replay proof. S3 added the gNMI path, datastore, Set,
-subscription, clock and telemetry model; the axum HTTP server with the section
-9.2 endpoint table, request policy, run retention, and SSE streams; the full
-CLI; the compose harness; and the dependency-free integration client.
-
-S4 added the framework-free TypeScript workbench under `web/`: the
-deterministic schema canvas and its virtualized DOM mirror, gNMI path
-completion, the validation and ordered-diff scenes, the telemetry stream rail,
-and the modules index. S5 added the production image, the Playwright and axe
-suite, deterministic screenshots, the CI jobs, and the final gate run. The
-image always builds `web/dist`; a source checkout with no build still gets the
-documented `503 UI_NOT_BUILT` response.
-
 ## Build
 
 Requires Rust 1.99.0, pinned by `rust-toolchain.toml`. The web workspace and
@@ -194,10 +174,9 @@ npx playwright test
 bash scripts/gate-b.sh
 ```
 
-Screenshots default to
-`../../.overnight-state/screenshots/yangforge/round-0`; set `SWSYF_SHOT_DIR` to
-place them elsewhere. `scripts/serve-e2e.sh` rebuilds `web/dist` when a source
-file is newer, then runs `target/debug/yangforge-server` with `--clock-manual`.
+Screenshots go to `test-results/screenshots` by default. Set `SWSYF_SHOT_DIR`
+to use a different directory. `scripts/serve-e2e.sh` rebuilds `web/dist` when
+a source file is newer, then starts the server with `--clock-manual`.
 
 ## CLI
 
@@ -322,5 +301,5 @@ statement per line and every argument as a double-quoted string; parsing the
 printed form reproduces the AST digest, which the corpus round-trip test checks
 for every valid module.
 
-`ARCHITECTURE.md` is the binding design for S1-S5 and records each amendment
-under Rulings.
+The subsystem contracts and runtime limits are documented in
+[ARCHITECTURE.md](ARCHITECTURE.md).

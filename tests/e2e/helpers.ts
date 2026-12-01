@@ -16,10 +16,7 @@ export function shotDir(): string {
   if (configured !== undefined && configured.length > 0) {
     return path.resolve(configured);
   }
-  // The control root holds .overnight-state for this session. Keep the literal
-  // one-level default for consumers that run inside overnight-studio instead.
-  const control = path.resolve(process.cwd(), "../../.overnight-state/screenshots/yangforge/round-0");
-  return control;
+  return path.resolve("test-results", "screenshots");
 }
 
 export async function settle(page: Page): Promise<void> {
