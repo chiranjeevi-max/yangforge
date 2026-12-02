@@ -196,6 +196,22 @@ async fn compile_rebuilds_the_active_generation_and_keeps_the_previous_on_failur
 }
 
 #[tokio::test]
+async fn every_listed_feature_is_accepted_by_compile() {
+    let test = test_app();
+    let (status, _, summary) = get(&test.app, "/api/schema").await;
+    assert_eq!(status, StatusCode::OK);
+    let features = summary["features"].as_array().cloned().unwrap_or_default();
+    assert!(!features.is_empty(), "the test schema declares features");
+    let (status, _, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        json!({"modules": [], "features": features}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn a_get_never_pairs_a_new_schema_with_the_previous_datastore() {
     let test = test_app();
     let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";

@@ -49,7 +49,18 @@ pub(crate) fn build(program: &mut Program<'_>, arena: &Arena<'_>) -> Schema {
         }
     }
     finish_mandatory(&mut schema);
-    schema.features = program.features.values().cloned().collect();
+    // Resolution keys features by unit id; the schema indexes `modules` by load order.
+    schema.features = program
+        .features
+        .values()
+        .filter_map(|feature| {
+            let module = module_index.get(&feature.module).copied()?;
+            Some(crate::schema::FeatureDef {
+                module,
+                ..feature.clone()
+            })
+        })
+        .collect();
     schema.identities = program.identities.values().cloned().collect();
     schema.excluded = program.excluded.clone();
     schema.index();
