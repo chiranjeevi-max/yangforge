@@ -13,6 +13,8 @@ import { VIEWS } from "./router.ts";
 import { el, on } from "../util/dom.ts";
 import type { Store } from "../store/store";
 import type { Foley } from "../audio/foley";
+import { toggleTheme } from "./theme.ts";
+import { DEFAULT_SUBSCRIPTION } from "../store/store.ts";
 
 type Section = "navigate" | "fixtures" | "chrome";
 
@@ -101,12 +103,21 @@ export function openPalette(deps: PaletteDeps): void {
   const navigateCommands: Command[] = VIEWS.map((view) => ({
     id: `go-${view.id}`,
     label: `go to ${view.label}`,
-    hint: `g ${view.key} \u00b7 ${view.hint}`,
+    hint: `g ${view.key}`,
     section: "navigate",
     run() {
       deps.navigate({ view: view.id, target: null });
     },
   }));
+  navigateCommands.push({
+    id: "go-modules",
+    label: "open Modules & Features",
+    hint: "g m",
+    section: "navigate",
+    run() {
+      deps.navigate({ view: "modules", target: null });
+    },
+  });
   const fixtures: Command[] = [
     {
       id: "validate-faults",
@@ -114,7 +125,7 @@ export function openPalette(deps: PaletteDeps): void {
       hint: "every diagnostic class",
       section: "fixtures",
       run() {
-        deps.actions.runValidate("faults.json", false);
+        deps.actions.runValidate({ kind: "fixture", fixture: "faults.json" }, false);
         deps.navigate({ view: "validate", target: null });
       },
     },
@@ -124,7 +135,7 @@ export function openPalette(deps: PaletteDeps): void {
       hint: "a clean SONiC snapshot",
       section: "fixtures",
       run() {
-        deps.actions.runValidate("clean.json", false);
+        deps.actions.runValidate({ kind: "fixture", fixture: "clean.json" }, false);
         deps.navigate({ view: "validate", target: null });
       },
     },
@@ -135,7 +146,7 @@ export function openPalette(deps: PaletteDeps): void {
         hint: "config_db fixture",
         section: "fixtures",
         run() {
-          deps.actions.runValidate(fixture, false);
+          deps.actions.runValidate({ kind: "fixture", fixture }, false);
           deps.navigate({ view: "validate", target: null });
         },
       }),
@@ -190,28 +201,33 @@ export function openPalette(deps: PaletteDeps): void {
     ),
     {
       id: "telemetry-fixture",
-      label: "start telemetry port-mtu",
-      hint: "SAMPLE 1s on Ethernet0",
+      label: "subscribe Ethernet0 mtu",
+      hint: "SAMPLE 1s",
       section: "fixtures",
       run() {
-        deps.actions.setTelemetryDraft({
-          path: "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
-          mode: "SAMPLE",
-          intervalMs: 1_000,
-        });
+        deps.actions.setTelemetryDraft({ paths: [DEFAULT_SUBSCRIPTION] });
         deps.actions.startTelemetry();
-        deps.navigate({ view: "telemetry", target: null });
+        deps.navigate({ view: "gnmi", target: null });
       },
     },
   ];
   const chrome: Command[] = [
     {
-      id: "mute",
-      label: state.muted ? "turn interface audio on" : "mute interface audio",
-      hint: "m",
+      id: "audio",
+      label: "Toggle interface audio",
+      hint: state.muted ? "currently muted" : "currently on",
       section: "chrome",
       run() {
         deps.actions.toggleMute();
+      },
+    },
+    {
+      id: "theme",
+      label: "Toggle light / dark theme",
+      hint: "persisted",
+      section: "chrome",
+      run() {
+        toggleTheme();
       },
     },
     {

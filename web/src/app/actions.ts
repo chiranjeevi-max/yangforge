@@ -7,10 +7,15 @@
 import type { ApiClient } from "../api/client";
 import { ApiError } from "../api/client.ts";
 import type {
+  CompileResponse,
   ErrorView,
   FindingsPage,
+  GetDataType,
+  GetResponse,
   PlanEdge,
   SchemaNodeRow,
+  SetOp,
+  SetResponse,
   StreamClose,
   StreamEvent,
   SubscribeRequest,
@@ -23,15 +28,20 @@ import { STORAGE_KEYS, writeStored } from "../util/storage.ts";
 import type { Route } from "./router";
 import {
   defaultExpanded,
+  diffFixturePath,
+  effectiveFeatures,
   requestBody,
+  sourceLabel,
   type Action,
   type BlockedPlan,
   type DiffPair,
+  type InlinePair,
   type SchemaFilter,
   type SchemaTreeData,
   type Store,
   type TelemetryDraft,
   type ValidateFilter,
+  type ValidateSource,
 } from "../store/store";
 
 export const VALIDATE_FIXTURES: readonly string[] = [
@@ -62,6 +72,7 @@ export const DIFF_FIXTURES: readonly string[] = [
 
 const MAX_TREE_NODES = 6_000;
 const CRAWL_CONCURRENCY = 6;
+export const FINDINGS_PAGE = 100;
 
 export interface ActionDeps {
   store: Store;
@@ -76,23 +87,29 @@ export interface AppActions {
   refreshSchema(): void;
   refreshHealth(): void;
   loadTree(): void;
-  loadModule(path: string): void;
+  loadChildren(parent: string): void;
+  setFeatureDraft(features: ReadonlySet<string> | null): void;
+  recompile(): void;
+  compileInline(name: string, source: string): Promise<CompileResponse | null>;
+  setModulesOpen(open: boolean): void;
   openRoute(route: Route): void;
   focusPath(path: string): void;
   selectNode(path: string | null): void;
   toggleNode(path: string): void;
   setExpanded(paths: Iterable<string>): void;
   setSchemaFilter(filter: SchemaFilter): void;
-  runValidate(fixture: string, strict: boolean): void;
+  runValidate(source: ValidateSource, strict: boolean): void;
   setValidateFilter(filter: ValidateFilter): void;
   refreshFindings(): void;
-  runDiff(pair: DiffPair): void;
+  runDiff(pair: DiffPair, inline?: InlinePair | null): void;
   selectOp(id: string | null): void;
   startTelemetry(): void;
   stopTelemetry(): void;
   advanceClock(ms: number): void;
   setTelemetryDraft(draft: Partial<TelemetryDraft>): void;
   selectEvent(seq: number | null): void;
+  gnmiGet(path: string, type: GetDataType): Promise<GetResponse>;
+  gnmiSet(op: SetOp, path: string, value: unknown): Promise<SetResponse>;
   toggleMute(): void;
   announceStatus(text: string, assertive?: boolean): void;
 }
@@ -185,8 +202,12 @@ export function filterQuery(filter: ValidateFilter): {
   severity?: string;
   class?: string;
   table?: string;
+  offset?: number;
 } {
-  const query: { severity?: string; class?: string; table?: string } = {};
+  const query: { severity?: string; class?: string; table?: string; offset?: number } = {};
+  if (filter.offset > 0) {
+    query.offset = filter.offset;
+  }
   if (filter.severity !== null) {
     query.severity = filter.severity;
   }
@@ -308,6 +329,7 @@ export function createActions(deps: ActionDeps): AppActions {
       const children = new Map<string, readonly string[]>();
       const roots: string[] = [];
       const queue: string[] = [];
+      const unloaded = new Set<string>();
       const addNodes = (parent: string, rows: readonly SchemaNodeRow[]): void => {
         const existing = children.get(parent) ?? [];
         const paths: string[] = [...existing];
@@ -345,7 +367,11 @@ export function createActions(deps: ActionDeps): AppActions {
       };
       while (queue.length > 0) {
         if (nodes.size >= MAX_TREE_NODES) {
+          // Past the crawl cap a branch keeps its count and loads on expand.
           truncated = true;
+          for (const parent of queue) {
+            unloaded.add(parent);
+          }
           break;
         }
         const batch = queue.splice(0, CRAWL_CONCURRENCY);
@@ -361,6 +387,7 @@ export function createActions(deps: ActionDeps): AppActions {
         children,
         roots,
         truncated,
+        unloaded,
       };
       dispatch({
         type: "tree/ready",
@@ -414,26 +441,33 @@ export function createActions(deps: ActionDeps): AppActions {
     }
   };
 
-  const runValidate = async (fixture: string, strict: boolean): Promise<void> => {
+  const runValidate = async (source: ValidateSource, strict: boolean): Promise<void> => {
     validateAbort?.abort();
     findingsAbort?.abort();
     const controller = new AbortController();
     validateAbort = controller;
-    dispatch({ type: "validate/fixture", fixture });
+    if (source.kind === "fixture") {
+      dispatch({ type: "validate/fixture", fixture: source.fixture });
+    }
     dispatch({ type: "validate/loading" });
-    const filter = store.getState().validateFilter;
-    status(`validating config_db/${fixture}`);
+    const filter = { ...store.getState().validateFilter, offset: 0 };
+    dispatch({ type: "validate/filter", filter });
+    const label = sourceLabel(source);
+    status(`validating ${label}`);
     try {
       const response: ValidateResponse = await api.validate(
         {
-          snapshot: { path: `config_db/${fixture}` },
+          snapshot:
+            source.kind === "fixture"
+              ? { path: diffFixturePath(source.fixture) }
+              : { inline: source.text },
           strict,
         },
         controller.signal,
       );
       const page: FindingsPage = await api.getFindings(
         response.run_id,
-        { ...filterQuery(filter), limit: 200 },
+        { ...filterQuery(filter), limit: FINDINGS_PAGE },
         controller.signal,
       );
       if (controller.signal.aborted) {
@@ -441,12 +475,10 @@ export function createActions(deps: ActionDeps): AppActions {
       }
       dispatch({
         type: "validate/ready",
-        data: { response, fixture, page, findings: page.findings },
+        data: { response, source, page, findings: page.findings },
       });
       const first = page.findings.find((finding) => finding.severity === "error") ?? page.findings[0];
-      if (first !== undefined) {
-        dispatch({ type: "selection/finding", id: first.id });
-      }
+      dispatch({ type: "selection/finding", id: first?.id ?? null });
       const summary = response.summary;
       note(
         `validation ${response.run_id}: ${String(summary.error)} error, ${String(summary.warning)} warning, ${String(summary.unverifiable)} unverifiable`,
@@ -476,7 +508,7 @@ export function createActions(deps: ActionDeps): AppActions {
     try {
       const page = await api.getFindings(
         run,
-        { ...filterQuery(state.validateFilter), limit: 200 },
+        { ...filterQuery(state.validateFilter), limit: FINDINGS_PAGE },
         controller.signal,
       );
       if (controller.signal.aborted) {
@@ -501,44 +533,96 @@ export function createActions(deps: ActionDeps): AppActions {
     }
   };
 
-  const loadModule = async (path: string): Promise<void> => {
-    status(`compiling ${path}`);
+  const afterCompile = async (result: CompileResponse, label: string): Promise<void> => {
+    schemaEtag = null;
+    dispatch({ type: "features/draft", draft: null });
+    dispatch({ type: "selection/node", path: null });
+    dispatch({ type: "node/idle" });
+    await refreshSchema();
+    await refreshHealth();
+    await loadTree();
+    const errors = result.diagnostics.filter((item) => item.severity === "error").length;
+    note(
+      `compiled ${label} \u00b7 schema ${String(result.schema_id)} \u00b7 ${String(result.counts.nodes)} nodes${errors > 0 ? ` \u00b7 ${plural(errors, "diagnostic", "diagnostics")}` : ""}`,
+      errors > 0 ? "error" : "ok",
+    );
+    status(`schema ${String(result.schema_id)} \u00b7 ${label}`);
+  };
+
+  const recompile = async (): Promise<void> => {
+    const features = [...effectiveFeatures(store.getState())].sort();
+    dispatch({ type: "compile/busy", busy: true });
+    status(`recompiling with ${plural(features.length, "feature", "features")}`);
     try {
-      const result = await api.compile({ modules: [{ path }], features: [] });
-      schemaEtag = null;
-      dispatch({ type: "selection/node", path: null });
-      dispatch({ type: "node/idle" });
-      await refreshSchema();
-      await refreshHealth();
-      await loadTree();
-      note(
-        `compiled ${path} \u00b7 schema ${String(result.schema_id)} \u00b7 ${String(result.counts.nodes)} nodes`,
-        "ok",
-      );
-      status(`schema ${String(result.schema_id)} \u00b7 ${path}`);
+      // An empty module list recompiles the current units with new features.
+      const result = await api.compile({ modules: [], features });
+      await afterCompile(result, plural(features.length, "feature", "features"));
+    } catch (error) {
+      const view = errorView(error);
+      note(`recompile failed: ${view.message}`, "error");
+      status(`recompile failed \u00b7 ${view.code}`);
+    } finally {
+      dispatch({ type: "compile/busy", busy: false });
+    }
+  };
+
+  const compileInline = async (name: string, source: string): Promise<CompileResponse | null> => {
+    const features = [...effectiveFeatures(store.getState())].sort();
+    dispatch({ type: "compile/busy", busy: true });
+    status(`compiling ${name}`);
+    try {
+      const result = await api.compile({ modules: [{ name, source }], features });
+      await afterCompile(result, name);
+      return result;
     } catch (error) {
       const view = errorView(error);
       note(`compile failed: ${view.message}`, "error");
       status(`compile failed \u00b7 ${view.code}`);
+      throw error;
+    } finally {
+      dispatch({ type: "compile/busy", busy: false });
     }
   };
 
-  const runDiff = async (pair: DiffPair): Promise<void> => {
+  const loadChildren = async (parent: string): Promise<void> => {
+    const state = store.getState();
+    if (state.tree.status !== "ready" || !state.tree.data.unloaded.has(parent)) {
+      return;
+    }
+    try {
+      let offset = 0;
+      for (;;) {
+        const page = await api.getTree({ parent, offset, limit: 500 });
+        dispatch({ type: "tree/children", parent, rows: page.nodes });
+        if (!page.truncated || page.nodes.length === 0) {
+          break;
+        }
+        offset += page.nodes.length;
+      }
+      status(`loaded children of ${parent}`);
+    } catch (error) {
+      note(`could not load ${parent}: ${errorView(error).message}`, "error");
+    }
+  };
+
+  const runDiff = async (pair: DiffPair, inline: InlinePair | null): Promise<void> => {
     diffAbort?.abort();
     const controller = new AbortController();
     diffAbort = controller;
-    dispatch({ type: "diff/pair", pair });
+    if (inline === null) {
+      dispatch({ type: "diff/pair", pair });
+      writeStored(STORAGE_KEYS.diffPair, pair);
+    }
     dispatch({ type: "diff/loading" });
-    writeStored(STORAGE_KEYS.diffPair, pair);
-    status(`diffing ${pair.before} \u2192 ${pair.after}`);
+    status(inline === null ? `diffing ${pair.before} \u2192 ${pair.after}` : "diffing pasted snapshots");
     try {
-      const plan = await api.createDiff(requestBody(pair), controller.signal);
+      const plan = await api.createDiff(requestBody(pair, inline), controller.signal);
       if (controller.signal.aborted) {
         return;
       }
       dispatch({
         type: "diff/ready",
-        data: { pair, plan, blocked: null },
+        data: { pair, inline: inline !== null, plan, blocked: null },
       });
       const first = plan.ops[0];
       if (first !== undefined) {
@@ -558,11 +642,7 @@ export function createActions(deps: ActionDeps): AppActions {
         if (blocked !== null) {
           dispatch({
             type: "diff/blocked",
-            data: {
-              pair,
-              plan: null,
-              blocked,
-            },
+            data: { pair, inline: inline !== null, plan: null, blocked },
           });
           dispatch({ type: "selection/op", id: null });
           note(`plan blocked: ${blocked.class}`, "error");
@@ -628,20 +708,18 @@ export function createActions(deps: ActionDeps): AppActions {
     const draft = store.getState().telemetryDraft;
     stopTelemetry(false);
     dispatch({ type: "telemetry/loading" });
-    writeStored(STORAGE_KEYS.telemetryPath, draft.path);
-    writeStored(STORAGE_KEYS.telemetryMode, draft.mode);
-    status(`subscribing ${draft.path}`);
+    writeStored(STORAGE_KEYS.gnmiPaths, draft.paths);
+    status(`subscribing ${plural(draft.paths.length, "path", "paths")}`);
     try {
       const request: SubscribeRequest = {
-        subscription: [
-          draft.mode === "SAMPLE"
-            ? {
-                path: draft.path,
-                mode: draft.mode,
-                sample_interval: draft.intervalMs,
-              }
-            : { path: draft.path, mode: draft.mode },
-        ],
+        subscription: draft.paths.map((item) => ({
+          path: item.path,
+          mode: item.mode,
+          ...(item.mode === "SAMPLE" ? { sample_interval: item.intervalMs } : {}),
+          ...(draft.heartbeatMs === null ? {} : { heartbeat_interval: draft.heartbeatMs }),
+          ...(draft.suppressRedundant ? { suppress_redundant: true } : {}),
+          ...(draft.updatesOnly ? { updates_only: true } : {}),
+        })),
         encoding: "JSON",
       };
       const [subscription, health] = await Promise.all([
@@ -694,7 +772,7 @@ export function createActions(deps: ActionDeps): AppActions {
         `subscribed ${subscription.subscription} \u00b7 ${plural(subscription.paths.length, "path", "paths")}`,
         "ok",
       );
-      status(`${subscription.subscription} \u00b7 ${draft.mode}`);
+      status(`${subscription.subscription} \u00b7 ${plural(draft.paths.length, "path", "paths")}`);
     } catch (error) {
       const view = errorView(error);
       dispatch({ type: "telemetry/error", error: view });
@@ -726,6 +804,10 @@ export function createActions(deps: ActionDeps): AppActions {
   };
 
   const openRoute = (route: Route): void => {
+    if (route.view === "modules") {
+      dispatch({ type: "modules/open", open: true });
+      return;
+    }
     dispatch({ type: "view/set", view: route.view });
     if (route.target !== null && route.target.length > 0) {
       if (route.view === "schema") {
@@ -734,7 +816,7 @@ export function createActions(deps: ActionDeps): AppActions {
         dispatch({ type: "selection/finding", id: route.target });
       } else if (route.view === "diff") {
         dispatch({ type: "selection/op", id: route.target });
-      } else if (route.view === "telemetry") {
+      } else if (route.view === "gnmi") {
         const seq = Number(route.target);
         if (Number.isInteger(seq)) {
           dispatch({ type: "selection/event", seq });
@@ -762,8 +844,24 @@ export function createActions(deps: ActionDeps): AppActions {
       void loadTree();
     },
 
-    loadModule(path) {
-      void loadModule(path);
+    loadChildren(parent) {
+      void loadChildren(parent);
+    },
+
+    setFeatureDraft(features) {
+      dispatch({ type: "features/draft", draft: features });
+    },
+
+    recompile() {
+      void recompile();
+    },
+
+    compileInline(name, source) {
+      return compileInline(name, source);
+    },
+
+    setModulesOpen(open) {
+      dispatch({ type: "modules/open", open });
     },
 
     openRoute,
@@ -795,9 +893,11 @@ export function createActions(deps: ActionDeps): AppActions {
       dispatch({ type: "schema/filter", filter });
     },
 
-    runValidate(fixture, strict) {
-      writeStored(STORAGE_KEYS.validateFixture, fixture);
-      void runValidate(fixture, strict);
+    runValidate(source, strict) {
+      if (source.kind === "fixture") {
+        writeStored(STORAGE_KEYS.validateFixture, source.fixture);
+      }
+      void runValidate(source, strict);
     },
 
     setValidateFilter(filter) {
@@ -809,8 +909,8 @@ export function createActions(deps: ActionDeps): AppActions {
       void refreshFindings();
     },
 
-    runDiff(pair) {
-      void runDiff(pair);
+    runDiff(pair, inline = null) {
+      void runDiff(pair, inline);
     },
 
     selectOp(id) {
@@ -835,6 +935,33 @@ export function createActions(deps: ActionDeps): AppActions {
 
     selectEvent(seq) {
       dispatch({ type: "selection/event", seq });
+    },
+
+    async gnmiGet(path, type) {
+      status(`Get ${type} ${path}`);
+      try {
+        return await api.get([path], type);
+      } catch (error) {
+        note(`Get failed: ${errorView(error).message}`, "error");
+        throw error;
+      }
+    },
+
+    async gnmiSet(op, path, value) {
+      status(`Set ${op} ${path}`);
+      const body =
+        op === "delete" ? { delete: [path] } : { [op]: [{ path, value }] };
+      try {
+        const result = await api.set(body);
+        note(
+          result.noop ? "Set applied: no change" : `Set applied: ${plural(result.changes.length, "change", "changes")}`,
+          "ok",
+        );
+        return result;
+      } catch (error) {
+        note(`Set refused: ${errorView(error).message}`, "error");
+        throw error;
+      }
     },
 
     toggleMute() {

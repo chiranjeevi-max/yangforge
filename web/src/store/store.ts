@@ -1,7 +1,8 @@
 /**
- * One immutable state tree, one reducer, no framework. Only the view, the mute
- * flag, and the three fixtures the operator chose are persisted; every other
- * slice is rebuilt from the server after a schema or datastore change.
+ * One immutable state tree, one reducer, no framework. Only the workspace,
+ * the mute flag, the operator's fixtures, and the subscription draft are
+ * persisted; every other slice is rebuilt from the server after a schema or
+ * datastore change.
  */
 
 import type {
@@ -9,9 +10,11 @@ import type {
   ErrorView,
   Finding,
   FindingClass,
+  FindingsPage,
   HealthInfo,
   NodeKind,
   PlanEdge,
+  PlanOperation,
   PlanResponse,
   SchemaModule,
   SchemaNodeDetail,
@@ -22,8 +25,9 @@ import type {
   StreamEvent,
   SubscribeMode,
   SubscribeResponse,
+  SummaryCounts,
   ValidateResponse,
-  ViewId,
+  WorkspaceId,
 } from "../api/types";
 import type { StreamStatus } from "../api/client";
 
@@ -49,6 +53,8 @@ export interface SchemaTreeData {
   children: ReadonlyMap<string, readonly string[]>;
   roots: readonly string[];
   truncated: boolean;
+  /** Branches whose children are known to exist but were not crawled. */
+  unloaded: ReadonlySet<string>;
 }
 
 export interface Selection {
@@ -67,16 +73,34 @@ export interface ValidateFilter {
   severity: Severity | null;
   class: FindingClass | null;
   table: string | null;
+  offset: number;
 }
+
+/** What a validation run read: a disk fixture or an operator's own JSON. */
+export type ValidateSource =
+  | { kind: "fixture"; fixture: string }
+  | { kind: "inline"; name: string; text: string };
 
 export interface ValidateData {
   response: ValidateResponse;
-  fixture: string;
-  page: import("../api/types").FindingsPage;
+  source: ValidateSource;
+  page: FindingsPage;
   findings: Finding[];
 }
 
+export interface RunRecord {
+  runId: string;
+  label: string;
+  strict: boolean;
+  summary: SummaryCounts;
+}
+
 export interface DiffPair {
+  before: string;
+  after: string;
+}
+
+export interface InlinePair {
   before: string;
   after: string;
 }
@@ -90,6 +114,7 @@ export interface BlockedPlan {
 
 export interface DiffData {
   pair: DiffPair;
+  inline: boolean;
   plan: PlanResponse | null;
   blocked: BlockedPlan | null;
 }
@@ -106,14 +131,25 @@ export interface TelemetrySession {
   startedAt: number;
 }
 
-export interface TelemetryDraft {
+export interface SubscriptionPath {
   path: string;
   mode: SubscribeMode;
   intervalMs: number;
 }
 
+export interface TelemetryDraft {
+  paths: readonly SubscriptionPath[];
+  heartbeatMs: number | null;
+  suppressRedundant: boolean;
+  updatesOnly: boolean;
+}
+
+export const MAX_SUBSCRIPTION_PATHS = 256;
+export const EVENT_RING = 1024;
+
 export interface AppState {
-  view: ViewId;
+  view: WorkspaceId;
+  modulesOpen: boolean;
   muted: boolean;
   health: LoadState<HealthInfo>;
   schema: LoadState<SchemaSummary>;
@@ -122,11 +158,15 @@ export interface AppState {
   node: LoadState<SchemaNodeDetail>;
   selection: Selection;
   schemaFilter: SchemaFilter;
+  /** Pending enabled features; null while the sheet has no unsaved edits. */
+  featureDraft: ReadonlySet<string> | null;
+  compiling: boolean;
   validate: LoadState<ValidateData>;
   validateFilter: ValidateFilter;
+  validateRuns: readonly RunRecord[];
+  validateFixture: string;
   diff: LoadState<DiffData>;
   diffPair: DiffPair;
-  validateFixture: string;
   telemetry: LoadState<TelemetrySession>;
   telemetryDraft: TelemetryDraft;
   lastAction: string;
@@ -134,7 +174,8 @@ export interface AppState {
 }
 
 export type Action =
-  | { type: "view/set"; view: ViewId }
+  | { type: "view/set"; view: WorkspaceId }
+  | { type: "modules/open"; open: boolean }
   | { type: "mute/set"; muted: boolean }
   | { type: "health/loading" }
   | { type: "health/ready"; data: HealthInfo }
@@ -142,9 +183,12 @@ export type Action =
   | { type: "schema/loading" }
   | { type: "schema/ready"; data: SchemaSummary }
   | { type: "schema/error"; error: ErrorView }
+  | { type: "features/draft"; draft: ReadonlySet<string> | null }
+  | { type: "compile/busy"; busy: boolean }
   | { type: "tree/loading" }
   | { type: "tree/ready"; data: SchemaTreeData; expanded: ReadonlySet<string> }
   | { type: "tree/error"; error: ErrorView }
+  | { type: "tree/children"; parent: string; rows: readonly SchemaNodeRow[] }
   | { type: "tree/expanded"; expanded: ReadonlySet<string> }
   | { type: "tree/toggle"; path: string }
   | { type: "schema/filter"; filter: SchemaFilter }
@@ -159,7 +203,7 @@ export type Action =
   | { type: "validate/loading" }
   | { type: "validate/ready"; data: ValidateData }
   | { type: "validate/error"; error: ErrorView }
-  | { type: "validate/page"; page: import("../api/types").FindingsPage; findings: Finding[] }
+  | { type: "validate/page"; page: FindingsPage; findings: Finding[] }
   | { type: "validate/filter"; filter: ValidateFilter }
   | { type: "validate/fixture"; fixture: string }
   | { type: "diff/loading" }
@@ -189,19 +233,25 @@ const EMPTY_SELECTION: Selection = {
 
 const DEFAULT_MODULES = ["/port:sonic-port"];
 
+export const DEFAULT_SUBSCRIPTION: SubscriptionPath = {
+  path: "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
+  mode: "SAMPLE",
+  intervalMs: 1000,
+};
+
 export interface StoreSeed {
-  view?: ViewId;
+  view?: WorkspaceId;
   muted?: boolean;
   validateFixture?: string;
   diffPair?: DiffPair;
-  telemetryPath?: string;
-  telemetryMode?: SubscribeMode;
+  telemetryPaths?: readonly SubscriptionPath[];
 }
 
 export function initialise(seed: StoreSeed = {}): AppState {
   return {
-    view: seed.view ?? "schema",
-    muted: seed.muted ?? false,
+    view: seed.view ?? "validate",
+    modulesOpen: false,
+    muted: seed.muted ?? true,
     health: { status: "idle" },
     schema: { status: "idle" },
     tree: { status: "idle" },
@@ -209,16 +259,20 @@ export function initialise(seed: StoreSeed = {}): AppState {
     node: { status: "idle" },
     selection: EMPTY_SELECTION,
     schemaFilter: { module: null, kind: null },
+    featureDraft: null,
+    compiling: false,
     validate: { status: "idle" },
-    validateFilter: { severity: null, class: null, table: null },
+    validateFilter: { severity: null, class: null, table: null, offset: 0 },
+    validateRuns: [],
+    validateFixture: seed.validateFixture ?? "faults.json",
     diff: { status: "idle" },
     diffPair: seed.diffPair ?? { before: "vlan-broken.json", after: "clean.json" },
-    validateFixture: seed.validateFixture ?? "faults.json",
     telemetry: { status: "idle" },
     telemetryDraft: {
-      path: seed.telemetryPath ?? "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
-      mode: seed.telemetryMode ?? "SAMPLE",
-      intervalMs: 1000,
+      paths: seed.telemetryPaths ?? [DEFAULT_SUBSCRIPTION],
+      heartbeatMs: null,
+      suppressRedundant: false,
+      updatesOnly: false,
     },
     lastAction: "boot",
     epoch: 0,
@@ -249,25 +303,48 @@ function failed(error: ErrorView): LoadFailure {
   return { status: "error", error };
 }
 
-function withMuted(state: AppState, muted: boolean): AppState {
-  return state.muted === muted ? state : { ...state, muted };
-}
-
-function pushEvent(session: TelemetrySession, event: StreamEvent): TelemetrySession {
-  const events =
-    session.events.length >= 1024
-      ? [...session.events.slice(session.events.length - 1023), event]
-      : [...session.events, event];
-  return { ...session, events };
-}
-
 function pushEvents(session: TelemetrySession, incoming: readonly StreamEvent[]): TelemetrySession {
   if (incoming.length === 0) {
     return session;
   }
   const merged = [...session.events, ...incoming];
-  const events = merged.length > 1024 ? merged.slice(merged.length - 1024) : merged;
+  const events = merged.length > EVENT_RING ? merged.slice(merged.length - EVENT_RING) : merged;
   return { ...session, events };
+}
+
+function withSession(
+  state: AppState,
+  update: (session: TelemetrySession) => TelemetrySession,
+): AppState {
+  if (state.telemetry.status !== "ready") {
+    return state;
+  }
+  return { ...state, telemetry: { status: "ready", data: update(state.telemetry.data) } };
+}
+
+function mergeChildren(
+  tree: SchemaTreeData,
+  parent: string,
+  rows: readonly SchemaNodeRow[],
+): SchemaTreeData {
+  const nodes = new Map(tree.nodes);
+  const children = new Map(tree.children);
+  const unloaded = new Set(tree.unloaded);
+  const known = new Set(children.get(parent) ?? []);
+  const paths = [...known];
+  for (const row of rows) {
+    nodes.set(row.path, row);
+    if (!known.has(row.path)) {
+      paths.push(row.path);
+      known.add(row.path);
+    }
+    if (row.children > 0 && !children.has(row.path)) {
+      unloaded.add(row.path);
+    }
+  }
+  children.set(parent, paths);
+  unloaded.delete(parent);
+  return { ...tree, nodes, children, unloaded };
 }
 
 export function reduce(state: AppState, action: Action): AppState {
@@ -276,8 +353,10 @@ export function reduce(state: AppState, action: Action): AppState {
       return state.view === action.view
         ? state
         : { ...state, view: action.view, epoch: state.epoch + 1 };
+    case "modules/open":
+      return state.modulesOpen === action.open ? state : { ...state, modulesOpen: action.open };
     case "mute/set":
-      return withMuted(state, action.muted);
+      return state.muted === action.muted ? state : { ...state, muted: action.muted };
     case "health/loading":
       return { ...state, health: { status: "loading" } };
     case "health/ready":
@@ -290,6 +369,10 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, schema: { status: "ready", data: action.data } };
     case "schema/error":
       return { ...state, schema: failed(action.error) };
+    case "features/draft":
+      return { ...state, featureDraft: action.draft };
+    case "compile/busy":
+      return state.compiling === action.busy ? state : { ...state, compiling: action.busy };
     case "tree/loading":
       return { ...state, tree: { status: "loading" } };
     case "tree/ready":
@@ -300,6 +383,13 @@ export function reduce(state: AppState, action: Action): AppState {
       };
     case "tree/error":
       return { ...state, tree: failed(action.error) };
+    case "tree/children":
+      return state.tree.status === "ready"
+        ? {
+            ...state,
+            tree: { status: "ready", data: mergeChildren(state.tree.data, action.parent, action.rows) },
+          }
+        : state;
     case "tree/expanded":
       return { ...state, treeExpanded: action.expanded };
     case "tree/toggle": {
@@ -343,12 +433,22 @@ export function reduce(state: AppState, action: Action): AppState {
         : { ...state, selection: { ...state.selection, eventSeq: action.seq } };
     case "validate/loading":
       return { ...state, validate: { status: "loading" } };
-    case "validate/ready":
+    case "validate/ready": {
+      const { response, source } = action.data;
+      const record: RunRecord = {
+        runId: response.run_id,
+        label: sourceLabel(source),
+        strict: response.strict,
+        summary: response.summary,
+      };
+      const runs = [record, ...state.validateRuns.filter((run) => run.runId !== record.runId)];
       return {
         ...state,
         validate: { status: "ready", data: action.data },
-        validateFixture: action.data.fixture,
+        validateRuns: runs.slice(0, 16),
+        validateFixture: source.kind === "fixture" ? source.fixture : state.validateFixture,
       };
+    }
     case "validate/error":
       return { ...state, validate: failed(action.error) };
     case "validate/page": {
@@ -359,11 +459,7 @@ export function reduce(state: AppState, action: Action): AppState {
         ...state,
         validate: {
           status: "ready",
-          data: {
-            ...state.validate.data,
-            page: action.page,
-            findings: action.findings,
-          },
+          data: { ...state.validate.data, page: action.page, findings: action.findings },
         },
       };
     }
@@ -374,7 +470,6 @@ export function reduce(state: AppState, action: Action): AppState {
     case "diff/loading":
       return { ...state, diff: { status: "loading" } };
     case "diff/ready":
-      return { ...state, diff: { status: "ready", data: action.data } };
     case "diff/blocked":
       return { ...state, diff: { status: "ready", data: action.data } };
     case "diff/error":
@@ -387,87 +482,40 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, telemetry: { status: "ready", data: action.session } };
     case "telemetry/error":
       return { ...state, telemetry: failed(action.error) };
-    case "telemetry/status": {
-      if (state.telemetry.status !== "ready") {
-        return state;
-      }
-      return {
-        ...state,
-        telemetry: {
-          status: "ready",
-          data: { ...state.telemetry.data, streamStatus: action.status },
-        },
-      };
-    }
-    case "telemetry/event": {
-      if (state.telemetry.status !== "ready") {
-        return state;
-      }
-      return {
-        ...state,
-        telemetry: {
-          status: "ready",
-          data: pushEvent(state.telemetry.data, action.event),
-        },
-      };
-    }
-    case "telemetry/events": {
-      if (state.telemetry.status !== "ready") {
-        return state;
-      }
-      return {
-        ...state,
-        telemetry: {
-          status: "ready",
-          data: pushEvents(state.telemetry.data, action.events),
-        },
-      };
-    }
-    case "telemetry/close": {
-      if (state.telemetry.status !== "ready") {
-        return state;
-      }
-      return {
-        ...state,
-        telemetry: {
-          status: "ready",
-          data: { ...state.telemetry.data, close: action.close, streamStatus: "closed" },
-        },
-      };
-    }
-    case "telemetry/overflow": {
-      if (state.telemetry.status !== "ready") {
-        return state;
-      }
-      return {
-        ...state,
-        telemetry: {
-          status: "ready",
-          data: { ...state.telemetry.data, dropped: action.dropped },
-        },
-      };
-    }
-    case "telemetry/clock": {
-      if (state.telemetry.status !== "ready") {
-        return state;
-      }
-      return {
-        ...state,
-        telemetry: {
-          status: "ready",
-          data: {
-            ...state.telemetry.data,
-            clockNs: action.nowNs,
-            clockTick: action.tick,
-            manual: action.manual,
-          },
-        },
-      };
-    }
+    case "telemetry/status":
+      return withSession(state, (session) => ({ ...session, streamStatus: action.status }));
+    case "telemetry/event":
+      return withSession(state, (session) => pushEvents(session, [action.event]));
+    case "telemetry/events":
+      return withSession(state, (session) => pushEvents(session, action.events));
+    case "telemetry/close":
+      return withSession(state, (session) => ({
+        ...session,
+        close: action.close,
+        streamStatus: "closed",
+      }));
+    case "telemetry/overflow":
+      return withSession(state, (session) => ({ ...session, dropped: action.dropped }));
+    case "telemetry/clock":
+      return withSession(state, (session) => ({
+        ...session,
+        clockNs: action.nowNs,
+        clockTick: action.tick,
+        manual: action.manual,
+      }));
     case "telemetry/reset":
-      return { ...state, telemetry: { status: "idle" }, selection: { ...state.selection, eventSeq: null } };
-    case "telemetry/draft":
-      return { ...state, telemetryDraft: { ...state.telemetryDraft, ...action.draft } };
+      return {
+        ...state,
+        telemetry: { status: "idle" },
+        selection: { ...state.selection, eventSeq: null },
+      };
+    case "telemetry/draft": {
+      const draft = { ...state.telemetryDraft, ...action.draft };
+      if (draft.paths.length > MAX_SUBSCRIPTION_PATHS) {
+        draft.paths = draft.paths.slice(0, MAX_SUBSCRIPTION_PATHS);
+      }
+      return { ...state, telemetryDraft: draft };
+    }
     case "status/text":
       return state.lastAction === action.text ? state : { ...state, lastAction: action.text };
   }
@@ -506,8 +554,40 @@ export function createStore(seed: StoreSeed = {}): Store {
   };
 }
 
+export function sourceLabel(source: ValidateSource): string {
+  return source.kind === "fixture" ? `config_db/${source.fixture}` : source.name;
+}
+
 export function schemaModules(state: AppState): readonly SchemaModule[] {
   return state.schema.status === "ready" ? state.schema.data.modules : [];
+}
+
+/** The features a recompile would enable: the draft, or what is compiled now. */
+export function effectiveFeatures(state: AppState): ReadonlySet<string> {
+  if (state.featureDraft !== null) {
+    return state.featureDraft;
+  }
+  return new Set(state.schema.status === "ready" ? state.schema.data.enabled_features : []);
+}
+
+/** How many feature toggles differ from the compiled set. */
+export function pendingFeatureCount(state: AppState): number {
+  if (state.featureDraft === null || state.schema.status !== "ready") {
+    return 0;
+  }
+  const compiled = new Set(state.schema.data.enabled_features);
+  let count = 0;
+  for (const feature of state.featureDraft) {
+    if (!compiled.has(feature)) {
+      count += 1;
+    }
+  }
+  for (const feature of compiled) {
+    if (!state.featureDraft.has(feature)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function selectedFinding(state: AppState): Finding | null {
@@ -515,19 +595,16 @@ export function selectedFinding(state: AppState): Finding | null {
     return null;
   }
   return (
-    state.validate.data.findings.find(
-      (finding) => finding.id === state.selection.findingId,
-    ) ?? null
+    state.validate.data.findings.find((finding) => finding.id === state.selection.findingId) ??
+    null
   );
 }
 
-export function selectedOperation(state: AppState): import("../api/types").PlanOperation | null {
+export function selectedOperation(state: AppState): PlanOperation | null {
   if (state.diff.status !== "ready" || state.diff.data.plan === null) {
     return null;
   }
-  return (
-    state.diff.data.plan.ops.find((operation) => operation.id === state.selection.opId) ?? null
-  );
+  return state.diff.data.plan.ops.find((operation) => operation.id === state.selection.opId) ?? null;
 }
 
 export function selectedEvent(state: AppState): StreamEvent | null {
@@ -535,9 +612,7 @@ export function selectedEvent(state: AppState): StreamEvent | null {
     return null;
   }
   return (
-    state.telemetry.data.events.find(
-      (event) => event.seq === state.selection.eventSeq,
-    ) ?? null
+    state.telemetry.data.events.find((event) => event.seq === state.selection.eventSeq) ?? null
   );
 }
 
@@ -546,7 +621,10 @@ export function diffFixturePath(fixture: string): string {
   return fixture.startsWith("diff/") ? fixture : `config_db/${fixture}`;
 }
 
-export function requestBody(pair: DiffPair): DiffRequest {
+export function requestBody(pair: DiffPair, inline: InlinePair | null = null): DiffRequest {
+  if (inline !== null) {
+    return { before: { inline: inline.before }, after: { inline: inline.after } };
+  }
   return {
     before: { path: diffFixturePath(pair.before) },
     after: { path: diffFixturePath(pair.after) },

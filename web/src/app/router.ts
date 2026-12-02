@@ -1,36 +1,49 @@
 /**
- * Hash routing. The optional target is everything after the view segment, so a
- * schema path keeps its slashes: `#/schema/%2Fport%3Asonic-port%2FPORT`.
+ * Hash routing. Four workspaces (`#/validate`, `#/schema`, `#/diff`,
+ * `#/gnmi`) plus `#/modules`, which opens the Modules sheet over whichever
+ * workspace was last shown. The optional target is everything after the view
+ * segment, so a schema path keeps its slashes:
+ * `#/schema/%2Fport%3Asonic-port%2FPORT`. The retired `#/telemetry` route
+ * answers as `#/gnmi`.
  */
 
-import type { ViewId } from "../api/types";
+import type { ViewId, WorkspaceId } from "../api/types";
 
 export interface ViewMeta {
-  id: ViewId;
-  index: string;
+  id: WorkspaceId;
   label: string;
-  hint: string;
   key: string;
 }
 
 export const VIEWS: readonly ViewMeta[] = [
-  { id: "schema", index: "01", label: "schema", hint: "tree, types, constraints", key: "s" },
-  { id: "validate", index: "02", label: "validate", hint: "config_db findings", key: "v" },
-  { id: "diff", index: "03", label: "diff", hint: "ordered change plan", key: "d" },
-  { id: "telemetry", index: "04", label: "telemetry", hint: "gNMI stream rail", key: "t" },
-  { id: "modules", index: "05", label: "modules", hint: "vendored provenance", key: "m" },
+  { id: "validate", label: "Validate", key: "v" },
+  { id: "schema", label: "Schema", key: "s" },
+  { id: "diff", label: "Diff", key: "d" },
+  { id: "gnmi", label: "gNMI", key: "t" },
 ];
 
-export const VIEW_IDS: readonly ViewId[] = VIEWS.map((view) => view.id);
+export const WORKSPACE_IDS: readonly WorkspaceId[] = VIEWS.map((view) => view.id);
+export const VIEW_IDS: readonly ViewId[] = [...WORKSPACE_IDS, "modules"];
 
-function isView(value: string): value is ViewId {
-  return (VIEW_IDS as readonly string[]).includes(value);
+const ALIASES: Readonly<Record<string, ViewId>> = { telemetry: "gnmi" };
+
+export function isWorkspace(value: unknown): value is WorkspaceId {
+  return typeof value === "string" && (WORKSPACE_IDS as readonly string[]).includes(value);
+}
+
+function asView(value: string): ViewId | null {
+  if ((VIEW_IDS as readonly string[]).includes(value)) {
+    return value as ViewId;
+  }
+  return ALIASES[value] ?? null;
 }
 
 export interface Route {
   view: ViewId;
   target: string | null;
 }
+
+export const DEFAULT_ROUTE: Route = { view: "validate", target: null };
 
 export function parseHash(hash: string): Route | null {
   const text = hash.startsWith("#") ? hash.slice(1) : hash;
@@ -41,8 +54,8 @@ export function parseHash(hash: string): Route | null {
   const queryAt = rest.indexOf("?");
   const path = queryAt < 0 ? rest : rest.slice(0, queryAt);
   const slash = path.indexOf("/");
-  const viewText = slash < 0 ? path : path.slice(0, slash);
-  if (!isView(viewText)) {
+  const view = asView(slash < 0 ? path : path.slice(0, slash));
+  if (view === null) {
     return null;
   }
   const targetText = slash < 0 ? "" : path.slice(slash + 1);
@@ -54,7 +67,7 @@ export function parseHash(hash: string): Route | null {
       target = targetText;
     }
   }
-  return { view: viewText, target };
+  return { view, target };
 }
 
 export function routeHash(route: Route): string {
@@ -67,10 +80,10 @@ export function routeHash(route: Route): string {
 
 export function routeTitle(route: Route): string {
   const meta = VIEWS.find((view) => view.id === route.view);
-  const label = meta === undefined ? route.view : meta.label;
+  const label = meta === undefined ? "Modules" : meta.label;
   const target =
-    route.target === null || route.target.length === 0 ? "" : ` \u00b7 ${route.target}`;
-  return `${label}${target} \u00b7 yangforge`;
+    route.target === null || route.target.length === 0 ? "" : ` · ${route.target}`;
+  return `${label}${target} · yangforge`;
 }
 
 export interface Router {
@@ -81,7 +94,7 @@ export interface Router {
 
 export function startRouter(initial: Route, onChange: (route: Route) => void): Router {
   let current = initial;
-  if (parseHash(window.location.hash) === null) {
+  if (window.location.hash !== routeHash(initial)) {
     window.history.replaceState(null, "", routeHash(initial));
   }
 
@@ -97,6 +110,9 @@ export function startRouter(initial: Route, onChange: (route: Route) => void): R
       return;
     }
     current = parsed;
+    if (routeHash(parsed) !== window.location.hash) {
+      window.history.replaceState(null, "", routeHash(parsed));
+    }
     announce(parsed);
   };
 

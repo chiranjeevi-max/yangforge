@@ -9,22 +9,20 @@ interface ShortcutRow {
 }
 
 const ROWS: readonly ShortcutRow[] = [
-  { keys: ["\u2318K"], action: "command palette" },
+  { keys: ["\u2318K"], action: "command palette (audio, theme, fixtures)" },
   { keys: ["?"], action: "this sheet" },
-  { keys: ["g", "s"], action: "schema" },
-  { keys: ["g", "v"], action: "validate" },
-  { keys: ["g", "d"], action: "diff" },
-  { keys: ["g", "t"], action: "telemetry" },
-  { keys: ["g", "m"], action: "modules" },
-  { keys: ["m"], action: "mute interface audio" },
-  { keys: ["0"], action: "fit the schema tree" },
-  { keys: ["1"], action: "one to one on the selection" },
-  { keys: ["+", "\u2212"], action: "zoom the schema tree" },
-  { keys: ["\u2190", "\u2191", "\u2192", "\u2193"], action: "pan the schema canvas" },
-  { keys: ["enter"], action: "expand or collapse the selected node" },
-  { keys: ["esc"], action: "clear selection or close a dialog" },
+  { keys: ["g", "v"], action: "Validate" },
+  { keys: ["g", "s"], action: "Schema" },
+  { keys: ["g", "d"], action: "Diff" },
+  { keys: ["g", "t"], action: "gNMI" },
+  { keys: ["g", "m"], action: "Modules & Features" },
+  { keys: ["\u2191", "\u2193"], action: "move through a list" },
+  { keys: ["\u2190", "\u2192"], action: "collapse or expand a tree row" },
+  { keys: ["enter"], action: "open the focused row" },
+  { keys: ["\u2190", "\u2192"], action: "resize a focused split handle" },
+  { keys: ["0", "1", "+", "\u2212"], action: "fit, 1:1, and zoom the schema graph" },
+  { keys: ["esc"], action: "close a sheet, menu, or dialog" },
   { keys: ["tab"], action: "move focus" },
-  { keys: ["\u21b5"], action: "accept the completion or run the command" },
 ];
 
 function column(rows: readonly ShortcutRow[]): HTMLElement {
@@ -54,7 +52,7 @@ export function openShortcuts(): void {
     }),
   );
   openDialog({
-    title: "keyboard shortcuts",
+    title: "Keyboard shortcuts",
     content,
     className: "shortcuts-dialog",
   });
