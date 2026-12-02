@@ -22,7 +22,12 @@ export type IconName =
   | "copy"
   | "tree"
   | "list"
-  | "menu";
+  | "menu"
+  | "more"
+  | "sun"
+  | "moon"
+  | "unfold"
+  | "fold";
 
 const PATHS: Record<IconName, readonly string[]> = {
   "chevron-right": ["M5 3l4 4-4 4"],
@@ -45,6 +50,21 @@ const PATHS: Record<IconName, readonly string[]> = {
   tree: ["M2.5 3h3", "M2.5 7h3", "M2.5 11h3", "M7 3v8", "M7 7h3"],
   list: ["M3 3h1", "M3 7h1", "M3 11h1", "M6 3h6", "M6 7h6", "M6 11h6"],
   menu: ["M2 4h10", "M2 7h10", "M2 10h10"],
+  more: ["M3 6.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2z", "M7 6.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2z", "M11 6.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2z"],
+  sun: [
+    "M7 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
+    "M7 1v1.2",
+    "M7 11.8V13",
+    "M1 7h1.2",
+    "M11.8 7H13",
+    "M2.8 2.8l.85.85",
+    "M10.35 10.35l.85.85",
+    "M2.8 11.2l.85-.85",
+    "M10.35 3.65l.85-.85",
+  ],
+  moon: ["M11.5 8.5A5 5 0 0 1 5.5 2.5a5 5 0 1 0 6 6z"],
+  unfold: ["M4 5l3-3 3 3", "M4 9l3 3 3-3"],
+  fold: ["M4 2l3 3 3-3", "M4 12l3-3 3 3"],
 };
 
 export function icon(name: IconName, size = 14): SVGSVGElement {

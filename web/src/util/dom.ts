@@ -92,7 +92,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   }
   if (
     props.value !== undefined &&
-    (element instanceof HTMLInputElement || element instanceof HTMLSelectElement)
+    (element instanceof HTMLInputElement ||
+      element instanceof HTMLSelectElement ||
+      element instanceof HTMLOptionElement ||
+      element instanceof HTMLTextAreaElement)
   ) {
     element.value = props.value;
   }
