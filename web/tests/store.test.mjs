@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createStore, defaultExpanded, requestBody } from "../src/store/store.ts";
+import { createStore, defaultExpanded, pendingFeatureCount, requestBody } from "../src/store/store.ts";
 
 const summary = {
   schema_id: 1,
@@ -49,11 +49,11 @@ const page = {
 test("the store starts idle and switches views immutably", () => {
   const store = createStore();
   const first = store.getState();
-  assert.equal(first.view, "schema");
+  assert.equal(first.view, "validate");
   assert.equal(first.schema.status, "idle");
-  store.dispatch({ type: "view/set", view: "validate" });
+  store.dispatch({ type: "view/set", view: "schema" });
   const next = store.getState();
-  assert.equal(next.view, "validate");
+  assert.equal(next.view, "schema");
   assert.notEqual(next, first);
   assert.equal(next.epoch, first.epoch + 1);
 });
@@ -86,13 +86,30 @@ test("a validation page only lands after a ready run", () => {
         schema_id: 1,
         transport: "sse-sim",
       },
-      fixture: "faults.json",
+      source: { kind: "fixture", fixture: "faults.json" },
       page,
       findings: [],
     },
   });
   store.dispatch({ type: "validate/page", page, findings: [] });
   assert.equal(store.getState().validate.status, "ready");
+  assert.deepEqual(store.getState().validateRuns.map((run) => run.label), ["config_db/faults.json"]);
+});
+
+test("interface audio starts muted and the Modules sheet starts closed", () => {
+  const state = createStore().getState();
+  assert.equal(state.muted, true);
+  assert.equal(state.modulesOpen, false);
+});
+
+test("pending feature edits count both enabled and disabled toggles", () => {
+  const store = createStore();
+  store.dispatch({ type: "schema/ready", data: { ...summary, enabled_features: ["a", "b"] } });
+  assert.equal(pendingFeatureCount(store.getState()), 0);
+  store.dispatch({ type: "features/draft", draft: new Set(["b", "c"]) });
+  assert.equal(pendingFeatureCount(store.getState()), 2);
+  store.dispatch({ type: "features/draft", draft: null });
+  assert.equal(pendingFeatureCount(store.getState()), 0);
 });
 
 test("telemetry events keep a 1024-event ring and merge batches", () => {
@@ -173,4 +190,9 @@ test("diff request bodies point at the fixture root, never the working directory
       after: { path: "diff/blocked-delete-after.json" },
     },
   );
+});
+
+test("inline diff bodies carry the pasted documents instead of fixture paths", () => {
+  const body = requestBody({ before: "clean.json", after: "clean.json" }, { before: "{\"A\":1}", after: "{\"A\":2}" });
+  assert.deepEqual(body, { before: { inline: "{\"A\":1}" }, after: { inline: "{\"A\":2}" } });
 });

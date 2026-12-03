@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSchemaLayout, drawSchemaTree, emptyStats } from "../src/canvas/schema-tree.ts";
+import { ancestorChain, buildSchemaLayout, drawSchemaTree, emptyStats } from "../src/canvas/schema-tree.ts";
+
+const palette = {
+  bg: "bg", band: "band", line: "line", structure: "structure", node: "node", nodeHover: "nodeHover",
+  ink: "ink", ink2: "ink2", ink3: "ink3", edgeActive: "edgeActive", selected: "selected",
+  sync: "sync", update: "update", delete: "delete",
+};
 
 function row(path, name, kind, children = 0, type = null) {
   return {
@@ -153,7 +159,7 @@ test("the painter writes the reusable stats object without allocating a result",
   });
   const stats = emptyStats();
   const camera = { x: 0, y: 0, scale: 1 };
-  drawSchemaTree(ctx, 1200, 800, layout, camera, "/port:sonic-port/PORT/PORT_LIST/mtu", null, stats);
+  drawSchemaTree(ctx, 1200, 800, layout, camera, palette, "/port:sonic-port/PORT/PORT_LIST/mtu", null, null, stats);
   assert.equal(stats.lod, "labels");
   assert.equal(stats.drawn, 5);
   assert.equal(stats.visible, 5);
@@ -181,7 +187,7 @@ test("schema connectors meet both node borders after panning and zooming", () =>
     fillText() {},
   };
 
-  drawSchemaTree(ctx, 1200, 800, layout, { x: 37, y: 31, scale: 1.3 }, null, null, emptyStats());
+  drawSchemaTree(ctx, 1200, 800, layout, { x: 37, y: 31, scale: 1.3 }, palette, null, null, null, emptyStats());
 
   const listId = layout.byPath.get(listPath);
   const mtuId = layout.byPath.get(listPath + "/mtu");
@@ -190,4 +196,32 @@ test("schema connectors meet both node borders after panning and zooming", () =>
   const edge = paths[layout.edges.findIndex(({ from, to }) => from === listId && to === mtuId)];
   assert.deepEqual(edge[0], [list.x + list.width, list.y + list.height / 2]);
   assert.deepEqual(edge.at(-1), [mtu.x, mtu.y + mtu.height / 2]);
+});
+
+test("the selected node's ancestor connectors are stroked with edgeActive", () => {
+  const listPath = "/port:sonic-port/PORT/PORT_LIST";
+  const layout = buildSchemaLayout(
+    tree(),
+    new Set(["/port:sonic-port", "/port:sonic-port/PORT", listPath]),
+    { module: null, kind: null },
+    measure,
+  );
+  const selected = layout.byPath.get(listPath + "/mtu");
+  const chain = ancestorChain(layout, selected, null);
+  assert.equal(chain.reduce((sum, value) => sum + value, 0), 4);
+  let style = "";
+  let active = 0;
+  const ctx = {
+    set strokeStyle(value) { style = value; },
+    get strokeStyle() { return style; },
+    beginPath() {},
+    moveTo() { if (style === "edgeActive") active += 1; },
+    lineTo() {},
+    stroke() {},
+    fillRect() {},
+    strokeRect() {},
+    fillText() {},
+  };
+  drawSchemaTree(ctx, 1200, 800, layout, { x: 0, y: 0, scale: 1 }, palette, listPath + "/mtu", null, chain, emptyStats());
+  assert.equal(active, 3);
 });

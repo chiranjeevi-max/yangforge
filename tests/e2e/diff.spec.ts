@@ -1,5 +1,11 @@
-import { expect, test } from "@playwright/test";
-import { gotoView, waitDiffReady, watchRuntime } from "./helpers";
+import { expect, test, type Page } from "@playwright/test";
+import {
+  expectWorkspace,
+  gotoView,
+  runPaletteCommand,
+  waitDiffReady,
+  watchRuntime,
+} from "./helpers";
 
 const CREATE_BEFORE = "diff/create-target-before.json";
 const CREATE_AFTER = "diff/create-target-after.json";
@@ -8,60 +14,92 @@ const DETACH_AFTER = "diff/detach-after.json";
 const BLOCKED_BEFORE = "diff/blocked-delete-before.json";
 const BLOCKED_AFTER = "diff/blocked-delete-after.json";
 
-async function choosePair(page: import("@playwright/test").Page, before: string, after: string) {
+async function choosePair(page: Page, before: string, after: string): Promise<void> {
   await page.getByLabel("before snapshot").selectOption(before);
   await page.getByLabel("after snapshot").selectOption(after);
-  await expect(page.locator(".diff-view")).toHaveAttribute(
-    "data-pair",
-    `${before}|${after}`,
-  );
+  await expect(page.locator(".ws-diff")).toHaveAttribute("data-pair", `${before}|${after}`);
 }
 
-test("orders phases, shows dependency order, blocks a referenced delete, and proves replay", async ({
+test("plans on demand, orders phases, and shows dependency order and field deltas", async ({
+  page,
+}) => {
+  const issues = watchRuntime(page);
+  await gotoView(page, "diff");
+  // Diff does not plan on activation.
+  await expect(page.locator(".plan-row")).toHaveCount(0);
+  await expect(page.locator(".ws-diff .diff-verdict")).toHaveText("");
+  await waitDiffReady(page);
+  await expect(page.locator(".diff-verdict")).toHaveText("✓ Replay converges");
+  await expect(page.locator(".diff-verdict")).toHaveClass(/is-ok/);
+  await expect(page.getByRole("listbox", { name: "Plan operations in execution order" })).toBeVisible();
+
+  await choosePair(page, DETACH_BEFORE, DETACH_AFTER);
+  await expect(page.locator(".plan-row")).toHaveCount(2);
+  const phases = await page.locator(".diff-group-head.phase-name").allTextContents();
+  const detach = phases.findIndex((name) => name.startsWith("DETACH"));
+  const remove = phases.findIndex((name) => name.startsWith("DELETE"));
+  expect(detach).toBeGreaterThanOrEqual(0);
+  expect(detach).toBeLessThan(remove);
+
+  await choosePair(page, CREATE_BEFORE, CREATE_AFTER);
+  const rows = page.locator(".plan-row");
+  await expect(rows).toHaveCount(3);
+  expect(await page.locator(".plan-row .diff-table").allTextContents()).toEqual([
+    "PORT",
+    "VLAN",
+    "VLAN_MEMBER",
+  ]);
+  await expect(page.locator(".diff-tally")).toContainText("+3 create");
+  await expect(page.locator(".diff-verdict")).toHaveText("✓ Replay converges");
+
+  await rows.last().click();
+  await expect(rows.last()).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".diff-op-reason")).toContainText("VLAN_MEMBER references Ethernet0 in PORT");
+  await expect(rows.first()).toHaveAttribute("data-rel", "up");
+  await expect(page.locator(".diff-dep").first()).toBeVisible();
+
+  await page.keyboard.press("Home");
+  await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+  await expect(rows.first()).toBeFocused();
+  await expect(page.locator(".diff-op-title")).toContainText("PORT / Ethernet0");
+  await expect(page.locator(".diff-fields .diff-line").first()).toBeVisible();
+  await expect(rows.last()).toHaveAttribute("data-rel", "down");
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+
+  // The summary popover reads the plan counts.
+  const summary = page.getByRole("button", { name: /plan summary and trimmed edges$/ });
+  await expect(summary).toContainText("3 ops");
+
+  await page.getByRole("button", { name: "swap before and after" }).click();
+  await expect(page.locator(".ws-diff")).toHaveAttribute("data-pair", `${CREATE_AFTER}|${CREATE_BEFORE}`);
+  await expect(page.locator(".diff-tally")).toContainText("−3 delete");
+
+  expect(issues).toEqual([]);
+});
+
+test("a referenced delete is blocked and offers validation of the after snapshot", async ({
   page,
 }) => {
   // The blocked pair is a declared 409 with a typed envelope.
   const issues = watchRuntime(page, [/\/api\/diff$/, /status of 409/]);
   await gotoView(page, "diff");
-  await waitDiffReady(page);
-  await expect(page.locator(".convergence")).toContainText("replay converges");
-
-  await choosePair(page, DETACH_BEFORE, DETACH_AFTER);
-  await expect(page.locator(".plan-row")).toHaveCount(2);
-  await expect(page.locator(".phase-name")).toHaveText(["detach", "delete"]);
-  const phases = await page.locator(".phase-name").allTextContents();
-  expect(phases.indexOf("detach")).toBeLessThan(phases.indexOf("delete"));
-
-  await choosePair(page, CREATE_BEFORE, CREATE_AFTER);
-  await expect(page.locator(".plan-row")).toHaveCount(3);
-  const tables = await page
-    .locator(".plan-row td:nth-child(4)")
-    .allTextContents();
-  expect(tables).toEqual(["PORT", "VLAN", "VLAN_MEMBER"]);
-  await expect(page.locator(".plan-row").last()).toContainText(
-    "VLAN_MEMBER references Ethernet0 in PORT",
-  );
-  await expect(page.locator(".convergence")).toContainText("replay converges");
-
-  await page.locator(".plan-row").first().click();
-  await expect(page.locator(".inspector-path-text")).toContainText("PORT/Ethernet0");
-  await expect(
-    page.locator(".inspector-section", { hasText: "field delta" }),
-  ).toBeVisible();
-
-  await page.keyboard.press("ControlOrMeta+k");
-  await expect(page.locator("dialog.palette-dialog")).toBeVisible();
-  await page.locator("#palette-input").fill("blocked delete");
-  await page.keyboard.press("Enter");
-  await expect(page.locator(".diff-view")).toHaveAttribute(
+  await runPaletteCommand(page, "blocked delete");
+  await expect(page.locator(".ws-diff")).toHaveAttribute(
     "data-pair",
     `${BLOCKED_BEFORE}|${BLOCKED_AFTER}`,
   );
-  await expect(page.locator(".blocked-panel")).toBeVisible();
-  await expect(page.locator(".blocked-panel")).toContainText("delete_while_referenced");
-  await expect(page.locator(".blocked-panel")).toContainText("/ACL_TABLE/DATAACL");
+  const panel = page.locator(".blocked-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("delete_while_referenced");
+  await expect(panel).toContainText("/ACL_TABLE/DATAACL");
   await expect(page.locator(".plan-row")).toHaveCount(0);
-  await expect(page.locator(".convergence")).toContainText("blocked");
+  await expect(page.locator(".diff-verdict")).toHaveText("✕ Blocked");
+  await expect(page.locator(".diff-verdict")).toHaveClass(/is-critical/);
 
+  await panel.getByRole("button", { name: "Validate After Snapshot →" }).click();
+  await expectWorkspace(page, "validate");
+  await expect(page.locator(".ws-validate .vl-list")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator(".ws-validate .vl-stage")).not.toContainText("Validation failed");
   expect(issues).toEqual([]);
 });

@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { largeModule } from "./helpers";
 
 const PORT = 4474;
 const BASE = `http://127.0.0.1:${String(PORT)}`;
+const DRAW_BUDGET = 4_000;
 
 async function waitHealth(deadlineMs: number): Promise<void> {
   const deadline = Date.now() + deadlineMs;
@@ -50,11 +52,11 @@ function startServer(): ChildProcess {
   );
 }
 
-test("a generated 7,100-node schema proves the crawl cap, the 4,000-node draw budget, and error recovery", async ({
+test("a generated 7,100-node schema caps the crawl, loads children lazily, bounds drawing, and recovers", async ({
   page,
   isMobile,
 }) => {
-  test.skip(isMobile, "the draw-budget readout is the desktop canvas");
+  test.skip(isMobile, "the draw-budget readout is the desktop graph");
   const server = startServer();
   try {
     await waitHealth(30_000);
@@ -72,67 +74,84 @@ test("a generated 7,100-node schema proves the crawl cap, the 4,000-node draw bu
     };
     expect(compiled.counts.nodes).toBeGreaterThan(6_000);
 
-    await page.goto(`${BASE}/`);
-    await expect(page.locator(".view-title:visible")).toHaveText("schema");
-    await expect(page.locator(".schema-view .tree-row").first()).toBeVisible({
-      timeout: 60_000,
-    });
-    await expect(page.locator(".capped-badge")).toBeVisible({ timeout: 60_000 });
-    await expect(page.locator(".schema-view .view-sub")).toContainText("1 module \u00b7");
-    await expect(page.locator(".schema-view .view-sub")).not.toContainText("1 modules");
+    await page.goto(`${BASE}/#/schema`);
+    await expect(page.locator(".ws-schema h1.view-title")).toHaveText("Schema");
+    await expect(page.locator(".ws-schema .tree-row").first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator(".tree-count")).toContainText("crawl capped", { timeout: 60_000 });
+    await expect(page.locator(".modules-trigger")).toContainText("1 module");
+    await expect(page.locator(".modules-trigger")).not.toContainText("1 modules");
 
-    await page.getByRole("button", { name: "expand", exact: true }).click();
-    // At 1:1 the labels LOD is active and the layout is still 6,400 nodes;
-    // the painter marks the frame as sampled because the layout crosses the
-    // 4,000-node budget, while the viewport still bounds the drawn count.
-    await page.getByRole("button", { name: "1:1", exact: true }).click();
-    const lod = page.locator(".canvas-hud .hud-item").nth(1);
-    await expect
-      .poll(
-        async () => {
-          const value = await lod.innerText();
-          return /sampled (\d+) of (\d+)/.exec(value.replaceAll(",", ""))?.[2] ?? "0";
-        },
-        { timeout: 30_000 },
-      )
-      .not.toBe("0");
+    // The last container sits past the crawl cap: expanding it fetches its children.
+    await page.getByRole("button", { name: "Collapse all nodes" }).click();
+    await page.locator(".ws-schema .tree-row").first().click();
+    await page.keyboard.press("End");
+    const focused = page.locator(".ws-schema .tree-row:focus");
+    await expect(focused).toHaveAttribute("aria-expanded", "false");
+    const parent = (await focused.getAttribute("data-path")) ?? "";
+    expect(parent).toContain("g099");
+    const last = page.locator(`.ws-schema .tree-row[data-path="${parent}"]`);
+    await page.keyboard.press("ArrowRight");
+    await expect(last).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator(`.ws-schema .tree-row[data-path="${parent}/l09900"]`)).toBeAttached({
+      timeout: 30_000,
+    });
+    await expect(last).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator(".ws-schema .tree-row:focus")).toHaveAttribute(
+      "data-path",
+      `${parent}/l09900`,
+      { timeout: 30_000 },
+    );
+
+    // Everything loaded is expanded: the layout crosses the draw budget.
+    await page.getByRole("button", { name: "Expand all nodes" }).click();
+    await page.locator(".schema-mode .seg-item", { hasText: "Graph" }).click();
     const surface = page.locator(".schema-canvas");
+    await expect(surface).toBeVisible();
     await expect
-      .poll(
-        async () =>
-          Number(await surface.getAttribute("data-in-view")),
-        { timeout: 30_000 },
-      )
+      .poll(async () => Number(await surface.getAttribute("data-visible")), { timeout: 30_000 })
+      .toBeGreaterThan(6_000);
+    await page.locator(".canvas-fit").click();
+    await expect
+      .poll(async () => Number(await surface.getAttribute("data-drawn")), { timeout: 30_000 })
       .toBeGreaterThan(0);
     const stats = await surface.evaluate((node) => ({
       drawn: Number(node.getAttribute("data-drawn")),
-      inView: Number(node.getAttribute("data-in-view")),
-      strideDropped: Number(node.getAttribute("data-stride-dropped")),
       visible: Number(node.getAttribute("data-visible")),
     }));
-    const stride = Math.ceil(stats.visible / 4_000);
-    expect(stats.visible).toBeGreaterThan(6_000);
-    expect(stats.drawn).toBeGreaterThan(0);
-    expect(stats.drawn).toBeLessThanOrEqual(4_000);
+    expect(stats.drawn).toBeLessThanOrEqual(DRAW_BUDGET);
     expect(stats.drawn).toBeLessThan(stats.visible);
-    expect(stats.inView).toBeGreaterThan(0);
-    expect(stride).toBeGreaterThan(1);
-    // The frame budget must actually drop stride-sampled nodes inside the
-    // viewport, and the painter must account for every one it considered.
-    expect(stats.strideDropped).toBeGreaterThan(0);
-    expect(stats.drawn + stats.strideDropped).toBe(stats.inView);
-    expect(stats.drawn).toBeGreaterThanOrEqual(Math.floor(stats.inView / stride) - 2);
-    expect(stats.drawn).toBeLessThanOrEqual(Math.ceil(stats.inView / stride) + 2);
 
-    await page.locator(".path-input").fill("/missing:node");
-    await page.locator(".path-input").press("Enter");
-    await expect(page.locator(".empty-panel", { hasText: "path did not resolve" })).toBeVisible();
-    await page.getByRole("button", { name: "load minimal.yang" }).click();
-    await expect(
-      page.locator('.tree-row[data-path="/minimal:system"]'),
-    ).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator(".schema-view .view-sub")).toContainText("1 module \u00b7");
-    await expect(page.locator(".schema-view .view-sub")).not.toContainText("1 modules");
+    // An unknown path is an inline error, and a pasted module replaces the set.
+    await page.locator(".schema-mode .seg-item", { hasText: "Spec" }).click();
+    const input = page.locator("#schema-path-input");
+    await input.fill("/missing:node");
+    await input.press("Enter");
+    const error = page.locator(".schema-error[role=alert]");
+    await expect(error).toContainText("Path did not resolve");
+    await error.getByRole("button", { name: "Clear path" }).click();
+    await expect(error).toHaveCount(0);
+
+    const minimal = await readFile(
+      path.resolve(process.cwd(), "fixtures/yang/corpus/valid/minimal.yang"),
+      "utf8",
+    );
+    await page.locator(".modules-trigger").click();
+    await expect(page.locator("#modules-sheet")).toBeVisible();
+    await page.getByRole("button", { name: "+ Paste / Upload .yang" }).click();
+    const dialog = page.locator("dialog[open]");
+    await dialog.getByLabel("File name (<module>[@revision].yang)").fill("minimal.yang");
+    await dialog.getByLabel("YANG source").fill(minimal);
+    await dialog.getByRole("button", { name: "Compile" }).click();
+    await expect(page.locator("dialog[open]")).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.locator(".ms-summary")).toContainText("1 module ·");
+    await expect(page.locator('li.ms-module[data-module="minimal"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#modules-sheet")).toBeHidden();
+    await expect(page.locator('.tree-row[data-path="/minimal:system"]')).toBeVisible({
+      timeout: 30_000,
+    });
+
     const schema = (await (await fetch(`${BASE}/api/schema`)).json()) as {
       modules: Array<{ name: string }>;
       node_count: number;

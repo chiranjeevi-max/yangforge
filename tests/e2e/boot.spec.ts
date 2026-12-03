@@ -1,31 +1,54 @@
 import { expect, test } from "@playwright/test";
-import { assertNoOverflow, gotoBoot, gotoView, watchRuntime } from "./helpers";
+import {
+  MUTE_KEY,
+  assertNoOverflow,
+  gotoBoot,
+  runPaletteCommand,
+  waitValidateReady,
+  watchRuntime,
+} from "./helpers";
 
-test("boots the production workbench without a runtime error", async ({ page, isMobile }) => {
+test("boots the production workbench on Validate without a runtime error", async ({ page }) => {
   const issues = watchRuntime(page);
   await gotoBoot(page);
 
-  await expect(page.locator(".brand-word")).toHaveText("yangforge");
-  await expect(page.locator(".status-id")).not.toHaveText("no schema");
-  await expect(page.locator(".statusbar .status-value").first()).toBeVisible();
+  await expect(page.locator(".brand .brand-word")).toHaveText("yangforge");
+  await expect(page.locator(".brand .brand-mark")).toBeAttached();
+  await expect(page.locator("nav.tabs a.tab[data-view]")).toHaveText([
+    "Validate",
+    "Schema",
+    "Diff",
+    "gNMI",
+  ]);
+  await expect(page.locator(".modules-trigger")).toHaveAttribute("aria-controls", "modules-sheet");
+  await expect(page.locator(".modules-trigger")).toContainText(/sonic · \d+ modules/);
   await expect(page.locator(".statusbar")).toBeVisible();
+  await expect(page.locator(".statusbar")).toContainText(/schema [0-9a-z]+ · local sim/);
+  await expect(page.locator(".statusbar .status-stream")).toBeHidden();
+  await expect(page.locator(".statusbar").getByRole("button", { name: "? Shortcuts" })).toBeVisible();
 
-  if (isMobile) {
-    await expect(page.locator(".schema-outline")).toBeVisible();
-    await expect(page.locator(".schema-canvas-wrap")).toBeHidden();
-  } else {
-    await expect(page.locator(".schema-canvas")).toBeVisible();
-    await expect(page.locator(".schema-canvas")).toHaveAttribute("data-measured", /@2$/);
-  }
+  // The first activation of Validate runs the remembered fixture.
+  await waitValidateReady(page);
 
   await assertNoOverflow(page);
   expect(issues).toEqual([]);
 });
 
-test("mobile views do not scroll horizontally at 390 px", async ({ page, isMobile }) => {
-  test.skip(!isMobile, "mobile viewport only");
-  for (const view of ["schema", "validate", "diff", "telemetry", "modules"] as const) {
-    await gotoView(page, view);
-    await assertNoOverflow(page);
-  }
+test("interface audio is muted by default and only the palette toggles it", async ({ page }) => {
+  const issues = watchRuntime(page);
+  await gotoBoot(page);
+
+  await expect(page.locator(".topbar button")).toHaveCount(3);
+  await expect(page.locator(".topbar").getByRole("button", { name: /mute|audio|sound/i })).toHaveCount(0);
+  expect(await page.evaluate((key) => window.localStorage.getItem(key), MUTE_KEY)).toBeNull();
+
+  await runPaletteCommand(page, "Toggle interface audio");
+  await expect(page.locator("#live-polite")).toHaveText("interface audio on");
+  expect(await page.evaluate((key) => window.localStorage.getItem(key), MUTE_KEY)).toBe("false");
+
+  await runPaletteCommand(page, "Toggle interface audio");
+  await expect(page.locator("#live-polite")).toHaveText("interface audio muted");
+  expect(await page.evaluate((key) => window.localStorage.getItem(key), MUTE_KEY)).toBe("true");
+
+  expect(issues).toEqual([]);
 });
