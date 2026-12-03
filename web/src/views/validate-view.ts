@@ -1,507 +1,678 @@
 /**
- * Validation scene: coverage first, then findings with exact totals, filters,
- * pointer breadcrumbs, a constraint-versus-value inspector, and a jump into
- * the schema tree. A truncated run never hides its cap.
+ * Validate workspace: a findings queue (36%) beside the evidence stage (64%).
+ * The queue pages through the server's exact totals; the stage shows one
+ * finding's pointer, value-versus-constraint readout, and its JSON source.
+ * Unverifiable findings keep their own `?` + dashed violet rule everywhere.
  */
 
+import { exportHref } from "../api/client";
 import type { Finding, FindingClass, Severity } from "../api/types";
-import { severityBadge, sourceBadge } from "../ui/badge.ts";
-import { button } from "../ui/button.ts";
-import { createTable } from "../ui/table.ts";
+import { FINDINGS_PAGE, VALIDATE_FIXTURES } from "../app/actions.ts";
+import type { AppState, ValidateData, ValidateSource } from "../store/store";
+import { icon } from "../ui/icon.ts";
 import { el } from "../util/dom.ts";
+import { formatCount, formatValue } from "../util/fmt";
 import {
-  formatCount,
-  formatLineColumn,
-  formatValue,
-  middlePointer,
-  middleText,
-} from "../util/fmt";
-import type { AppState } from "../store/store";
-import { VALIDATE_FIXTURES } from "../app/actions.ts";
-import {
+  codeBlock,
+  copyButton,
+  createSplit,
   emptyPanel,
-  inspectorSection,
+  hiddenUnverifiableNotice,
+  menu,
+  menuItem,
+  menuLabel,
+  menuLink,
+  menuSep,
+  openPasteDialog,
+  severityGlyph,
+  switchControl,
+  vsep,
+  workspace,
+  wsHead,
+  type CodeLine,
   type View,
   type ViewContext,
 } from "./shared";
 
-const SEVERITIES: readonly { value: "" | Severity; label: string }[] = [
-  { value: "", label: "all severities" },
-  { value: "error", label: "error" },
-  { value: "warning", label: "warning" },
-  { value: "info", label: "info" },
-  { value: "unverifiable", label: "unverifiable" },
+const COUNTED: readonly { severity: Severity; one: string; many: string }[] = [
+  { severity: "error", one: "error", many: "errors" },
+  { severity: "warning", one: "warning", many: "warnings" },
+  { severity: "unverifiable", one: "unverifiable", many: "unverifiable" },
 ];
 
-function skeletonRows(count: number): HTMLElement {
-  const box = el("div", { class: "skeleton-stack", ariaHidden: true });
-  for (let index = 0; index < count; index += 1) {
-    box.append(el("div", { class: "skeleton-row" }));
-  }
-  return box;
+const TONE: Readonly<Record<Severity, string>> = {
+  error: "tone-error",
+  warning: "tone-warn",
+  info: "muted",
+  unverifiable: "tone-unverifiable",
+};
+
+function present(text: string | null): text is string {
+  return text !== null && text.length > 0;
 }
 
-export function createValidateView(context: ViewContext): View {
-  const { store, actions, revealInspector } = context;
-  const root = el("section", { class: "view validate-view" });
-  const inspector = el("div", { class: "inspector-scene" });
+/** The constraint a message names in backticks, else the whole message. */
+function constraintOf(finding: Finding): string {
+  const match = /`([^`]+)`/.exec(finding.message);
+  return match?.[1] ?? finding.message;
+}
 
-  // ---- toolbar ----------------------------------------------------------
-  const header = el("div", { class: "view-toolbar" });
-  const titleGroup = el("div", { class: "view-title-group" });
-  titleGroup.append(el("h1", { class: "view-title", text: "validate" }));
-  const subtitle = el("span", { class: "view-sub", text: "config_db findings" });
-  titleGroup.append(subtitle);
-  header.append(titleGroup);
+function subjectOf(finding: Finding): string {
+  return [finding.table, finding.key, finding.field].filter(present).join(" · ");
+}
 
-  const tools = el("div", { class: "toolbar-controls" });
-  const fixtureSelect = el("select", { class: "select", ariaLabel: "config_db fixture" });
+function matchesText(finding: Finding, needle: string): boolean {
+  if (needle.length === 0) {
+    return true;
+  }
+  const hay = [finding.pointer, finding.class, finding.table, finding.key, finding.field, finding.message, finding.source]
+    .filter(present)
+    .join("\n")
+    .toLowerCase();
+  return hay.includes(needle);
+}
+
+function sourceLines(source: ValidateSource, finding: Finding): CodeLine[] {
+  if (source.kind === "inline") {
+    return source.text.split("\n").map((text, index) => ({ number: index + 1, text }));
+  }
+  // No endpoint serves fixture text: show the finding's own excerpt.
+  if (!present(finding.excerpt)) {
+    return [];
+  }
+  const start = finding.line ?? 1;
+  return finding.excerpt.split("\n").map((text, index) => ({ number: start + index, text }));
+}
+
+export function createValidateView(ctx: ViewContext): View {
+  const { store, actions } = ctx;
+  const root = workspace("validate", "Validate");
+
+  // ---- header -------------------------------------------------------------
+  const fixtureSelect = el("select", { class: "select mono vl-fixture", ariaLabel: "Snapshot" });
   for (const fixture of VALIDATE_FIXTURES) {
-    const option = el("option", { text: `config_db/${fixture}` });
-    option.value = fixture;
-    fixtureSelect.append(option);
+    fixtureSelect.append(el("option", { value: fixture, text: `config_db/${fixture}` }));
   }
-  const fixtureControl = el("label", { class: "control" });
-  fixtureControl.append(el("span", { class: "control-label", text: "snapshot" }));
-  fixtureControl.append(fixtureSelect);
-  const strictButton = button("strict", () => {
-    strictWanted = !strictWanted;
-    strictButton.setAttribute("aria-pressed", String(strictWanted));
-    actions.runValidate(fixtureSelect.value, strictWanted);
-  }, { variant: "default", ariaPressed: false, className: "strict-toggle", title: "promote unknown_field and unmapped_table to errors" });
-  const runButton = button("run validation", () => {
-    actions.runValidate(fixtureSelect.value, strictWanted);
-  }, { variant: "primary", iconName: "play" });
-  const reloadButton = button("reload findings", () => {
-    actions.refreshFindings();
-  }, { variant: "ghost" });
-  tools.append(fixtureControl, strictButton, runButton, reloadButton);
-  header.append(tools);
+  const inlineName = el("span", { class: "vl-inline-name mono trunc", hidden: true });
+  const pasteButton = el("button", { class: "btn", type: "button", text: "Paste / Drop JSON" });
 
-  // ---- coverage ---------------------------------------------------------
-  const coverage = el("div", { class: "coverage-strip", attrs: { "aria-label": "validation coverage" } });
-  const summaryStrip = el("div", { class: "summary-strip" });
-  const filtersBar = el("div", { class: "filter-bar" });
-  const severitySelect = el("select", { class: "select", ariaLabel: "filter findings by severity" });
-  for (const severity of SEVERITIES) {
-    const option = el("option", { text: severity.label });
-    option.value = severity.value;
-    severitySelect.append(option);
+  const countButtons = new Map<Severity, HTMLButtonElement>();
+  const counts = el("div", { class: "vl-counts", role: "group", ariaLabel: "Severity filters" });
+  for (const item of COUNTED) {
+    const button = el("button", {
+      class: `btn vl-count vl-count-${item.severity}`,
+      type: "button",
+      ariaPressed: false,
+      dataset: { severity: item.severity },
+    });
+    button.append(severityGlyph(item.severity), el("span", { class: "vl-count-text", text: `0 ${item.many}` }));
+    button.addEventListener("click", () => {
+      const filter = store.getState().validateFilter;
+      actions.setValidateFilter({
+        ...filter,
+        severity: filter.severity === item.severity ? null : item.severity,
+        offset: 0,
+      });
+    });
+    countButtons.set(item.severity, button);
+    counts.append(button);
   }
-  const classSelect = el("select", { class: "select", ariaLabel: "filter findings by class" });
-  const tableSelect = el("select", { class: "select", ariaLabel: "filter findings by table" });
-  const severityControl = el("label", { class: "control" });
-  severityControl.append(el("span", { class: "control-label", text: "severity" }));
-  severityControl.append(severitySelect);
-  const classControl = el("label", { class: "control" });
-  classControl.append(el("span", { class: "control-label", text: "class" }));
-  classControl.append(classSelect);
-  const tableControl = el("label", { class: "control" });
-  tableControl.append(el("span", { class: "control-label", text: "table" }));
-  tableControl.append(tableSelect);
-  const clearFilters = button("clear", () => {
-    actions.setValidateFilter({ severity: null, class: null, table: null });
-  }, { variant: "ghost", className: "btn-small" });
-  filtersBar.append(severityControl, classControl, tableControl, clearFilters);
 
-  // ---- table ------------------------------------------------------------
-  const body = el("div", { class: "validate-body" });
-  const table = createTable({
-    label: "validation findings",
-    empty: "no findings match these filters",
-    className: "findings-table-scroll",
-    columns: [
-      { label: "sev", width: "64px" },
-      { label: "class", width: "140px" },
-      { label: "pointer", width: "34%", sticky: true },
-      { label: "subject", width: "22%" },
-      { label: "source", width: "68px" },
-      { label: "line", width: "64px", align: "right" },
-    ],
-  });
-  const tableFoot = el("div", { class: "table-foot" });
-  body.append(table.element, tableFoot);
-  const notice = el("div", { class: "notice", hidden: true });
-  root.append(header, coverage, filtersBar, notice, body);
-
-  // ---- state ------------------------------------------------------------
-  let active = false;
-  let strictWanted = false;
-  let selectedFixture = store.getState().validateFixture;
-  let lastResponseKey = "";
-  let lastClassSignature = "";
-  let lastTableSignature = "";
-  let autoRan = false;
-
-  function updateCoverage(state: AppState): void {
-    if (state.validate.status === "loading" || state.validate.status === "idle") {
-      summaryStrip.replaceChildren();
-      const loading = el("div", { class: "coverage-loading" });
-      loading.append(el("span", { class: "loading-copy", text: "POST /api/config/validate · projecting config_db rows into the canonical tree" }));
-      loading.append(skeletonRows(3));
-      coverage.replaceChildren(loading);
-      return;
+  let strict = false;
+  const currentSource = (): ValidateSource => {
+    const state = store.getState();
+    return state.validate.status === "ready"
+      ? state.validate.data.source
+      : { kind: "fixture", fixture: state.validateFixture };
+  };
+  const strictSwitch = switchControl("Strict", strict, (next) => {
+    strict = next;
+    if (store.getState().validate.status !== "idle") {
+      actions.runValidate(currentSource(), strict);
     }
-    if (state.validate.status === "error") {
-      summaryStrip.replaceChildren();
-      coverage.replaceChildren(
-        emptyPanel(
-          "validation failed",
-          `${state.validate.error.code}: ${state.validate.error.message}. the fixture may be absent or outside the allowlist.`,
-          [
-            button("load clean fixture", () => {
-              selectedFixture = "clean.json";
-              fixtureSelect.value = "clean.json";
-              actions.runValidate("clean.json", false);
-            }, { variant: "primary" }),
-            button("retry this snapshot", () => {
-              actions.runValidate(selectedFixture, strictWanted);
-            }),
-          ],
-        ),
+  });
+  strictSwitch.element.title = "Promote unknown_field and unmapped_table to errors";
+
+  const runFixture = (): void => {
+    actions.runValidate({ kind: "fixture", fixture: fixtureSelect.value }, strict);
+  };
+  const validateButton = el("button", { class: "btn btn-primary vl-run", type: "button", text: "Validate" });
+  validateButton.addEventListener("click", runFixture);
+
+  const more = menu({
+    label: icon("more"),
+    ariaLabel: "Run history and export",
+    className: "btn-icon",
+    build(close) {
+      const state = store.getState();
+      const currentRun = state.validate.status === "ready" ? state.validate.data.response.run_id : null;
+      const items: Node[] = [menuLabel("Run history")];
+      if (state.validateRuns.length === 0) {
+        items.push(el("div", { class: "menu-note", text: "No runs yet" }));
+      }
+      for (const run of state.validateRuns) {
+        const fixture = run.label.startsWith("config_db/") ? run.label.slice("config_db/".length) : null;
+        const s = run.summary;
+        items.push(
+          menuItem(
+            run.label,
+            () => {
+              close();
+              if (fixture !== null) {
+                strict = run.strict;
+                strictSwitch.set(strict);
+                actions.runValidate({ kind: "fixture", fixture }, run.strict);
+              }
+            },
+            {
+              checked: run.runId === currentRun,
+              disabled: fixture === null && run.runId !== currentRun,
+              hint: `${String(s.error)} ● ${String(s.warning)} ▲ ${String(s.unverifiable)} ?${run.strict ? " · strict" : ""}`,
+            },
+          ),
+        );
+      }
+      items.push(
+        menuSep(),
+        menuLabel("Export"),
+        menuLink("Findings as JSON", exportHref("findings", "json")),
+        menuLink("Findings as Markdown", exportHref("findings", "markdown")),
       );
-      notice.hidden = true;
+      return items;
+    },
+  });
+
+  root.append(
+    wsHead(
+      "Validation controls",
+      [fixtureSelect, inlineName, pasteButton],
+      [counts, vsep(), strictSwitch.element, validateButton, more.element],
+    ),
+  );
+
+  // ---- split ----------------------------------------------------------------
+  const split = createSplit({
+    id: "validate",
+    initial: 0.36,
+    minPx: 300,
+    maxPx: 640,
+    primaryLabel: "Findings queue",
+    stageLabel: "Finding evidence",
+  });
+  root.append(split.element);
+
+  const searchInput = el("input", {
+    placeholder: "Filter pointer, port, class...",
+    ariaLabel: "Filter findings on this page by pointer, port, or class",
+    attrs: { type: "search", spellcheck: "false" },
+  });
+  const search = el("label", { class: "search vl-search" });
+  search.append(icon("search"), searchInput);
+  const tableSelect = el("select", { class: "select vl-filter", ariaLabel: "Filter findings by table" });
+  const classSelect = el("select", { class: "select vl-filter", ariaLabel: "Filter findings by class" });
+  const filters = el("div", { class: "vl-filters" });
+  const selects = el("div", { class: "vl-selects" });
+  selects.append(tableSelect, classSelect);
+  filters.append(search, selects);
+
+  const list = el("ul", { class: "vl-list scroll", role: "listbox", ariaLabel: "Validation findings" });
+
+  const coverage = el("details", { class: "vl-coverage" });
+  const coverageSummary = el("summary", { class: "vl-coverage-summary trunc" });
+  const coverageBody = el("dl", { class: "vl-coverage-body" });
+  coverage.append(coverageSummary, coverageBody);
+  const notices = el("div", { class: "vl-notices" });
+  const pageText = el("span", { class: "vl-page-text mono" });
+  const prev = el("button", { class: "btn btn-icon", type: "button", ariaLabel: "Previous page", text: "‹" });
+  const next = el("button", { class: "btn btn-icon", type: "button", ariaLabel: "Next page", text: "›" });
+  const pager = el("div", { class: "vl-pager" });
+  pager.append(pageText, prev, next);
+  const foot = el("div", { class: "vl-foot" });
+  const footRow = el("div", { class: "vl-foot-row" });
+  footRow.append(coverage, pager);
+  foot.append(footRow, notices);
+
+  split.primary.append(filters, list, foot);
+  const stage = el("div", { class: "vl-stage" });
+  split.stage.append(stage);
+
+  // ---- rendering ------------------------------------------------------------
+  let active = false;
+  let autoRan = false;
+  let lastRun = "";
+  let lastClassKey = "";
+  let lastTableKey = "";
+  let lastValidate: AppState["validate"] | null = null;
+  let lastFilter: AppState["validateFilter"] | null = null;
+  let lastSelected: string | null | undefined;
+  let lastFixture = "";
+  let lastStageKey = "";
+  let textFilter = "";
+
+  const visible = (data: ValidateData): Finding[] =>
+    data.findings.filter((finding) => matchesText(finding, textFilter));
+
+  function fillSelect(select: HTMLSelectElement, allLabel: string, options: readonly [string, string][]): void {
+    select.replaceChildren(el("option", { value: "", text: allLabel }));
+    for (const [value, text] of options) {
+      select.append(el("option", { value, text }));
+    }
+  }
+
+  function renderHead(state: AppState): void {
+    if (fixtureSelect.value !== state.validateFixture) {
+      fixtureSelect.value = state.validateFixture;
+    }
+    const ready = state.validate.status === "ready" ? state.validate.data : null;
+    const source = ready?.source ?? null;
+    inlineName.hidden = source?.kind !== "inline";
+    inlineName.textContent = source?.kind === "inline" ? source.name : "";
+    const summary = ready?.page.summary ?? null;
+    for (const item of COUNTED) {
+      const button = countButtons.get(item.severity);
+      if (button === undefined) {
+        continue;
+      }
+      const n = summary?.[item.severity] ?? 0;
+      const text = button.querySelector(".vl-count-text");
+      if (text !== null) {
+        text.textContent = `${formatCount(n)} ${n === 1 ? item.one : item.many}`;
+      }
+      button.disabled = summary === null;
+      button.setAttribute("aria-pressed", String(state.validateFilter.severity === item.severity));
+    }
+    validateButton.disabled = state.validate.status === "loading";
+    if (ready !== null && ready.response.run_id !== lastRun) {
+      lastRun = ready.response.run_id;
+      strict = ready.response.strict;
+      strictSwitch.set(strict);
+    }
+  }
+
+  function renderFilters(state: AppState): void {
+    if (state.validate.status !== "ready") {
       return;
     }
     const response = state.validate.data.response;
-    const page = state.validate.data.page;
-    const summary = page.summary;
-    summaryStrip.replaceChildren();
-    const items: Array<[string, string, string]> = [
-      ["error", String(summary.error), "critical"],
-      ["warning", String(summary.warning), "major"],
-      ["info", String(summary.info), "info"],
-      ["unverifiable", String(summary.unverifiable), "minor"],
-    ];
-    for (const [label, value, tone] of items) {
-      const item = el("span", { class: `summary-cell tone-${tone}` });
-      item.append(el("span", { class: "summary-value mono", text: value }));
-      item.append(el("span", { class: "summary-label", text: label }));
-      summaryStrip.append(item);
+    const classes = Object.keys(response.by_class).sort((a, b) => a.localeCompare(b));
+    const classKey = classes.join("|");
+    if (classKey !== lastClassKey) {
+      lastClassKey = classKey;
+      fillSelect(classSelect, "All classes", classes.map((name) => [name, `${name} (${String(response.by_class[name] ?? 0)})`]));
     }
-    summaryStrip.append(el("span", { class: "summary-rule" }));
-    const cov = response.coverage;
-    const mapped = el("span", { class: "summary-cell summary-coverage" });
-    mapped.append(el("span", { class: "summary-value mono", text: `${String(cov.tables_mapped)}/${String(cov.tables_total)}` }));
-    mapped.append(el("span", { class: "summary-label", text: cov.tables_total === 1 ? "table mapped" : "tables mapped" }));
-    summaryStrip.append(mapped);
-    const rows = el("span", { class: "summary-cell summary-coverage" });
-    rows.append(el("span", { class: "summary-value mono", text: `${formatCount(cov.rows_validated)}/${formatCount(cov.rows)}` }));
-    rows.append(el("span", { class: "summary-label", text: "rows validated" }));
-    summaryStrip.append(rows);
-    if (cov.rows_skipped > 0) {
-      const skipped = el("span", { class: "summary-cell summary-coverage" });
-      skipped.append(el("span", { class: "summary-value mono", text: formatCount(cov.rows_skipped) }));
-      skipped.append(el("span", { class: "summary-label", text: cov.rows_skipped === 1 ? "row skipped" : "rows skipped" }));
-      summaryStrip.append(skipped);
-    }
-    if (cov.fields_unmapped > 0) {
-      const fields = el("span", { class: "summary-cell summary-coverage" });
-      fields.append(el("span", { class: "summary-value mono", text: formatCount(cov.fields_unmapped) }));
-      fields.append(el("span", { class: "summary-label", text: cov.fields_unmapped === 1 ? "field unmapped" : "fields unmapped" }));
-      summaryStrip.append(fields);
-    }
-    const unmappedTables = new Set<string>();
-    for (const finding of response.findings) {
-      if (finding.class === "unmapped_table" && finding.table !== null && finding.table.length > 0) {
-        unmappedTables.add(finding.table);
-      }
-    }
-    if (unmappedTables.size > 0) {
-      const names = el("span", { class: "coverage-note mono", text: `unmapped: ${[...unmappedTables].join(", ")}` });
-      summaryStrip.append(names);
-    }
-    if (page.total_exact) {
-      summaryStrip.append(el("span", { class: "coverage-note", text: `${formatCount(page.total)} matching` }));
-    } else {
-      summaryStrip.append(
-        el("span", {
-          class: "coverage-note",
-          text: `${formatCount(page.total)} retained \u00b7 table filters cannot be exact past the cap`,
-        }),
-      );
-    }
-    coverage.replaceChildren(summaryStrip);
-
-    notice.hidden = !(response.truncated || page.truncated);
-    if (response.truncated) {
-      notice.textContent = `run truncated at ${formatCount(response.findings_total)} findings; class counts and the total stay exact`;
-    } else if (page.truncated) {
-      notice.textContent = `page truncated: ${formatCount(page.returned)} of ${formatCount(page.total)} matching findings are in the DOM`;
-    }
-    subtitle.textContent = `${response.run_id} \u00b7 config_db/${state.validate.data.fixture} \u00b7 ${response.strict ? "strict" : "normal"} \u00b7 ${formatCount(response.findings_total)} findings`;
-    strictWanted = response.strict;
-    strictButton.setAttribute("aria-pressed", String(strictWanted));
-    if (fixtureSelect.value !== state.validate.data.fixture) {
-      fixtureSelect.value = state.validate.data.fixture;
-    }
-    selectedFixture = state.validate.data.fixture;
-    const responseKey = `${response.run_id}:${String(page.total)}:${page.offset}:${String(response.strict)}`;
-    if (responseKey !== lastResponseKey) {
-      lastResponseKey = responseKey;
-      const classNames = Object.keys(response.by_class).sort((left, right) => left.localeCompare(right));
-      const classSignature = classNames.join("|");
-      if (classSignature !== lastClassSignature) {
-        lastClassSignature = classSignature;
-        classSelect.replaceChildren();
-        const all = el("option", { text: "all classes" });
-        all.value = "";
-        classSelect.append(all);
-        for (const name of classNames) {
-          const option = el("option", { text: `${name} (${String(response.by_class[name] ?? 0)})` });
-          option.value = name;
-          classSelect.append(option);
-        }
-      }
-      const tableNames = new Set<string>();
-      for (const finding of state.validate.data.findings) {
-        if (finding.table !== null && finding.table.length > 0) {
-          tableNames.add(finding.table);
-        }
-      }
-      const tableSignature = [...tableNames].sort((left, right) => left.localeCompare(right)).join("|");
-      if (tableSignature !== lastTableSignature) {
-        lastTableSignature = tableSignature;
-        const current = state.validateFilter.table ?? "";
-        tableSelect.replaceChildren();
-        const all = el("option", { text: "all tables" });
-        all.value = "";
-        tableSelect.append(all);
-        for (const name of [...tableNames].sort((left, right) => left.localeCompare(right))) {
-          const option = el("option", { text: name });
-          option.value = name;
-          tableSelect.append(option);
-        }
-        tableSelect.value = current;
-      }
-    }
-    const filter = state.validateFilter;
-    if (severitySelect.value !== (filter.severity ?? "")) {
-      severitySelect.value = filter.severity ?? "";
-    }
-    if (classSelect.value !== (filter.class ?? "")) {
-      classSelect.value = filter.class ?? "";
-    }
-    if (tableSelect.value !== (filter.table ?? "")) {
-      tableSelect.value = filter.table ?? "";
-    }
-  }
-
-  function renderRows(state: AppState): void {
-    if (state.validate.status !== "ready") {
-      table.setEmpty(
-        state.validate.status === "loading"
-          ? "validating the snapshot\u2026"
-          : "no validation run yet",
-      );
-      tableFoot.replaceChildren();
-      return;
-    }
-    const findings = state.validate.data.findings;
-    const selected = state.selection.findingId;
-    const rows: HTMLElement[] = [];
-    for (const finding of findings) {
-      rows.push(findingRow(finding, finding.id === selected));
-    }
-    table.setRows(rows);
-    if (findings.length === 0) {
-      table.setEmpty(
-        state.validate.data.response.findings_total === 0
-          ? "clean run: no findings. the coverage strip names what was not checked."
-          : "no findings match these filters",
-      );
-    }
-    const page = state.validate.data.page;
-    tableFoot.replaceChildren();
-    tableFoot.append(
-      el("span", {
-        class: "table-foot-cell mono",
-        text: `${formatCount(findings.length)} shown \u00b7 ${formatCount(page.total)} matching${page.total_exact ? "" : " (retained)"}`,
-      }),
+    const tables = [...new Set(response.findings.map((finding) => finding.table).filter(present))].sort((a, b) =>
+      a.localeCompare(b),
     );
-    tableFoot.append(
-      el("span", {
-        class: "table-foot-cell",
-        text: `${formatCount(page.findings_total)} findings \u00b7 ${formatCount(page.cap)} retained cap`,
-      }),
-    );
+    const tableKey = tables.join("|");
+    if (tableKey !== lastTableKey) {
+      lastTableKey = tableKey;
+      fillSelect(tableSelect, "All tables", tables.map((name) => [name, name]));
+    }
+    classSelect.value = state.validateFilter.class ?? "";
+    tableSelect.value = state.validateFilter.table ?? "";
   }
 
   function findingRow(finding: Finding, selected: boolean): HTMLElement {
-    const row = el("tr", {
-      class: `finding-row sev-${finding.severity}`,
-      tabIndex: 0,
+    const unverifiable = finding.severity === "unverifiable";
+    const row = el("li", {
+      class: `row-select finding-row vl-row sev-${finding.severity}${unverifiable ? " is-unverifiable" : ""}`,
+      role: "option",
+      id: `vl-opt-${finding.id}`,
+      tabIndex: selected ? 0 : -1,
       ariaSelected: selected,
       dataset: { finding: finding.id },
     });
-    const severity = el("td");
-    severity.append(severityBadge(finding.severity));
-    const classCell = el("td", { class: "mono class-cell", text: finding.class });
-    const pointer = el("td", { class: "mono pointer-cell", title: finding.pointer });
-    pointer.append(el("span", { class: "cell-clip", text: middlePointer(finding.pointer, 46) }));
-    const subjectText = finding.table === null
-      ? finding.pointer
-      : finding.key !== null && finding.key.length > 0
-        ? `${finding.table} \u00b7 ${finding.key}${finding.field !== null && finding.field.length > 0 ? ` \u00b7 ${finding.field}` : ""}`
-        : finding.table;
-    const subject = el("td", { class: "subject-cell", title: subjectText });
-    subject.append(el("span", { class: "cell-clip", text: subjectText }));
-    const source = el("td");
-    source.append(sourceBadge(finding.source));
-    const line = el("td", { class: "mono", text: formatLineColumn(finding.line, finding.column) });
-    row.append(severity, classCell, pointer, subject, source, line);
-    row.addEventListener("click", () => {
-      const hadFocus = document.activeElement === row;
-      actions.selectNode(null);
-      store.dispatch({ type: "selection/finding", id: finding.id });
-      store.dispatch({ type: "status/text", text: `finding ${finding.id} \u00b7 ${finding.class}` });
-      if (hadFocus) {
-        const next = table.tbody.querySelector<HTMLElement>(`[data-finding="${finding.id}"]`);
-        next?.focus();
-      }
-      revealInspector();
-    });
-    row.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        row.click();
-      }
-    });
+    const line1 = el("div", { class: "vl-row-1" });
+    line1.append(
+      severityGlyph(finding.severity),
+      el("span", { class: "vl-row-pointer mono trunc", text: finding.pointer, title: finding.pointer }),
+      el("span", { class: "vl-row-line mono", text: finding.line === null ? "" : `L${String(finding.line)}` }),
+    );
+    row.append(
+      line1,
+      el("div", {
+        class: "vl-row-2 trunc",
+        text: `${finding.class} · ${finding.source} — ${finding.message}`,
+      }),
+      el("span", { class: "sr-only", text: `${finding.severity}` }),
+    );
     return row;
   }
 
-  function renderInspector(state: AppState): void {
+  function hiddenUnverifiable(state: AppState, data: ValidateData): number {
+    const filter = state.validateFilter;
+    const total = data.page.summary.unverifiable;
+    const onPage = data.findings.some((finding) => finding.severity === "unverifiable");
+    let hidden = 0;
+    if (filter.severity !== null && filter.severity !== "unverifiable") {
+      hidden = total;
+    } else if (filter.class !== null && !onPage) {
+      hidden = total;
+    }
+    if (hidden === 0) {
+      hidden = data.findings.filter((f) => f.severity === "unverifiable" && !matchesText(f, textFilter)).length;
+    }
+    return hidden;
+  }
+
+  function renderQueue(state: AppState): void {
+    const hadFocus = list.contains(document.activeElement);
+    notices.replaceChildren();
     if (state.validate.status !== "ready") {
-      inspector.replaceChildren(
+      const text =
+        state.validate.status === "loading"
+          ? "Validating…"
+          : state.validate.status === "error"
+            ? "No findings: the run failed."
+            : "No validation run yet.";
+      list.replaceChildren(el("li", { class: "vl-list-empty", role: "presentation", text }));
+      list.setAttribute("aria-busy", String(state.validate.status === "loading"));
+      coverageSummary.textContent = "Coverage appears after a run";
+      coverageBody.replaceChildren();
+      pageText.textContent = "";
+      prev.disabled = true;
+      next.disabled = true;
+      return;
+    }
+    list.setAttribute("aria-busy", "false");
+    const data = state.validate.data;
+    const selected = state.selection.findingId;
+    const rows = visible(data);
+    list.replaceChildren(...rows.map((finding) => findingRow(finding, finding.id === selected)));
+    if (rows.length === 0) {
+      list.append(
+        el("li", {
+          class: "vl-list-empty",
+          role: "presentation",
+          text:
+            data.response.findings_total === 0
+              ? "Clean run: no findings. The coverage summary names what was not checked."
+              : "No findings match these filters.",
+        }),
+      );
+    } else if (!rows.some((finding) => finding.id === selected)) {
+      list.firstElementChild?.setAttribute("tabindex", "0");
+    }
+    if (hadFocus) {
+      list.querySelector<HTMLElement>('[tabindex="0"]')?.focus({ preventScroll: true });
+    }
+    list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+
+    const cov = data.response.coverage;
+    const unmapped = Math.max(0, cov.tables_total - cov.tables_mapped);
+    coverageSummary.textContent = `${String(cov.tables_mapped)}/${String(cov.tables_total)} tables mapped · ${formatCount(cov.rows_validated)}/${formatCount(cov.rows)} rows · ${String(unmapped)} unmapped`;
+    const names = [
+      ...new Set(
+        data.response.findings
+          .filter((finding) => finding.class === "unmapped_table")
+          .map((finding) => finding.table)
+          .filter(present),
+      ),
+    ];
+    const facts: [string, string][] = [
+      ["Tables mapped", `${String(cov.tables_mapped)} of ${String(cov.tables_total)}`],
+      ["Rows validated", `${formatCount(cov.rows_validated)} of ${formatCount(cov.rows)}`],
+      ["Rows skipped", formatCount(cov.rows_skipped)],
+      ["Fields unmapped", formatCount(cov.fields_unmapped)],
+    ];
+    if (names.length > 0) {
+      facts.push(["Unmapped tables", names.join(", ")]);
+    }
+    coverageBody.replaceChildren();
+    for (const [term, value] of facts) {
+      coverageBody.append(el("dt", { text: term }), el("dd", { class: "mono", text: value }));
+    }
+
+    const hidden = hiddenUnverifiableNotice(hiddenUnverifiable(state, data));
+    if (hidden !== null) {
+      notices.append(hidden);
+    }
+    if (data.response.truncated) {
+      notices.append(
+        el("span", {
+          class: "vl-note",
+          text: `Run truncated at ${formatCount(data.page.cap)} retained findings; totals stay exact.`,
+        }),
+      );
+    } else if (!data.page.total_exact) {
+      notices.append(el("span", { class: "vl-note", text: "Table filter counts only retained findings." }));
+    }
+    notices.hidden = notices.childElementCount === 0;
+
+    const offset = state.validateFilter.offset;
+    const page = data.page;
+    pageText.textContent =
+      page.total === 0
+        ? "0 of 0"
+        : `${formatCount(offset + 1)}–${formatCount(offset + page.returned)} of ${formatCount(page.total)}`;
+    prev.disabled = offset <= 0;
+    next.disabled = offset + FINDINGS_PAGE >= page.total;
+  }
+
+  function readout(label: string, value: string, extra = ""): HTMLElement {
+    const cell = el("div", { class: `vl-readout-cell ${extra}` });
+    cell.append(el("div", { class: "label", text: label }), el("div", { class: "vl-readout-value mono", text: value, title: value }));
+    return cell;
+  }
+
+  function renderStage(state: AppState): void {
+    const v = state.validate;
+    if (v.status === "idle") {
+      const cta = el("button", { class: "btn btn-primary", type: "button", text: "Validate" });
+      cta.addEventListener("click", runFixture);
+      stage.replaceChildren(
         emptyPanel(
-          "no finding selected",
-          "run listconfig_db validation to populate findings. the faults fixture exercises every diagnostic class.",
+          "No validation run yet",
+          `Validate config_db/${fixtureSelect.value} against the compiled schema, or paste your own snapshot.`,
+          [cta],
         ),
       );
       return;
     }
-    const id = state.selection.findingId;
-    const finding = state.validate.data.findings.find((item) => item.id === id) ?? null;
+    if (v.status === "loading") {
+      const panel = emptyPanel("Validating…", "Projecting config_db rows into the canonical tree.");
+      panel.setAttribute("aria-busy", "true");
+      stage.replaceChildren(panel);
+      return;
+    }
+    if (v.status === "error") {
+      const retry = el("button", { class: "btn btn-primary", type: "button", text: "Retry" });
+      retry.addEventListener("click", () => {
+        actions.runValidate(currentSource(), strict);
+      });
+      const clean = el("button", { class: "btn", type: "button", text: "Validate clean.json" });
+      clean.addEventListener("click", () => {
+        actions.runValidate({ kind: "fixture", fixture: "clean.json" }, false);
+      });
+      const message = `${v.error.code}: ${v.error.message}${v.error.requestId.length > 0 ? ` (request ${v.error.requestId})` : ""}`;
+      const panel = emptyPanel("Validation failed", message, [retry, clean]);
+      panel.setAttribute("role", "alert");
+      stage.replaceChildren(panel);
+      return;
+    }
+    const data = v.data;
+    const finding = data.findings.find((item) => item.id === state.selection.findingId) ?? null;
     if (finding === null) {
-      inspector.replaceChildren(
+      stage.replaceChildren(
         emptyPanel(
-          "no finding selected",
-          "select a row to read its RFC 6901 pointer, source excerpt, and the value that failed.",
+          data.findings.length === 0 ? "Nothing to inspect" : "No finding selected",
+          data.findings.length === 0
+            ? "This page has no findings. Clear a filter or open the coverage summary."
+            : "Select a finding to read its pointer, value, constraint, and source.",
         ),
       );
       return;
     }
-    const head = el("div", { class: "inspector-head" });
-    head.append(el("span", { class: "rail-label", text: "finding" }));
-    head.append(severityBadge(finding.severity));
-    const findingId = el("span", { class: "inspector-id mono", title: finding.id });
-    findingId.append(
-      el("span", { text: middleText(finding.id, 22), ariaHidden: true }),
-      el("span", { class: "sr-only", text: finding.id }),
+    const unverifiable = finding.severity === "unverifiable";
+    const diag = el("div", { class: `vl-diag${unverifiable ? " unverifiable-rule" : ""}` });
+
+    const meta = el("div", { class: "vl-meta" });
+    const metaText = el("div", { class: "vl-meta-text" });
+    const where = [finding.module, finding.line === null ? null : String(finding.line)].filter(present).join(":");
+    metaText.append(
+      severityGlyph(finding.severity),
+      el("span", { class: `vl-sev ${TONE[finding.severity]}`, text: finding.severity }),
+      el("span", { class: "muted", text: "·", ariaHidden: true }),
+      el("span", { class: "mono", text: finding.class }),
+      el("span", { class: "muted", text: "·", ariaHidden: true }),
+      el("span", { class: "mono muted", text: finding.source }),
     );
-    head.append(findingId);
-    const body = el("div", { class: "inspector-scroll" });
-    const pointerBox = el("div", { class: "inspector-path" });
-    pointerBox.append(
-      el("div", {
-        class: "mono inspector-path-text",
-        text: finding.pointer,
-        title: finding.pointer,
+    if (where.length > 0) {
+      metaText.append(el("span", { class: "muted", text: "·", ariaHidden: true }), el("span", { class: "mono muted trunc", text: where }));
+    }
+    const metaActions = el("div", { class: "vl-meta-actions" });
+    const openSchema = el("button", { class: "btn btn-link", type: "button", text: "Open in Schema →" });
+    openSchema.disabled = !present(finding.schema_path);
+    openSchema.addEventListener("click", () => {
+      if (present(finding.schema_path)) {
+        ctx.navigate({ view: "schema", target: finding.schema_path });
+      }
+    });
+    metaActions.append(copyButton("Copy pointer", () => finding.pointer), openSchema);
+    meta.append(metaText, metaActions);
+
+    const heading = el("h2", { class: "vl-pointer mono", text: finding.pointer });
+
+    const grid = el("div", { class: "vl-readout" });
+    grid.append(
+      readout("Actual value", finding.value === null || finding.value === undefined ? "—" : formatValue(finding.value)),
+      readout("Allowed constraint", constraintOf(finding)),
+      readout("Schema node", present(finding.schema_path) ? finding.schema_path : "—"),
+    );
+
+    const subject = subjectOf(finding);
+    const message = el("p", { class: "vl-message", text: subject.length > 0 ? `${subject}: ${finding.message}` : finding.message });
+    diag.append(meta, heading, grid, message);
+    if (unverifiable) {
+      diag.append(
+        el("p", {
+          class: "vl-reason tone-unverifiable",
+          text: `? Unverifiable — not a pass and not an error. The validator could not check this constraint: ${finding.message}`,
+        }),
+      );
+    }
+
+    const src = el("div", { class: "vl-source" });
+    const bar = el("div", { class: "vl-source-bar" });
+    const label = data.source.kind === "fixture" ? `config_db/${data.source.fixture}` : data.source.name;
+    bar.append(
+      el("span", { class: "mono trunc", text: data.source.kind === "inline" ? label : `${label} · excerpt` }),
+      el("span", {
+        class: "mono muted",
+        text: finding.line === null ? "No source line" : `Line ${String(finding.line)}${finding.column === null ? "" : `, Col ${String(finding.column)}`}`,
       }),
     );
-    const jump = button("open in schema", () => {
-      if (finding.schema_path !== null && finding.schema_path.length > 0) {
-        window.location.hash = `#/schema/${encodeURIComponent(finding.schema_path)}`;
-      }
-    }, { variant: "ghost", className: "btn-small", disabled: finding.schema_path === null });
-    pointerBox.append(jump);
-    body.append(pointerBox);
-    body.append(
-      inspectorSection("subject", [
-        ["class", finding.class],
-        ["table", finding.table === null || finding.table.length === 0 ? "\u2014" : finding.table],
-        ["key", finding.key === null || finding.key.length === 0 ? "\u2014" : finding.key],
-        ["field", finding.field === null || finding.field.length === 0 ? "\u2014" : finding.field],
-        ["module", finding.module ?? "\u2014"],
-        ["source", finding.source],
-        ["statement", formatLineColumn(finding.line, finding.column)],
-        ["schema path", finding.schema_path === null || finding.schema_path.length === 0 ? "\u2014" : finding.schema_path],
-      ]),
-    );
-
-    const compare = el("div", { class: "compare" });
-    const expected = el("div", { class: "compare-panel" });
-    expected.append(el("div", { class: "compare-label", text: "expected" }));
-    expected.append(el("div", { class: "compare-copy", text: finding.message }));
-    const actual = el("div", { class: "compare-panel compare-actual" });
-    actual.append(el("div", { class: "compare-label", text: "actual" }));
-    actual.append(el("pre", { class: "compare-value mono", text: formatValue(finding.value) }));
-    compare.append(expected, actual);
-    body.append(compare);
-
-    body.append(
-      inspectorSection("source excerpt", [
-        ["excerpt", finding.excerpt === null || finding.excerpt.length === 0 ? "\u2014" : finding.excerpt],
-        ["value", formatValue(finding.value)],
-      ]),
-    );
-    const actionsRow = el("div", { class: "inspector-actions" });
-    actionsRow.append(
-      button("copy pointer", () => {
-        void navigator.clipboard.writeText(finding.pointer).then(() => {
-          actions.announceStatus("RFC 6901 pointer copied");
-        }).catch(() => {
-          actions.announceStatus("clipboard refused", true);
-        });
-      }, { variant: "ghost", className: "btn-small" }),
-      button("clear selection", () => {
-        store.dispatch({ type: "selection/finding", id: null });
-      }, { variant: "ghost", className: "btn-small" }),
-    );
-    body.append(actionsRow);
-    inspector.replaceChildren(head, body);
+    const lines = sourceLines(data.source, finding);
+    // The source scrolls on its own, so it must be reachable from the keyboard.
+    const code = el("div", {
+      class: `vl-code${unverifiable ? " is-unverifiable" : ""}`,
+      role: "region",
+      tabIndex: 0,
+      ariaLabel: `Source of ${finding.pointer}`,
+    });
+    if (lines.length === 0) {
+      code.append(el("p", { class: "vl-code-empty muted", text: "This finding has no source excerpt (for example, a table outside the binding manifest)." }));
+    } else {
+      code.append(
+        codeBlock(
+          lines,
+          finding.line,
+          `${finding.class}: expected ${constraintOf(finding)}`,
+          finding.severity === "error" ? "hit" : "warn",
+        ),
+      );
+    }
+    src.append(bar, code);
+    stage.replaceChildren(diag, src);
+    if (finding.line !== null) {
+      code.querySelector(`[data-line="${String(finding.line)}"]`)?.scrollIntoView({ block: "center" });
+    }
   }
 
-  function renderAll(state: AppState): void {
-    updateCoverage(state);
-    renderRows(state);
-    renderInspector(state);
-  }
-
-  store.subscribe((state) => {
-    if (!active) {
+  function render(state: AppState): void {
+    const changed =
+      state.validate !== lastValidate ||
+      state.validateFilter !== lastFilter ||
+      state.selection.findingId !== lastSelected ||
+      state.validateFixture !== lastFixture;
+    if (!changed) {
       return;
     }
-    renderAll(state);
-    if (
-      state.validate.status === "ready" &&
-      state.selection.findingId === null &&
-      state.validate.data.findings.length > 0
-    ) {
-      const first = state.validate.data.findings.find((finding) => finding.severity === "error") ??
-        state.validate.data.findings[0];
-      if (first !== undefined) {
-        store.dispatch({ type: "selection/finding", id: first.id });
-      }
+    lastValidate = state.validate;
+    lastFilter = state.validateFilter;
+    lastSelected = state.selection.findingId;
+    lastFixture = state.validateFixture;
+    renderHead(state);
+    renderFilters(state);
+    renderQueue(state);
+    const stageKey =
+      state.validate.status === "ready"
+        ? `${state.validate.data.response.run_id}:${state.selection.findingId ?? ""}:${String(state.validate.data.findings.length)}`
+        : `${state.validate.status}:${state.validateFixture}`;
+    if (stageKey !== lastStageKey || state.validate.status !== "ready") {
+      lastStageKey = stageKey;
+      renderStage(state);
+    }
+  }
+
+  // ---- events -----------------------------------------------------------------
+  const select = (id: string): void => {
+    store.dispatch({ type: "selection/finding", id });
+    document.getElementById(`vl-opt-${id}`)?.focus({ preventScroll: true });
+  };
+
+  list.addEventListener("click", (event) => {
+    const row = (event.target as Element).closest<HTMLElement>("[data-finding]");
+    const id = row?.dataset["finding"];
+    if (id !== undefined) {
+      select(id);
+    }
+  });
+  list.addEventListener("keydown", (event) => {
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-finding]")];
+    if (rows.length === 0) {
+      return;
+    }
+    const at = rows.findIndex((row) => row === document.activeElement);
+    let target: number;
+    switch (event.key) {
+      case "ArrowDown":
+        target = Math.min(rows.length - 1, at + 1);
+        break;
+      case "ArrowUp":
+        target = Math.max(0, at - 1);
+        break;
+      case "Home":
+        target = 0;
+        break;
+      case "End":
+        target = rows.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const id = rows[target]?.dataset["finding"];
+    if (id !== undefined) {
+      select(id);
     }
   });
 
-  fixtureSelect.addEventListener("change", () => {
-    selectedFixture = fixtureSelect.value;
-    actions.runValidate(selectedFixture, strictWanted);
+  fixtureSelect.addEventListener("change", runFixture);
+  pasteButton.addEventListener("click", () => {
+    openPasteFor();
   });
-  severitySelect.addEventListener("change", () => {
-    const value = severitySelect.value;
-    actions.setValidateFilter({
-      ...store.getState().validateFilter,
-      severity: value.length === 0 ? null : (value as Severity),
-    });
+  searchInput.addEventListener("input", () => {
+    textFilter = searchInput.value.trim().toLowerCase();
+    lastValidate = null;
+    render(store.getState());
   });
   classSelect.addEventListener("change", () => {
     const value = classSelect.value;
     actions.setValidateFilter({
       ...store.getState().validateFilter,
       class: value.length === 0 ? null : (value as FindingClass),
+      offset: 0,
     });
   });
   tableSelect.addEventListener("change", () => {
@@ -509,22 +680,55 @@ export function createValidateView(context: ViewContext): View {
     actions.setValidateFilter({
       ...store.getState().validateFilter,
       table: value.length === 0 ? null : value,
+      offset: 0,
     });
+  });
+  const page = (delta: number): void => {
+    const filter = store.getState().validateFilter;
+    actions.setValidateFilter({ ...filter, offset: Math.max(0, filter.offset + delta) });
+  };
+  prev.addEventListener("click", () => {
+    page(-FINDINGS_PAGE);
+  });
+  next.addEventListener("click", () => {
+    page(FINDINGS_PAGE);
+  });
+
+  function openPasteFor(): void {
+    openPasteDialog({
+      title: "Validate a pasted snapshot",
+      note: "Paste config_db JSON, drop a .json file, or upload one. It is validated in memory and never written to disk.",
+      fields: [{ label: "config_db JSON", placeholder: '{ "PORT": { "Ethernet0": { "mtu": "9100" } } }' }],
+      submitLabel: "Validate",
+      accept: ".json,application/json",
+      nameField: { label: "Name", initial: "pasted.json" },
+      onSubmit(values, name) {
+        const text = values[0] ?? "";
+        JSON.parse(text);
+        actions.runValidate({ kind: "inline", name: name.length > 0 ? name : "pasted.json", text }, strict);
+      },
+    });
+  }
+
+  store.subscribe((state) => {
+    if (active) {
+      render(state);
+    }
   });
 
   return {
     id: "validate",
     element: root,
-    inspector,
     activate() {
       active = true;
       const state = store.getState();
+      // The first visit runs the remembered fixture so the queue is never blank.
       if (state.validate.status === "idle" && !autoRan) {
         autoRan = true;
-        actions.runValidate(selectedFixture, strictWanted);
+        actions.runValidate({ kind: "fixture", fixture: state.validateFixture }, strict);
       }
-      fixtureSelect.value = selectedFixture;
-      renderAll(state);
+      lastValidate = null;
+      render(store.getState());
     },
     deactivate() {
       active = false;

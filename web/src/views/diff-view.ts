@@ -1,544 +1,754 @@
 /**
- * Diff scene: two snapshot pickers, an ordered plan grouped by phase, the
- * dependency reason on every row, a field-level inspector, and an explicit
- * replay-convergence badge. A blocked plan shows its class, members, and edges
- * instead of pretending an order exists.
+ * Diff workspace: a phase-grouped execution plan on the left, the selected
+ * operation's field diff and dependency chain on the stage. A blocked plan
+ * shows its class, members and refusing edges instead of pretending an order
+ * exists.
  */
 
-import type { PlanDelta, PlanOperation } from "../api/types";
-import { badge } from "../ui/badge.ts";
-import { button } from "../ui/button.ts";
-import { createTable } from "../ui/table.ts";
-import { icon } from "../ui/icon.ts";
-import { el } from "../util/dom.ts";
-import {
-  formatCount,
-  formatValue,
-  middleText,
-} from "../util/fmt";
-import type { AppState, BlockedPlan, DiffPair } from "../store/store";
+import { exportHref } from "../api/client.ts";
+import type { PlanEdge, PlanOperation, PlanResponse } from "../api/types";
 import { DIFF_FIXTURES } from "../app/actions.ts";
+import type { AppState, BlockedPlan, DiffData, DiffPair, InlinePair } from "../store/store";
+import { icon } from "../ui/icon.ts";
+import { announce } from "../ui/live-region.ts";
+import { el } from "../util/dom.ts";
+import { formatCount, plural } from "../util/fmt";
 import {
+  copyButton,
+  createSplit,
   emptyPanel,
-  inspectorSection,
+  menu,
+  menuItem,
+  menuLabel,
+  menuLink,
+  openPasteDialog,
+  sectionLabel,
+  workspace,
+  wsHead,
   type View,
   type ViewContext,
 } from "./shared";
 
-const ORDERED_PAIR: DiffPair = { before: "vlan-broken.json", after: "clean.json" };
-
-const PHASE_LABEL: Record<number, string> = {
-  0: "detach",
-  1: "create",
-  2: "update",
-  3: "delete",
-};
+const PHASES = ["detach", "create", "update", "delete"] as const;
 
 function phaseName(phase: number): string {
-  return PHASE_LABEL[phase] ?? `phase ${String(phase)}`;
+  return PHASES[phase] ?? `phase ${String(phase)}`;
 }
 
-function opGlyph(op: PlanOperation): string {
-  if (op.op === "create") {
-    return "+";
-  }
-  if (op.op === "delete") {
-    return "\u2212";
-  }
-  return "~";
+const GLYPH: Readonly<Record<PlanOperation["op"], string>> = {
+  create: "+",
+  update: "~",
+  delete: "−",
+};
+
+function fixtureLabel(fixture: string): string {
+  return fixture.startsWith("diff/") ? fixture.slice(5) : fixture;
 }
 
-function valueText(value: unknown): string {
-  return value === null || value === undefined ? "\u2205" : formatValue(value);
+function valueText(field: string, value: unknown): string {
+  return `"${field}": ${JSON.stringify(value) ?? String(value)}`;
 }
 
-export function createDiffView(context: ViewContext): View {
-  const { store, actions, revealInspector } = context;
-  const root = el("section", { class: "view diff-view" });
-  const inspector = el("div", { class: "inspector-scene" });
+function present(value: unknown): boolean {
+  return value !== null && value !== undefined;
+}
 
-  // ---- toolbar ----------------------------------------------------------
-  const header = el("div", { class: "view-toolbar" });
-  const titleGroup = el("div", { class: "view-title-group" });
-  titleGroup.append(el("h1", { class: "view-title", text: "diff" }));
-  const subtitle = el("span", { class: "view-sub", text: "ordered change plan" });
-  titleGroup.append(subtitle);
-  header.append(titleGroup);
-  const tools = el("div", { class: "toolbar-controls" });
+/** Edge adjacency of one plan: `from` must run before `to`. */
+interface Graph {
+  plan: PlanResponse;
+  ordinal: Map<string, number>;
+  byId: Map<string, PlanOperation>;
+  upstream: Map<string, PlanEdge[]>;
+  downstream: Map<string, PlanEdge[]>;
+  trimmedFor: Map<string, PlanEdge[]>;
+}
 
-  const beforeSelect = el("select", { class: "select", ariaLabel: "before snapshot" });
-  const afterSelect = el("select", { class: "select", ariaLabel: "after snapshot" });
-  for (const fixture of DIFF_FIXTURES) {
-    const label = fixture.startsWith("diff/") ? fixture : `config_db/${fixture}`;
-    const first = el("option", { text: label });
-    first.value = fixture;
-    beforeSelect.append(first);
-    const second = el("option", { text: label });
-    second.value = fixture;
-    afterSelect.append(second);
+function push(map: Map<string, PlanEdge[]>, key: string, edge: PlanEdge): void {
+  const list = map.get(key);
+  if (list === undefined) {
+    map.set(key, [edge]);
+  } else {
+    list.push(edge);
   }
-  const beforeControl = el("label", { class: "control" });
-  beforeControl.append(el("span", { class: "control-label", text: "before" }));
-  beforeControl.append(beforeSelect);
-  const arrow = el("span", { class: "diff-arrow", ariaHidden: true });
-  arrow.append(icon("arrow-right"));
-  const afterControl = el("label", { class: "control" });
-  afterControl.append(el("span", { class: "control-label", text: "after" }));
-  afterControl.append(afterSelect);
-  const runButton = button("diff snapshots", () => {
-    actions.runDiff({ before: beforeSelect.value, after: afterSelect.value });
-  }, { variant: "primary", iconName: "play" });
-  const swapButton = button("swap", () => {
-    const pair = { before: afterSelect.value, after: beforeSelect.value };
-    beforeSelect.value = pair.before;
-    afterSelect.value = pair.after;
-    actions.runDiff(pair);
-  }, { variant: "ghost" });
-  tools.append(beforeControl, arrow, afterControl, runButton, swapButton);
-  header.append(tools);
+}
 
-  const statusBar = el("div", { class: "diff-status" });
-  const convergence = el("div", { class: "convergence" });
-  const counts = el("div", { class: "diff-counts" });
-  statusBar.append(convergence, counts);
-  const notice = el("div", { class: "notice", hidden: true });
-
-  const body = el("div", { class: "diff-body" });
-  const table = createTable({
-    label: "ordered change plan",
-    empty: "no operations in this plan",
-    className: "plan-table-scroll",
-    columns: [
-      { label: "#", width: "42px", align: "right" },
-      { label: "op", width: "44px" },
-      { label: "phase", width: "76px" },
-      { label: "table", width: "132px" },
-      { label: "key", width: "25%", sticky: true },
-      { label: "reason", width: "38%" },
-    ],
+function buildGraph(plan: PlanResponse): Graph {
+  const graph: Graph = {
+    plan,
+    ordinal: new Map(),
+    byId: new Map(),
+    upstream: new Map(),
+    downstream: new Map(),
+    trimmedFor: new Map(),
+  };
+  plan.ops.forEach((operation, index) => {
+    graph.ordinal.set(operation.id, index + 1);
+    graph.byId.set(operation.id, operation);
   });
-  const tableFoot = el("div", { class: "table-foot" });
-  body.append(table.element, tableFoot);
-  root.append(header, statusBar, notice, body);
+  for (const edge of plan.edges) {
+    push(graph.upstream, edge.to, edge);
+    push(graph.downstream, edge.from, edge);
+  }
+  for (const edge of plan.trimmed) {
+    push(graph.trimmedFor, edge.to, edge);
+  }
+  return graph;
+}
 
-  let active = false;
-  let autoRan = false;
-  let lastPlanKey = "";
+export function createDiffView(ctx: ViewContext): View {
+  const { store, actions } = ctx;
+  const root = workspace("diff", "Diff");
+  root.classList.add("diff-view");
 
-  // ---- status -----------------------------------------------------------
-  function renderStatus(state: AppState): void {
-    convergence.replaceChildren();
-    counts.replaceChildren();
-    if (state.diff.status === "loading" || state.diff.status === "idle") {
-      convergence.append(badge("computing", "info"));
-      subtitle.textContent = "ordered change plan";
-      notice.hidden = true;
-      return;
+  // ---- header -------------------------------------------------------------
+  const makeSelect = (label: string): HTMLSelectElement => {
+    const select = el("select", { class: "select mono diff-pick", ariaLabel: label });
+    for (const fixture of DIFF_FIXTURES) {
+      select.append(el("option", { value: fixture, text: fixtureLabel(fixture), title: fixture }));
     }
-    if (state.diff.status === "error") {
-      convergence.append(badge("diff failed", "critical"));
-      subtitle.textContent = state.diff.error.code;
-      notice.hidden = false;
-      notice.textContent = state.diff.error.message;
-      return;
-    }
-    const data = state.diff.data;
-    root.dataset["pair"] = `${data.pair.before}|${data.pair.after}`;
-    if (data.blocked !== null) {
-      convergence.append(badge("blocked", "critical"));
-      convergence.append(badge(data.blocked.class, "critical"));
-      subtitle.textContent = `${data.blocked.class} \u00b7 plan not applicable`;
-      notice.hidden = true;
-      return;
-    }
-    const plan = data.plan;
-    if (plan === null) {
-      convergence.append(badge("no plan", "info"));
-      return;
-    }
-    const ok = plan.applicable && plan.status === "ok";
-    convergence.append(
-      badge(
-        ok ? "replay converges" : "replay diverges",
-        ok ? "ok" : "critical",
-        ok
-          ? "the plan was applied to a clone of before and compared with after"
-          : "applying the plan does not reproduce after",
-      ),
-    );
-    convergence.append(
-      badge(`${String(plan.counts.ops)} ops`, "neutral"),
-    );
-    if (plan.counts.edges > 0) {
-      convergence.append(badge(`${String(plan.counts.edges)} dependencies`, "info"));
-    }
-    if (plan.counts.trimmed > 0) {
-      convergence.append(badge(`${String(plan.counts.trimmed)} trimmed`, "neutral", "edges satisfied by a target that already exists"));
-    }
-    const all: Array<[string, number, string]> = [
-      ["create", plan.counts.create, "ok"],
-      ["update", plan.counts.update, "major"],
-      ["delete", plan.counts.delete, "critical"],
-    ];
-    for (const [label, value, tone] of all) {
-      if (value === 0 && label !== "create" && label !== "delete") {
-        continue;
+    return select;
+  };
+  const beforeSelect = makeSelect("before snapshot");
+  const afterSelect = makeSelect("after snapshot");
+  const swapButton = el("button", {
+    class: "btn btn-icon diff-swap",
+    type: "button",
+    text: "⇄",
+    ariaLabel: "swap before and after",
+    title: "Swap before and after",
+  });
+  const pasteButton = el("button", { class: "btn", type: "button", text: "Paste / Drop" });
+
+  const verdict = el("span", { class: "diff-verdict convergence", attrs: { "aria-live": "polite" } });
+  const summary = menu({
+    label: "",
+    ariaLabel: "plan summary and trimmed edges",
+    className: "diff-summary",
+    build: (close) => buildSummary(close),
+  });
+  summary.element.hidden = true;
+  const planButton = el("button", { class: "btn btn-primary", type: "button", text: "Plan" });
+  const more = menu({
+    label: icon("more"),
+    ariaLabel: "export plan",
+    className: "btn-icon",
+    build: () => {
+      const state = store.getState();
+      if (state.diff.status !== "ready" || state.diff.data.plan === null) {
+        return [el("p", { class: "menu-note", text: "Plan a pair first to export it." })];
       }
-      const cell = el("span", { class: "diff-count" });
-      cell.append(el("span", { class: `diff-count-value tone-${tone} mono`, text: formatCount(value) }));
-      cell.append(el("span", { class: "diff-count-label", text: label }));
-      counts.append(cell);
+      return [
+        menuLabel("Export plan"),
+        menuLink("Export Plan · JSON", exportHref("plan", "json")),
+        menuLink("Export Plan · Markdown", exportHref("plan", "markdown")),
+      ];
+    },
+  });
+
+  root.append(
+    wsHead(
+      "Diff controls",
+      [beforeSelect, swapButton, afterSelect, pasteButton],
+      [verdict, summary.element, planButton, more.element],
+    ),
+  );
+
+  // ---- body ---------------------------------------------------------------
+  const split = createSplit({
+    id: "diff",
+    initial: 0.46,
+    minPx: 320,
+    maxPx: 720,
+    primaryLabel: "Execution plan operations",
+    stageLabel: "Operation inspector",
+  });
+  const list = el("div", {
+    class: "scroll diff-list",
+    role: "listbox",
+    tabIndex: -1,
+    ariaLabel: "Plan operations in execution order",
+  });
+  const foot = el("div", { class: "pane-foot diff-foot" });
+  const tally = el("span", { class: "mono diff-tally" });
+  foot.append(tally, el("span", { class: "diff-legend", text: "↑ upstream · ↓ downstream" }));
+  split.primary.append(list, foot);
+  const stage = el("div", { class: "scroll diff-stage" });
+  split.stage.append(stage);
+  root.append(split.element);
+
+  // ---- local state --------------------------------------------------------
+  let lastInline: InlinePair | null = null;
+  let renderedDiff: AppState["diff"] | null = null;
+  let renderedOp: string | null | undefined;
+  let renderedPair: DiffPair | null = null;
+  let graph: Graph | null = null;
+  const rows = new Map<string, HTMLElement>();
+  let marked: string[] = [];
+
+  const currentPair = (): DiffPair => ({ before: beforeSelect.value, after: afterSelect.value });
+  const plan = (): void => {
+    actions.runDiff(currentPair());
+  };
+
+  // ---- header renderers ---------------------------------------------------
+  function buildSummary(close: () => void): Node[] {
+    if (graph === null) {
+      return [];
     }
-    subtitle.textContent = `${plan.plan_id} \u00b7 ${data.pair.before} \u2192 ${data.pair.after}`;
-    notice.hidden = !plan.truncated;
-    if (plan.truncated) {
-      notice.textContent = `operations truncated at ${String(plan.ops.length)}; the plan header and counts are complete`;
+    const trimmed = graph.plan.trimmed;
+    const out: Node[] = [menuLabel("Trimmed · satisfied_by_existing")];
+    if (trimmed.length === 0) {
+      out.push(el("p", { class: "menu-note", text: "No edges were trimmed." }));
     }
+    for (const edge of trimmed) {
+      const target = graph.ordinal.get(edge.to);
+      const label = `${edge.from} → ${target === undefined ? edge.to : `#${String(target)}`}`;
+      out.push(
+        menuItem(label, () => {
+          close();
+          if (target !== undefined) {
+            select(edge.to, true);
+          }
+        }, { hint: edge.reason, disabled: target === undefined }),
+      );
+    }
+    return out;
   }
 
-  // ---- table ------------------------------------------------------------
-  function renderRows(state: AppState): void {
-    body.querySelector(".diff-body-panel")?.remove();
-    if (state.diff.status !== "ready") {
-      if (state.diff.status === "error") {
-        table.element.hidden = true;
-        tableFoot.hidden = true;
-        const panel = emptyPanel(
-          "diff failed",
-          `${state.diff.error.code}: ${state.diff.error.message}. a plan larger than 10,000 operations is refused whole rather than truncated.`,
-          [
-            button("load a converging pair", () => {
-              beforeSelect.value = ORDERED_PAIR.before;
-              afterSelect.value = ORDERED_PAIR.after;
-              actions.runDiff(ORDERED_PAIR);
-            }, { variant: "primary" }),
-            button("retry", () => {
-              actions.runDiff({ before: beforeSelect.value, after: afterSelect.value });
-            }),
-          ],
-        );
-        panel.classList.add("diff-body-panel");
-        body.append(panel);
-      } else {
-        table.element.hidden = false;
-        tableFoot.hidden = false;
-        table.setEmpty(
-          state.diff.status === "loading"
-            ? "diffing snapshots\u2026"
-            : "no plan yet",
-        );
-        tableFoot.replaceChildren();
-      }
+  function renderHeader(state: AppState): void {
+    if (renderedPair !== state.diffPair) {
+      renderedPair = state.diffPair;
+      beforeSelect.value = state.diffPair.before;
+      afterSelect.value = state.diffPair.after;
+    }
+    const diff = state.diff;
+    verdict.className = "diff-verdict convergence";
+    verdict.title = "";
+    summary.element.hidden = true;
+    planButton.disabled = diff.status === "loading";
+    if (diff.status === "loading") {
+      verdict.classList.add("is-muted");
+      verdict.textContent = "Planning…";
       return;
     }
-    const data = state.diff.data;
-    if (data.blocked !== null) {
-      table.setEmpty("the plan is blocked; no order can be applied");
-      tableFoot.replaceChildren();
-      renderBlocked(data.blocked);
+    if (diff.status !== "ready") {
+      verdict.textContent = "";
       return;
     }
-    body.classList.remove("is-blocked");
-    body.querySelector(".blocked-panel")?.remove();
-    table.element.hidden = false;
-    tableFoot.hidden = false;
-    const plan = data.plan;
-    if (plan === null) {
-      table.setEmpty("no plan");
+    root.dataset["pair"] = `${diff.data.pair.before}|${diff.data.pair.after}`;
+    const data = diff.data;
+    if (data.blocked !== null || data.plan === null) {
+      verdict.classList.add("is-critical");
+      verdict.textContent = "✕ Blocked";
       return;
     }
-    const selected = state.selection.opId;
-    const rows: HTMLElement[] = [];
-    const phases = [...new Set(plan.ops.map((operation) => operation.phase))].sort(
-      (left, right) => left - right,
+    const ok = data.plan.applicable && data.plan.status === "ok";
+    verdict.classList.add(ok ? "is-ok" : "is-critical");
+    verdict.textContent = ok ? "✓ Replay converges" : "✕ Replay diverges";
+    verdict.title = ok
+      ? "The plan was replayed on a clone of before and matches after"
+      : "Replaying the plan does not reproduce after";
+    const counts = data.plan.counts;
+    summary.button.textContent = `${formatCount(counts.ops)} ops · ${formatCount(counts.edges)} deps · ${formatCount(counts.trimmed)} trimmed ▾`;
+    summary.button.setAttribute(
+      "aria-label",
+      `${formatCount(counts.ops)} ops · ${formatCount(counts.edges)} deps · ${formatCount(counts.trimmed)} trimmed, plan summary and trimmed edges`,
     );
-    let ordinal = 0;
-    for (const phase of phases) {
-      const phaseOps = plan.ops.filter((operation) => operation.phase === phase);
-      const group = el("tr", { class: "phase-row" });
-      const groupCell = el("td", { colSpan: 6 });
-      const groupBox = el("div", { class: "phase-label" });
-      groupBox.append(el("span", { class: "phase-name", text: phaseName(phase) }));
-      groupBox.append(el("span", { class: "phase-count mono", text: `${String(phaseOps.length)} ops` }));
-      groupCell.append(groupBox);
-      group.append(groupCell);
-      rows.push(group);
-      for (const operation of phaseOps) {
-        ordinal += 1;
-        rows.push(operationRow(operation, ordinal, operation.id === selected));
-      }
-    }
-    table.setRows(rows);
-    tableFoot.replaceChildren(
-      el("span", {
-        class: "table-foot-cell mono",
-        text: `${formatCount(plan.ops.length)} operations \u00b7 ${formatCount(plan.edges.length)} edges \u00b7 ${formatCount(plan.trimmed.length)} trimmed`,
-      }),
-      el("span", {
-        class: "table-foot-cell",
-        text: plan.applicable ? "applicable" : "not applicable",
-      }),
-    );
+    summary.element.hidden = false;
   }
 
-  function operationRow(operation: PlanOperation, ordinal: number, selected: boolean): HTMLElement {
-    const row = el("tr", {
-      class: `plan-row op-${operation.op}`,
-      tabIndex: 0,
-      ariaSelected: selected,
+  // ---- list ---------------------------------------------------------------
+  function opRow(operation: PlanOperation, ordinal: number): HTMLElement {
+    const row = el("div", {
+      class: `row-select diff-op plan-row op-${operation.op}`,
+      role: "option",
+      id: `diff-op-${String(ordinal)}`,
+      tabIndex: -1,
+      ariaSelected: false,
       dataset: { op: operation.id },
     });
-    const index = el("td", { class: "mono plan-index", text: String(ordinal) });
-    const glyph = el("td", { class: `plan-glyph op-${operation.op} mono`, text: opGlyph(operation) });
-    const phase = el("td", { class: "phase-cell" });
-    phase.append(el("span", { class: "phase-dot", ariaHidden: true }));
-    phase.append(el("span", { text: phaseName(operation.phase) }));
-    const tableCell = el("td", { class: "mono", text: operation.table });
-    const key = el("td", { class: "mono key-cell", title: operation.key });
-    key.append(el("span", { class: "cell-clip", text: middleText(operation.key, 34) }));
-    const reason = el("td", { class: "reason-cell" });
-    if (operation.reason === null || operation.reason.length === 0) {
-      reason.append(el("span", { class: "muted", text: "\u2014" }));
-    } else {
-      const dep = el("span", { class: "dep-reason" });
-      dep.append(icon("arrow-right", 11));
-      dep.append(el("span", { class: "cell-clip", text: operation.reason }));
-      reason.append(dep);
-    }
-    row.append(index, glyph, phase, tableCell, key, reason);
-    row.addEventListener("click", () => {
-      const hadFocus = document.activeElement === row;
-      actions.selectOp(operation.id);
-      if (hadFocus) {
-        const next = table.tbody.querySelector<HTMLElement>(`[data-op="${CSS.escape(operation.id)}"]`);
-        next?.focus();
-      }
-      revealInspector();
-    });
-    row.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        row.click();
-      }
-    });
+    // The name comes from the content (visible text plus an sr-only op), so
+    // it always contains the text on screen.
+    row.append(
+      el("span", { class: "diff-mark", ariaHidden: true }),
+      el("span", { class: "diff-num", text: `#${String(ordinal)}` }),
+      el("span", { class: `diff-glyph op-${operation.op}`, text: GLYPH[operation.op], ariaHidden: true }),
+      el("span", { class: "sr-only", text: ` ${operation.op} ` }),
+      el("span", { class: "diff-table trunc", text: operation.table }),
+      el("span", { class: "sr-only", text: " " }),
+      el("span", { class: "diff-key trunc", text: operation.key, title: operation.key }),
+    );
     return row;
   }
 
-  function renderBlocked(blocked: BlockedPlan): void {
-    body.classList.add("is-blocked");
-    table.element.hidden = true;
-    tableFoot.hidden = true;
-    body.querySelector(".blocked-panel")?.remove();
-    body.querySelector(".diff-body-panel")?.remove();
-    const panel = el("div", { class: "blocked-panel" });
-    const head = el("div", { class: "blocked-head" });
-    head.append(badge("plan blocked", "critical"));
-    head.append(badge(blocked.class, "critical"));
-    panel.append(head);
-    panel.append(el("p", { class: "blocked-copy", text: blocked.message }));
-    if (blocked.members.length > 0) {
-      const section = el("div", { class: "blocked-section" });
-      section.append(el("div", { class: "inspector-label", text: "cycle members" }));
-      for (const member of blocked.members) {
-        section.append(el("div", { class: "blocked-member mono", text: member }));
-      }
-      panel.append(section);
+  function renderList(state: AppState): void {
+    rows.clear();
+    marked = [];
+    renderedOp = undefined;
+    list.removeAttribute("aria-busy");
+    const diff = state.diff;
+    if (diff.status === "loading") {
+      list.setAttribute("aria-busy", "true");
+      list.replaceChildren(el("p", { class: "diff-list-note", text: "Planning…" }));
+      tally.textContent = "";
+      return;
     }
-    if (blocked.edges.length > 0) {
-      const section = el("div", { class: "blocked-section" });
-      section.append(el("div", { class: "inspector-label", text: "edges" }));
-      for (const edge of blocked.edges) {
-        const line = el("div", { class: "blocked-edge" });
-        line.append(el("code", { text: `${edge.from} \u2192 ${edge.to}` }));
-        if (edge.reason.length > 0) {
-          line.append(el("span", { class: "muted", text: edge.reason }));
-        }
-        section.append(line);
-      }
-      panel.append(section);
+    if (diff.status !== "ready" || graph === null) {
+      list.replaceChildren(
+        el("p", {
+          class: "diff-list-note",
+          text:
+            diff.status === "ready"
+              ? "No order: the plan is blocked."
+              : diff.status === "error"
+                ? "No plan."
+                : "Pick a before and after snapshot, then Plan.",
+        }),
+      );
+      tally.textContent = "";
+      return;
     }
-    const actionsRow = el("div", { class: "empty-actions" });
-    actionsRow.append(
-      button("load a converging pair", () => {
-        beforeSelect.value = ORDERED_PAIR.before;
-        afterSelect.value = ORDERED_PAIR.after;
-        actions.runDiff(ORDERED_PAIR);
-      }, { variant: "primary" }),
-      button("dismiss", () => {
-        body.classList.remove("is-blocked");
-        panel.remove();
-        table.element.hidden = false;
-        tableFoot.hidden = false;
-        table.setEmpty("the plan is blocked; load a converging pair to see an order");
-      }, { variant: "ghost" }),
-    );
-    panel.append(actionsRow);
-    body.append(panel);
+    const groups: Node[] = [];
+    for (let phase = 0; phase < PHASES.length; phase += 1) {
+      const ops = graph.plan.ops.filter((operation) => operation.phase === phase);
+      if (ops.length > 0) {
+        groups.push(phaseGroup(phase, ops));
+      }
+    }
+    const other = graph.plan.ops.filter((operation) => operation.phase < 0 || operation.phase >= PHASES.length);
+    if (other.length > 0) {
+      groups.push(phaseGroup(-1, other));
+    }
+    if (groups.length === 0) {
+      groups.push(el("p", { class: "diff-list-note", text: "Before and after are identical: nothing to apply." }));
+    }
+    if (graph.plan.truncated) {
+      groups.push(
+        el("p", {
+          class: "diff-list-note",
+          text: `Showing the first ${formatCount(graph.plan.ops.length)} of ${formatCount(graph.plan.counts.ops)} operations; counts are complete.`,
+        }),
+      );
+    }
+    list.replaceChildren(...groups);
+    const counts = graph.plan.counts;
+    tally.textContent = `+${String(counts.create)} create · ~${String(counts.update)} update · −${String(counts.delete)} delete`;
   }
 
-  // ---- inspector --------------------------------------------------------
-  function renderInspector(state: AppState): void {
-    if (state.diff.status !== "ready" || state.diff.data.plan === null) {
-      inspector.replaceChildren(
+  function phaseGroup(phase: number, ops: readonly PlanOperation[]): HTMLElement {
+    const name = phase < 0 ? "OTHER" : phaseName(phase).toUpperCase();
+    const headId = `diff-phase-${String(phase)}`;
+    const group = el("div", { class: "diff-group", role: "group", attrs: { "aria-labelledby": headId } });
+    group.append(
+      el("div", {
+        class: "label diff-group-head phase-name",
+        id: headId,
+        text: `${name} (${String(ops.length)})`,
+      }),
+    );
+    for (const operation of ops) {
+      const ordinal = graph?.ordinal.get(operation.id) ?? 0;
+      const row = opRow(operation, ordinal);
+      rows.set(operation.id, row);
+      group.append(row);
+    }
+    return group;
+  }
+
+  function markSelection(opId: string | null): void {
+    for (const id of marked) {
+      const row = rows.get(id);
+      if (row !== undefined) {
+        row.setAttribute("aria-selected", "false");
+        row.tabIndex = -1;
+        row.removeAttribute("data-rel");
+        const mark = row.querySelector(".diff-mark");
+        if (mark !== null) {
+          mark.textContent = "";
+        }
+      }
+    }
+    marked = [];
+    const selected = opId === null ? undefined : rows.get(opId);
+    const fallback = selected ?? list.querySelector<HTMLElement>(".diff-op") ?? undefined;
+    if (fallback !== undefined) {
+      fallback.tabIndex = 0;
+      marked.push(fallback.dataset["op"] ?? "");
+    }
+    if (selected === undefined || opId === null || graph === null) {
+      return;
+    }
+    selected.setAttribute("aria-selected", "true");
+    const relate = (edges: readonly PlanEdge[] | undefined, pick: "from" | "to", glyph: string): void => {
+      for (const edge of edges ?? []) {
+        const row = rows.get(edge[pick]);
+        if (row === undefined || row === selected) {
+          continue;
+        }
+        row.dataset["rel"] = glyph === "↑" ? "up" : "down";
+        const mark = row.querySelector(".diff-mark");
+        if (mark !== null) {
+          mark.textContent = glyph;
+        }
+        marked.push(edge[pick]);
+      }
+    };
+    relate(graph.upstream.get(opId), "from", "↑");
+    relate(graph.downstream.get(opId), "to", "↓");
+  }
+
+  function select(id: string, focus: boolean): void {
+    actions.selectOp(id);
+    const row = rows.get(id);
+    if (row !== undefined) {
+      row.scrollIntoView({ block: "nearest" });
+      if (focus) {
+        row.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  list.addEventListener("click", (event) => {
+    const row = (event.target as Element).closest<HTMLElement>(".diff-op");
+    const id = row?.dataset["op"];
+    if (id !== undefined) {
+      select(id, true);
+    }
+  });
+  list.addEventListener("keydown", (event) => {
+    const all = [...rows.values()];
+    if (all.length === 0) {
+      return;
+    }
+    const current = store.getState().selection.opId;
+    const at = all.findIndex((row) => row.dataset["op"] === current);
+    let next: number;
+    if (event.key === "ArrowDown") {
+      next = Math.min(all.length - 1, at + 1);
+    } else if (event.key === "ArrowUp") {
+      next = Math.max(0, at - 1);
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = all.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const id = all[next]?.dataset["op"];
+    if (id !== undefined) {
+      select(id, true);
+    }
+  });
+
+  // ---- stage --------------------------------------------------------------
+  function planCta(label = "Plan"): HTMLButtonElement {
+    const button = el("button", { class: "btn btn-primary", type: "button", text: label });
+    button.addEventListener("click", plan);
+    return button;
+  }
+
+  function renderStage(state: AppState): void {
+    const diff = state.diff;
+    if (diff.status === "idle") {
+      stage.replaceChildren(
         emptyPanel(
-          "no operation selected",
-          "diff a before and after snapshot. rows are ordered by dependency first, then phase, table rank, and key bytes.",
+          "No plan yet",
+          "Pick a before and after snapshot (or paste your own), then Plan. Operations are ordered by dependency first, then phase, table rank and key.",
+          [planCta()],
         ),
       );
       return;
     }
-    const plan = state.diff.data.plan;
-    const operation = plan.ops.find((item) => item.id === state.selection.opId) ?? null;
-    if (operation === null) {
-      inspector.replaceChildren(
+    if (diff.status === "loading") {
+      stage.replaceChildren(el("p", { class: "diff-stage-note", text: "Planning…" }));
+      return;
+    }
+    if (diff.status === "error") {
+      stage.replaceChildren(
         emptyPanel(
-          "no operation selected",
-          "select a plan row to see its field-level delta and the edges that placed it.",
+          "Plan failed",
+          `${diff.error.code}: ${diff.error.message}. A plan larger than 10,000 operations is refused whole rather than truncated.`,
+          [planCta("Retry")],
         ),
       );
       return;
     }
-    const head = el("div", { class: "inspector-head" });
-    head.append(el("span", { class: "rail-label", text: "operation" }));
-    head.append(badge(operation.op, operation.op === "delete" ? "critical" : operation.op === "update" ? "major" : "ok"));
-    head.append(el("span", { class: "inspector-id mono", text: operation.id }));
-    const bodyBox = el("div", { class: "inspector-scroll" });
-    const pathBox = el("div", { class: "inspector-path" });
-    pathBox.append(el("div", { class: "mono inspector-path-text", text: `${operation.table}/${operation.key}` }));
-    pathBox.append(
-      button("copy key", () => {
-        void navigator.clipboard.writeText(operation.key).then(() => {
-          actions.announceStatus("plan key copied");
-        }).catch(() => {
-          actions.announceStatus("clipboard refused", true);
+    if (diff.data.blocked !== null || graph === null) {
+      stage.replaceChildren(blockedPanel(diff.data, diff.data.blocked));
+      return;
+    }
+    const operation = state.selection.opId === null ? undefined : graph.byId.get(state.selection.opId);
+    if (operation === undefined) {
+      stage.replaceChildren(
+        emptyPanel(
+          graph.plan.ops.length === 0 ? "Nothing to apply" : "No operation selected",
+          graph.plan.ops.length === 0
+            ? "Before and after hold the same rows."
+            : "Select an operation to see its field diff and the edges that placed it.",
+        ),
+      );
+      return;
+    }
+    stage.replaceChildren(...operationDetail(graph, operation));
+  }
+
+  function opRef(g: Graph, id: string): string {
+    const target = g.byId.get(id);
+    const ordinal = g.ordinal.get(id);
+    if (target === undefined || ordinal === undefined) {
+      return id;
+    }
+    return `#${String(ordinal)}  ${GLYPH[target.op]} ${target.table} / ${target.key}`;
+  }
+
+  function edgeRows(g: Graph, edges: readonly PlanEdge[], pick: "from" | "to"): HTMLElement {
+    const box = el("div", { class: "diff-deps" });
+    for (const edge of edges) {
+      const id = edge[pick];
+      const known = g.byId.has(id);
+      const row = el("button", {
+        class: "diff-dep",
+        type: "button",
+        ...(known ? {} : { disabled: true }),
+      });
+      const text = el("span", { class: "diff-dep-text" });
+      text.append(
+        el("span", { class: "mono diff-dep-op trunc", text: opRef(g, id) }),
+        el("span", { class: "diff-dep-reason", text: edge.reason }),
+      );
+      row.append(text, el("span", { class: "diff-dep-go", text: "→", ariaHidden: true }));
+      if (known) {
+        row.addEventListener("click", () => {
+          select(id, false);
         });
-      }, { variant: "ghost", className: "btn-small" }),
+      }
+      box.append(row);
+    }
+    return box;
+  }
+
+  function operationDetail(g: Graph, operation: PlanOperation): Node[] {
+    const ordinal = g.ordinal.get(operation.id) ?? 0;
+    const num = `#${String(ordinal)}`;
+    const head = el("div", { class: "diff-op-head" });
+    const meta = el("div", { class: "diff-op-meta" });
+    const kind = el("span", { class: "diff-op-kind" });
+    kind.append(
+      el("span", { class: `diff-glyph op-${operation.op}`, text: GLYPH[operation.op], ariaHidden: true }),
+      el("span", { text: operation.op }),
     );
-    bodyBox.append(pathBox);
-    bodyBox.append(
-      inspectorSection("operation", [
-        ["ordinal", String(plan.ops.indexOf(operation) + 1)],
-        ["phase", phaseName(operation.phase)],
-        ["table rank", String(operation.rank)],
-        ["reason", operation.reason ?? "\u2014"],
-        ["before pointer", operation.before?.pointer ?? "\u2014"],
-        ["after pointer", operation.after?.pointer ?? "\u2014"],
-      ]),
+    meta.append(
+      kind,
+      el("span", {
+        class: "muted",
+        text: `${num} · ${phaseName(operation.phase)} · rank ${String(operation.rank)}`,
+      }),
+    );
+    const metaRow = el("div", { class: "diff-op-metarow" });
+    metaRow.append(meta, copyButton("Copy key", () => `${operation.table}|${operation.key}`));
+    head.append(
+      metaRow,
+      el("h2", { class: "diff-op-title mono", text: `${operation.table} / ${operation.key}` }),
+      el("p", {
+        class: "diff-op-reason",
+        text:
+          operation.reason ??
+          "No edge placed this operation; it is ordered by phase, table rank and key.",
+      }),
     );
 
-    const deltaSection = el("section", { class: "inspector-section" });
-    deltaSection.append(el("div", { class: "inspector-label", text: "field delta" }));
+    const changes = el("section", { class: "diff-section" });
+    changes.append(sectionLabel("Field changes"));
+    const box = el("div", { class: "diff-fields mono", role: "group", ariaLabel: "field diff" });
+    box.append(
+      el("div", {
+        class: "diff-fields-head trunc",
+        text: operation.after?.pointer ?? operation.before?.pointer ?? `${operation.table}/${operation.key}`,
+      }),
+    );
     if (operation.delta.length === 0) {
-      deltaSection.append(el("div", { class: "muted", text: operation.op === "delete" ? "whole row removed" : "whole row added" }));
-    } else {
-      for (const delta of operation.delta) {
-        deltaSection.append(deltaRow(delta));
+      box.append(
+        el("div", {
+          class: "diff-line is-note",
+          text: operation.op === "delete" ? "whole row removed" : "whole row added",
+        }),
+      );
+    }
+    for (const delta of operation.delta) {
+      if (present(delta.before)) {
+        box.append(diffLine("−", "is-del", valueText(delta.field, delta.before)));
+      }
+      if (present(delta.after)) {
+        box.append(diffLine("+", "is-add", valueText(delta.field, delta.after)));
       }
     }
-    bodyBox.append(deltaSection);
+    changes.append(box);
 
-    const related = plan.edges.filter(
-      (edge) => edge.from === operation.id || edge.to === operation.id,
+    const up = g.upstream.get(operation.id) ?? [];
+    const down = g.downstream.get(operation.id) ?? [];
+    const deps = el("section", { class: "diff-section" });
+    deps.append(sectionLabel(`Must run after (upstream · ${String(up.length)})`));
+    deps.append(
+      up.length > 0
+        ? edgeRows(g, up, "from")
+        : el("p", { class: "muted", text: `No upstream operations; ${num} only waits for its phase.` }),
     );
-    if (related.length > 0) {
-      const edges = el("section", { class: "inspector-section" });
-      edges.append(el("div", { class: "inspector-label", text: "dependencies" }));
-      for (const edge of related) {
-        const line = el("div", { class: "dep-line" });
-        const from = el("div", { class: "dep-line-endpoint" });
-        from.append(el("span", { class: "dep-tag", text: "from" }));
-        from.append(el("code", { text: edge.from }));
-        const to = el("div", { class: "dep-line-endpoint" });
-        to.append(el("span", { class: "dep-tag", text: "to" }));
-        to.append(el("code", { text: edge.to }));
-        line.append(from, to);
+    deps.append(sectionLabel(`Required by (downstream · ${String(down.length)})`));
+    deps.append(
+      down.length > 0
+        ? edgeRows(g, down, "to")
+        : el("p", { class: "muted", text: `No downstream operations depend on ${num}.` }),
+    );
+    const trimmed = g.trimmedFor.get(operation.id) ?? [];
+    if (trimmed.length > 0) {
+      const details = el("details", { class: "diff-trimmed" });
+      details.append(
+        el("summary", {
+          text: `${plural(trimmed.length, "trimmed edge", "trimmed edges")} (satisfied by existing rows in before)`,
+        }),
+      );
+      for (const edge of trimmed) {
+        const line = el("div", { class: "diff-trimmed-row" });
+        line.append(
+          el("span", { class: "mono trunc", text: edge.from }),
+          el("span", { class: "muted", text: edge.reason }),
+        );
+        details.append(line);
+      }
+      deps.append(details);
+    }
+    return [head, changes, deps];
+  }
+
+  function diffLine(sign: string, tone: string, text: string): HTMLElement {
+    const line = el("div", { class: `diff-line ${tone}` });
+    line.append(el("span", { class: "diff-sign", text: sign, ariaHidden: true }), el("span", { class: "diff-text", text }));
+    line.setAttribute("aria-label", `${sign === "+" ? "added" : "removed"} ${text}`);
+    return line;
+  }
+
+  function blockedPanel(data: DiffData, blocked: BlockedPlan | null): HTMLElement {
+    const panel = el("div", { class: "blocked-panel" });
+    panel.append(
+      el("div", { class: "diff-blocked-verdict", text: "✕ Blocked" }),
+      el("h2", { class: "diff-op-title mono", text: blocked?.class ?? "plan_blocked" }),
+      el("p", { class: "diff-op-reason", text: blocked?.message ?? "The server returned no plan." }),
+    );
+    if (blocked !== null && blocked.members.length > 0) {
+      const section = el("section", { class: "diff-section" });
+      section.append(sectionLabel(`Cycle members (${String(blocked.members.length)})`));
+      const ul = el("ul", { class: "diff-blocked-list" });
+      for (const member of blocked.members) {
+        ul.append(el("li", { class: "mono trunc", text: member, title: member }));
+      }
+      section.append(ul);
+      panel.append(section);
+    }
+    if (blocked !== null && blocked.edges.length > 0) {
+      const section = el("section", { class: "diff-section" });
+      section.append(sectionLabel(`Refusing edges (${String(blocked.edges.length)})`));
+      const ul = el("ul", { class: "diff-blocked-list" });
+      for (const edge of blocked.edges) {
+        const li = el("li", { class: "diff-blocked-edge" });
+        li.append(el("span", { class: "mono", text: `${edge.from} → ${edge.to}` }));
         if (edge.reason.length > 0) {
-          line.append(el("span", { class: "dep-line-reason", text: edge.reason }));
+          li.append(el("span", { class: "muted", text: edge.reason }));
         }
-        edges.append(line);
+        ul.append(li);
       }
-      bodyBox.append(edges);
+      section.append(ul);
+      panel.append(section);
     }
-
-    inspector.replaceChildren(head, bodyBox);
+    const validate = el("button", { class: "btn btn-outline", type: "button", text: "Validate After Snapshot →" });
+    validate.addEventListener("click", () => {
+      if (data.inline && lastInline !== null) {
+        actions.runValidate({ kind: "inline", name: "after (pasted)", text: lastInline.after }, false);
+      } else {
+        actions.runValidate({ kind: "fixture", fixture: data.pair.after }, false);
+      }
+      ctx.navigate({ view: "validate", target: null });
+    });
+    const row = el("div", { class: "empty-actions" });
+    row.append(validate);
+    panel.append(row);
+    return panel;
   }
 
-  function deltaRow(delta: PlanDelta): HTMLElement {
-    const row = el("div", { class: "delta-row" });
-    row.append(el("div", { class: "delta-field mono", text: delta.field }));
-    const values = el("div", { class: "delta-values mono" });
-    if (delta.before !== null && delta.before !== undefined) {
-      const before = el("span", { class: "delta-before" });
-      before.append(el("span", { class: "delta-sign", text: "\u2212" }));
-      before.append(el("span", { class: "delta-text", text: valueText(delta.before) }));
-      values.append(before);
+  // ---- render loop --------------------------------------------------------
+  function render(state: AppState): void {
+    renderHeader(state);
+    const diffChanged = state.diff !== renderedDiff;
+    if (diffChanged) {
+      renderedDiff = state.diff;
+      graph =
+        state.diff.status === "ready" && state.diff.data.plan !== null && state.diff.data.blocked === null
+          ? buildGraph(state.diff.data.plan)
+          : null;
+      renderList(state);
+      if (state.diff.status === "ready") {
+        announce(verdict.textContent);
+      }
     }
-    if (delta.after !== null && delta.after !== undefined) {
-      const after = el("span", { class: "delta-after" });
-      after.append(el("span", { class: "delta-sign", text: "+" }));
-      after.append(el("span", { class: "delta-text", text: valueText(delta.after) }));
-      values.append(after);
+    if (diffChanged || state.selection.opId !== renderedOp) {
+      renderedOp = state.selection.opId;
+      markSelection(state.selection.opId);
+      renderStage(state);
     }
-    row.append(values);
-    return row;
   }
 
-  // ---- subscription and controls ---------------------------------------
-  store.subscribe((state) => {
-    if (!active) {
-      return;
+  // ---- controls -----------------------------------------------------------
+  const onPick = (): void => {
+    if (store.getState().diff.status !== "idle") {
+      plan();
     }
-    renderStatus(state);
-    renderRows(state);
-    renderInspector(state);
-    if (state.diff.status === "ready") {
-      const pair = state.diff.data.pair;
-      if (beforeSelect.value !== pair.before) {
-        beforeSelect.value = pair.before;
-      }
-      if (afterSelect.value !== pair.after) {
-        afterSelect.value = pair.after;
-      }
-      const plan = state.diff.data.plan;
-      if (plan !== null) {
-        const key = `${plan.plan_id}:${String(plan.ops.length)}`;
-        if (key !== lastPlanKey) {
-          lastPlanKey = key;
-          const first = plan.ops[0];
-          if (first !== undefined && state.selection.opId === null) {
-            actions.selectOp(first.id);
+  };
+  beforeSelect.addEventListener("change", onPick);
+  afterSelect.addEventListener("change", onPick);
+  swapButton.addEventListener("click", () => {
+    const before = beforeSelect.value;
+    beforeSelect.value = afterSelect.value;
+    afterSelect.value = before;
+    plan();
+  });
+  planButton.addEventListener("click", plan);
+  pasteButton.addEventListener("click", () => {
+    openPasteDialog({
+      title: "Paste or drop snapshots",
+      note: "Two CONFIG_DB JSON documents. They are planned in memory and never written to disk.",
+      fields: [
+        { label: "Before JSON", placeholder: "{ \"PORT\": { … } }", initial: lastInline?.before ?? "" },
+        { label: "After JSON", placeholder: "{ \"PORT\": { … } }", initial: lastInline?.after ?? "" },
+      ],
+      submitLabel: "Plan",
+      accept: ".json,application/json",
+      onSubmit(values) {
+        const [before = "", after = ""] = values;
+        for (const [label, text] of [["before", before], ["after", after]] as const) {
+          try {
+            JSON.parse(text);
+          } catch (error) {
+            throw new Error(`${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
-      }
-    }
+        lastInline = { before, after };
+        actions.runDiff(store.getState().diffPair, lastInline);
+      },
+    });
   });
 
-  beforeSelect.addEventListener("change", () => {
-    actions.runDiff({ before: beforeSelect.value, after: afterSelect.value });
-  });
-  afterSelect.addEventListener("change", () => {
-    actions.runDiff({ before: beforeSelect.value, after: afterSelect.value });
-  });
-
+  let unsubscribe: (() => void) | null = null;
   return {
     id: "diff",
     element: root,
-    inspector,
     activate() {
-      active = true;
-      const state = store.getState();
-      beforeSelect.value = state.diffPair.before;
-      afterSelect.value = state.diffPair.after;
-      if (state.diff.status === "idle" && !autoRan) {
-        autoRan = true;
-        actions.runDiff(state.diffPair);
-      }
-      renderStatus(state);
-      renderRows(state);
-      renderInspector(state);
+      unsubscribe ??= store.subscribe(render);
+      renderedDiff = null;
+      render(store.getState());
     },
     deactivate() {
-      active = false;
+      unsubscribe?.();
+      unsubscribe = null;
     },
   };
 }
