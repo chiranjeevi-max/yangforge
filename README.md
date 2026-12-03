@@ -37,11 +37,10 @@ button in the top bar, or `g m`) lists each module’s revision, its
 `if-feature` toggles, and compile diagnostics; **Recompile** applies the
 feature edits.
 
-In **Schema**, choose `sonic-port` in the Module filter and enter
-`/port:sonic-port/PORT/PORT_LIST/mtu` in the path field. Press `Enter` to open
-the leaf’s spec shown below.
+In **Schema**, enter `/port:sonic-port/PORT/PORT_LIST/mtu` in the path field
+and press `Enter` to open the leaf’s spec shown below.
 
-[![Schema canvas filtered to sonic-port, with the selected mtu leaf and its declared range in the inspector](docs/images/schema-inspector.webp)](docs/images/schema-inspector.webp?raw=true)
+[![Schema tree with the sonic-port mtu leaf selected and its spec showing base type uint16 and range 1..9216](docs/images/schema-inspector.webp)](docs/images/schema-inspector.webp?raw=true)
 
 *The selected `mtu` leaf shows its type, range, and source in the model.*
 
@@ -54,7 +53,7 @@ from the supplied JSON. Select **Open in Schema →** to inspect the `uint16`
 leaf that defines the range. **Paste / Drop JSON** validates a snapshot you
 supply instead of a fixture.
 
-[![Validation inspector comparing Ethernet1 MTU 99999 with its allowed range of 1 through 9216 and showing the source JSON](docs/images/validation-finding.webp)](docs/images/validation-finding.webp?raw=true)
+[![Validate with the Ethernet1 mtu range_violation selected: actual value 99999, allowed range 1..9216, and the highlighted source line](docs/images/validation-finding.webp)](docs/images/validation-finding.webp?raw=true)
 
 *The finding pairs the JSON pointer and source excerpt with the range that failed.*
 
