@@ -185,6 +185,8 @@ fixture, web, and Docker Compose checks.
 - [Architecture](ARCHITECTURE.md) covers the HTTP API, CLI, and supported
   language subsets.
 - [Design](DESIGN.md) records the mark and workbench interaction rules.
+- [Roadmap](ROADMAP.md) lists planned work, from model coverage to device
+  sessions and configuration writes.
 - [Fixture provenance](fixtures/yang/PROVENANCE.md) lists pinned sources,
   upstream terms, and checksums.
 
