@@ -83,8 +83,22 @@ interface PathIndex {
   byBareGnmi: ReadonlyMap<string, string>;
 }
 
+// 64-bit bounds arrive past Number.MAX_SAFE_INTEGER and would print rounded;
+// YANG spells those bounds `min` and `max`.
+function bound(value: number): string {
+  if (Number.isSafeInteger(value)) {
+    return String(value);
+  }
+  return value > 0 ? "max" : "min";
+}
+
 function intervals(list: readonly { min: number; max: number }[]): string {
-  return list.map((item) => `${String(item.min)}..${String(item.max)}`).join(", ");
+  return list.map((item) => `${bound(item.min)}..${bound(item.max)}`).join(", ");
+}
+
+/** The server reports an unrestricted `0..max` length for every type. */
+function restrictsLength(list: readonly { min: number; max: number }[]): boolean {
+  return list.some((item) => item.min > 0 || Number.isSafeInteger(item.max));
 }
 
 export function createSchemaView(ctx: ViewContext): View {
@@ -1028,7 +1042,7 @@ export function createSchemaView(ctx: ViewContext): View {
       grid.append(fact("Base type", type.base));
       if (type.name !== type.base) grid.append(fact("Type", type.name));
       if (type.ranges.length > 0) grid.append(fact("Range", intervals(type.ranges)));
-      if (type.lengths.length > 0) grid.append(fact("Length", intervals(type.lengths)));
+      if (restrictsLength(type.lengths)) grid.append(fact("Length", intervals(type.lengths)));
       if (type.fraction_digits > 0) grid.append(fact("Fraction digits", String(type.fraction_digits)));
       if (type.enums.length > 0) grid.append(fact("Enum", type.enums.map((item) => item.name).join(", ")));
       if (type.bits.length > 0) grid.append(fact("Bits", type.bits.map((item) => `${item.name}:${String(item.position)}`).join(", ")));
