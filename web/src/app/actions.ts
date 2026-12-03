@@ -1009,8 +1009,8 @@ export function createActions(deps: ActionDeps): AppActions {
   };
 }
 
-/** Feature names a YANG source declares with a `feature` statement, ignoring comments. */
+/** Feature names a YANG source declares with a `feature` statement, ignoring comments and quoted strings. */
 export function declaredFeatures(source: string): Set<string> {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'[^']*'/g, " ");
   return new Set(Array.from(code.matchAll(/(?<![\w-])feature\s+([A-Za-z_][\w.-]*)\s*[;{]/g), (match) => match[1] ?? ""));
 }

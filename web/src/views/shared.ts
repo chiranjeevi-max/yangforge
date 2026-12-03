@@ -625,8 +625,9 @@ export function openPasteDialog(options: PasteOptions): void {
       error.textContent = "a file is still loading";
       return;
     }
-    if (reads.some((read) => read.state === "failed")) {
-      error.textContent = "a file could not be read; pick another file or paste the text";
+    const failed = reads.find((read) => read.state === "failed");
+    if (failed !== undefined) {
+      error.textContent = failed.message;
       return;
     }
     const values = areas.map((area) => area.value);

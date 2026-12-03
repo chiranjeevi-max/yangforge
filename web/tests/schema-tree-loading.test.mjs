@@ -142,8 +142,12 @@ test("a pasted module compiles with only its own enabled features", async () => 
 });
 
 test("declared features ignore comments and if-feature references", () => {
-  const source = "/* feature a; */ feature b; feature c {\n} if-feature d; // feature e;";
-  assert.deepEqual([...declaredFeatures(source)].sort(), ["b", "c"]);
+  const source = [
+    "/* feature a; */ feature b; feature c {\n} if-feature d; // feature e;",
+    'namespace "urn:x//y"; description "feature f; \\" feature g;"; feature h;',
+    "reference 'feature i;'; feature j;",
+  ].join("\n");
+  assert.deepEqual([...declaredFeatures(source)].sort(), ["b", "c", "h", "j"]);
 });
 
 test("decimal64 ranges print in decimal, not as scaled integers", () => {
