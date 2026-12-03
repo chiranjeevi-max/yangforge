@@ -201,7 +201,16 @@ export function createShell(deps: ShellDeps): Shell {
       const active = document.activeElement;
       sheetOpener = active instanceof HTMLElement && active !== document.body ? active : modulesTrigger;
       modules.activate();
-      focusWithoutScroll(modules.initialFocus());
+      if (app.isConnected) {
+        focusWithoutScroll(modules.initialFocus());
+      } else {
+        // A boot at #/modules opens the sheet before main.ts mounts the shell.
+        queueMicrotask(() => {
+          if (!sheet.hidden) {
+            focusWithoutScroll(modules.initialFocus());
+          }
+        });
+      }
       announce("Modules & Features sheet open");
     } else {
       modules.deactivate();

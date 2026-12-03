@@ -42,7 +42,7 @@ import {
   type TelemetryDraft,
   type ValidateFilter,
   type ValidateSource,
-} from "../store/store";
+} from "../store/store.ts";
 
 export const VALIDATE_FIXTURES: readonly string[] = [
   "faults.json",
@@ -239,6 +239,7 @@ export function createActions(deps: ActionDeps): AppActions {
 
   let schemaEtag: string | null = null;
   let treeAbort: AbortController | null = null;
+  const childLoads = new Map<string, AbortSignal>();
   let nodeAbort: AbortController | null = null;
   let validateAbort: AbortController | null = null;
   let findingsAbort: AbortController | null = null;
@@ -567,7 +568,12 @@ export function createActions(deps: ActionDeps): AppActions {
   };
 
   const compileInline = async (name: string, source: string): Promise<CompileResponse | null> => {
-    const features = [...effectiveFeatures(store.getState())].sort();
+    // The paste replaces the module set, so only its own features still
+    // resolve. The compiler requires the file stem to name the module.
+    const module = name.replace(/\.yang$/, "").split("@")[0] ?? "";
+    const features = [...effectiveFeatures(store.getState())]
+      .filter((feature) => feature.startsWith(`${module}:`))
+      .sort();
     dispatch({ type: "compile/busy", busy: true });
     status(`compiling ${name}`);
     try {
@@ -586,22 +592,42 @@ export function createActions(deps: ActionDeps): AppActions {
 
   const loadChildren = async (parent: string): Promise<void> => {
     const state = store.getState();
-    if (state.tree.status !== "ready" || !state.tree.data.unloaded.has(parent)) {
+    if (
+      state.tree.status !== "ready" ||
+      !state.tree.data.unloaded.has(parent) ||
+      treeAbort === null ||
+      childLoads.get(parent) === treeAbort.signal
+    ) {
       return;
     }
+    // Tied to the tree's controller, so a reload cancels the branch load.
+    const signal = treeAbort.signal;
+    const schemaId = state.tree.data.schemaId;
+    childLoads.set(parent, signal);
     try {
       let offset = 0;
       for (;;) {
-        const page = await api.getTree({ parent, offset, limit: 500 });
-        dispatch({ type: "tree/children", parent, rows: page.nodes });
-        if (!page.truncated || page.nodes.length === 0) {
+        const page = await api.getTree({ parent, offset, limit: 500 }, signal);
+        if (signal.aborted || page.schema_id !== schemaId) {
+          return;
+        }
+        const done = !page.truncated || page.nodes.length === 0;
+        dispatch({ type: "tree/children", schemaId, parent, rows: page.nodes, done });
+        if (done) {
           break;
         }
         offset += page.nodes.length;
       }
       status(`loaded children of ${parent}`);
     } catch (error) {
+      if (isAborted(error)) {
+        return;
+      }
       note(`could not load ${parent}: ${errorView(error).message}`, "error");
+    } finally {
+      if (childLoads.get(parent) === signal) {
+        childLoads.delete(parent);
+      }
     }
   };
 

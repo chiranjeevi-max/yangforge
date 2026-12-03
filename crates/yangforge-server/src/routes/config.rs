@@ -190,9 +190,14 @@ fn findings_inner(
             class
                 .as_ref()
                 .is_none_or(|value| finding.class.as_str() == value)
-                && severity
-                    .as_ref()
-                    .is_none_or(|value| finding.severity.as_str() == value)
+                && severity.as_ref().is_none_or(|value| {
+                    let effective = if finding.class.is_unverifiable() {
+                        "unverifiable"
+                    } else {
+                        finding.severity.as_str()
+                    };
+                    effective == value
+                })
                 && table.as_ref().is_none_or(|value| finding.table == *value)
         })
         .collect();

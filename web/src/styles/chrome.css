@@ -333,10 +333,6 @@ dialog::backdrop {
   color: var(--ink-3);
 }
 
-.palette-input:focus-visible {
-  outline: none;
-}
-
 .palette-count {
   color: var(--ink-3);
 }

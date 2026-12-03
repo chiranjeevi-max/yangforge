@@ -9,7 +9,7 @@ interface ShortcutRow {
 }
 
 const ROWS: readonly ShortcutRow[] = [
-  { keys: ["\u2318K"], action: "command palette (audio, theme, fixtures)" },
+  { keys: ["\u2318K", "ctrl K"], action: "command palette (audio, theme, fixtures)" },
   { keys: ["?"], action: "this sheet" },
   { keys: ["g", "v"], action: "Validate" },
   { keys: ["g", "s"], action: "Schema" },
@@ -48,7 +48,7 @@ export function openShortcuts(): void {
   content.append(
     el("p", {
       class: "shortcuts-note",
-      text: "shortcuts are ignored while a text field has focus, or while a modifier is held. g jumps start a 900 ms chord.",
+      text: "shortcuts other than \u2318K / ctrl K are ignored while a text field has focus, or while a modifier is held. g jumps start a 900 ms chord.",
     }),
   );
   openDialog({

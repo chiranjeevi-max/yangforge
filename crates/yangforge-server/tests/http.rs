@@ -307,6 +307,30 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(body["findings"].as_array().map(Vec::len), Some(5));
     assert_eq!(body["findings_total"], json!(41));
 
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/config/runs/{run}/findings?severity=unverifiable&offset=15&limit=5"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], json!(17));
+    assert_eq!(body["retained_matching"], json!(17));
+    let page = body["findings"].as_array().expect("findings");
+    assert_eq!(page.len(), 2);
+    assert!(
+        page.iter()
+            .all(|finding| finding["severity"] == json!("info"))
+    );
+
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/config/runs/{run}/findings?severity=info"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], json!(0));
+    assert_eq!(body["returned"], json!(0));
+
     let (status, _, body) = post(
         &test.app,
         "/api/config/validate",
@@ -397,6 +421,32 @@ async fn diff_orders_dependencies_and_blocks_a_delete_while_referenced() {
     let (status, _, body) = get(&test.app, &format!("/api/diff/{plan_id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["counts"]["create"], json!(3));
+
+    let (status, _, _) = post(
+        &test.app,
+        "/api/diff",
+        json!({
+            "before": {"path": "diff/create-target-after.json"},
+            "after": {"path": "diff/create-target-before.json"},
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/export?view=plan&format=json&plan_id={plan_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], json!(ops.len()));
+    let exported = body["rows"].as_array().expect("rows");
+    assert!(exported.iter().all(|row| row["op"] != json!("delete")));
+    let (status, _, _) = get(
+        &test.app,
+        "/api/export?view=plan&format=json&plan_id=missing",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, _, body) = post(
         &test.app,

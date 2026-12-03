@@ -35,7 +35,7 @@ function asView(value: string): ViewId | null {
   if ((VIEW_IDS as readonly string[]).includes(value)) {
     return value as ViewId;
   }
-  return ALIASES[value] ?? null;
+  return Object.hasOwn(ALIASES, value) ? (ALIASES[value] ?? null) : null;
 }
 
 export interface Route {

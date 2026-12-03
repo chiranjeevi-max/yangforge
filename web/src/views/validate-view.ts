@@ -119,25 +119,34 @@ export function createValidateView(ctx: ViewContext): View {
   }
 
   let strict = false;
+  // The source of a run still loading or failed; a ready run carries its own.
+  let submitted: ValidateSource | null = null;
+  const run = (source: ValidateSource, runStrict: boolean): void => {
+    submitted = source;
+    actions.runValidate(source, runStrict);
+  };
   const currentSource = (): ValidateSource => {
     const state = store.getState();
-    return state.validate.status === "ready"
-      ? state.validate.data.source
-      : { kind: "fixture", fixture: state.validateFixture };
+    if (state.validate.status === "ready") {
+      return state.validate.data.source;
+    }
+    return submitted ?? { kind: "fixture", fixture: state.validateFixture };
   };
   const strictSwitch = switchControl("Strict", strict, (next) => {
     strict = next;
     if (store.getState().validate.status !== "idle") {
-      actions.runValidate(currentSource(), strict);
+      run(currentSource(), strict);
     }
   });
   strictSwitch.element.title = "Promote unknown_field and unmapped_table to errors";
 
   const runFixture = (): void => {
-    actions.runValidate({ kind: "fixture", fixture: fixtureSelect.value }, strict);
+    run({ kind: "fixture", fixture: fixtureSelect.value }, strict);
   };
   const validateButton = el("button", { class: "btn btn-primary vl-run", type: "button", text: "Validate" });
-  validateButton.addEventListener("click", runFixture);
+  validateButton.addEventListener("click", () => {
+    run(currentSource(), strict);
+  });
 
   const more = menu({
     label: icon("more"),
@@ -150,24 +159,24 @@ export function createValidateView(ctx: ViewContext): View {
       if (state.validateRuns.length === 0) {
         items.push(el("div", { class: "menu-note", text: "No runs yet" }));
       }
-      for (const run of state.validateRuns) {
-        const fixture = run.label.startsWith("config_db/") ? run.label.slice("config_db/".length) : null;
-        const s = run.summary;
+      for (const entry of state.validateRuns) {
+        const fixture = entry.label.startsWith("config_db/") ? entry.label.slice("config_db/".length) : null;
+        const s = entry.summary;
         items.push(
           menuItem(
-            run.label,
+            entry.label,
             () => {
               close();
               if (fixture !== null) {
-                strict = run.strict;
+                strict = entry.strict;
                 strictSwitch.set(strict);
-                actions.runValidate({ kind: "fixture", fixture }, run.strict);
+                run({ kind: "fixture", fixture }, entry.strict);
               }
             },
             {
-              checked: run.runId === currentRun,
-              disabled: fixture === null && run.runId !== currentRun,
-              hint: `${String(s.error)} ● ${String(s.warning)} ▲ ${String(s.unverifiable)} ?${run.strict ? " · strict" : ""}`,
+              checked: entry.runId === currentRun,
+              disabled: fixture === null && entry.runId !== currentRun,
+              hint: `${String(s.error)} ● ${String(s.warning)} ▲ ${String(s.unverifiable)} ?${entry.strict ? " · strict" : ""}`,
             },
           ),
         );
@@ -295,7 +304,7 @@ export function createValidateView(ctx: ViewContext): View {
     }
     const response = state.validate.data.response;
     const classes = Object.keys(response.by_class).sort((a, b) => a.localeCompare(b));
-    const classKey = classes.join("|");
+    const classKey = classes.map((name) => `${name}:${String(response.by_class[name] ?? 0)}`).join("|");
     if (classKey !== lastClassKey) {
       lastClassKey = classKey;
       fillSelect(classSelect, "All classes", classes.map((name) => [name, `${name} (${String(response.by_class[name] ?? 0)})`]));
@@ -478,11 +487,11 @@ export function createValidateView(ctx: ViewContext): View {
     if (v.status === "error") {
       const retry = el("button", { class: "btn btn-primary", type: "button", text: "Retry" });
       retry.addEventListener("click", () => {
-        actions.runValidate(currentSource(), strict);
+        run(currentSource(), strict);
       });
       const clean = el("button", { class: "btn", type: "button", text: "Validate clean.json" });
       clean.addEventListener("click", () => {
-        actions.runValidate({ kind: "fixture", fixture: "clean.json" }, false);
+        run({ kind: "fixture", fixture: "clean.json" }, false);
       });
       const message = `${v.error.code}: ${v.error.message}${v.error.requestId.length > 0 ? ` (request ${v.error.requestId})` : ""}`;
       const panel = emptyPanel("Validation failed", message, [retry, clean]);
@@ -705,12 +714,15 @@ export function createValidateView(ctx: ViewContext): View {
       onSubmit(values, name) {
         const text = values[0] ?? "";
         JSON.parse(text);
-        actions.runValidate({ kind: "inline", name: name.length > 0 ? name : "pasted.json", text }, strict);
+        run({ kind: "inline", name: name.length > 0 ? name : "pasted.json", text }, strict);
       },
     });
   }
 
   store.subscribe((state) => {
+    if (state.validate.status === "ready") {
+      submitted = null;
+    }
     if (active) {
       render(state);
     }
@@ -725,7 +737,7 @@ export function createValidateView(ctx: ViewContext): View {
       // The first visit runs the remembered fixture so the queue is never blank.
       if (state.validate.status === "idle" && !autoRan) {
         autoRan = true;
-        actions.runValidate({ kind: "fixture", fixture: state.validateFixture }, strict);
+        run({ kind: "fixture", fixture: state.validateFixture }, strict);
       }
       lastValidate = null;
       render(store.getState());

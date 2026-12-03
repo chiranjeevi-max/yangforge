@@ -259,6 +259,10 @@
   background: var(--bg-selected);
 }
 
+.ws-gnmi .combo-option[aria-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+
 .ws-gnmi .combo-label {
   font-size: var(--fs-mono);
   color: var(--ink);
@@ -522,6 +526,15 @@
 
 .ws-gnmi .gnmi-delta-line > span {
   flex: none;
+}
+
+.ws-gnmi .gnmi-delta-line > .gnmi-prev,
+.ws-gnmi .gnmi-delta-line > .gnmi-val {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
 }
 
 .ws-gnmi .gnmi-delta-line > .gnmi-delta-meta {

@@ -792,7 +792,13 @@ export function createGnmiView(ctx: ViewContext): View {
       return;
     }
     const at = list.findIndex((event) => event.seq === selectedSeq);
-    const next = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + offset));
+    const next = Number.isFinite(offset)
+      ? at < 0
+        ? 0
+        : Math.max(0, Math.min(list.length - 1, at + offset))
+      : offset < 0
+        ? 0
+        : list.length - 1;
     const event = list[next];
     if (event !== undefined) {
       select(event.seq, true);
@@ -823,7 +829,7 @@ export function createGnmiView(ctx: ViewContext): View {
       return;
     }
     event.preventDefault();
-    step(Number.isFinite(move) ? move : move < 0 ? -filtered.length : filtered.length, filtered);
+    step(move, filtered);
   });
   // The rail runs left (oldest) to right (newest); the log is newest-first.
   rail.element.addEventListener("keydown", (event) => {

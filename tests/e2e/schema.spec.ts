@@ -71,12 +71,28 @@ test("the graph draws, pans, zooms, and fits", async ({ page, isMobile }) => {
   await expect.poll(async () => canvas.getAttribute("data-zoom")).not.toBe(zoomBefore);
 
   await canvas.focus();
+  await page.keyboard.press("0");
+  // Fit animates; wait for the zoom to settle before recording it.
+  let fitted: string | null = null;
+  await expect
+    .poll(async () => {
+      const before = await canvas.getAttribute("data-zoom");
+      await page.waitForTimeout(250);
+      fitted = await canvas.getAttribute("data-zoom");
+      return fitted === before;
+    })
+    .toBe(true);
   await page.keyboard.press("1");
   await expect.poll(async () => canvas.getAttribute("data-zoom")).toBe("1.000");
   await page.keyboard.press("+");
+  await page.keyboard.press("+");
   await expect.poll(async () => Number(await canvas.getAttribute("data-zoom"))).toBeGreaterThan(1);
+  const target = Number(fitted);
+  expect(Math.abs(Number(await canvas.getAttribute("data-zoom")) - target)).toBeGreaterThan(0.1);
   await page.locator(".canvas-fit").click();
-  await expect.poll(async () => Number(await canvas.getAttribute("data-zoom"))).not.toBeCloseTo(1.2, 2);
+  await expect
+    .poll(async () => Math.abs(Number(await canvas.getAttribute("data-zoom")) - target))
+    .toBeLessThan(0.005);
 
   await assertNoOverflow(page);
   expect(issues).toEqual([]);

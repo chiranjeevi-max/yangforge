@@ -188,7 +188,14 @@ export type Action =
   | { type: "tree/loading" }
   | { type: "tree/ready"; data: SchemaTreeData; expanded: ReadonlySet<string> }
   | { type: "tree/error"; error: ErrorView }
-  | { type: "tree/children"; parent: string; rows: readonly SchemaNodeRow[] }
+  | {
+      type: "tree/children";
+      schemaId: number;
+      parent: string;
+      rows: readonly SchemaNodeRow[];
+      /** The last page: only then is the parent fully loaded. */
+      done: boolean;
+    }
   | { type: "tree/expanded"; expanded: ReadonlySet<string> }
   | { type: "tree/toggle"; path: string }
   | { type: "schema/filter"; filter: SchemaFilter }
@@ -326,6 +333,7 @@ function mergeChildren(
   tree: SchemaTreeData,
   parent: string,
   rows: readonly SchemaNodeRow[],
+  done: boolean,
 ): SchemaTreeData {
   const nodes = new Map(tree.nodes);
   const children = new Map(tree.children);
@@ -343,7 +351,9 @@ function mergeChildren(
     }
   }
   children.set(parent, paths);
-  unloaded.delete(parent);
+  if (done) {
+    unloaded.delete(parent);
+  }
   return { ...tree, nodes, children, unloaded };
 }
 
@@ -384,10 +394,14 @@ export function reduce(state: AppState, action: Action): AppState {
     case "tree/error":
       return { ...state, tree: failed(action.error) };
     case "tree/children":
-      return state.tree.status === "ready"
+      // A page from an earlier schema generation must not merge into this tree.
+      return state.tree.status === "ready" && state.tree.data.schemaId === action.schemaId
         ? {
             ...state,
-            tree: { status: "ready", data: mergeChildren(state.tree.data, action.parent, action.rows) },
+            tree: {
+              status: "ready",
+              data: mergeChildren(state.tree.data, action.parent, action.rows, action.done),
+            },
           }
         : state;
     case "tree/expanded":

@@ -210,14 +210,15 @@ test("the selected node's ancestor connectors are stroked with edgeActive", () =
   const chain = ancestorChain(layout, selected, null);
   assert.equal(chain.reduce((sum, value) => sum + value, 0), 4);
   let style = "";
+  let traced = 0;
   let active = 0;
   const ctx = {
     set strokeStyle(value) { style = value; },
     get strokeStyle() { return style; },
-    beginPath() {},
-    moveTo() { if (style === "edgeActive") active += 1; },
+    beginPath() { traced = 0; },
+    moveTo() { traced += 1; },
     lineTo() {},
-    stroke() {},
+    stroke() { if (style === "edgeActive") active += traced; },
     fillRect() {},
     strokeRect() {},
     fillText() {},

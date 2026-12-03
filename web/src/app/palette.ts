@@ -305,23 +305,24 @@ export function openPalette(deps: PaletteDeps): void {
         lastSection = command.section;
         list.append(el("div", { class: "palette-section", text: SECTION_LABEL[command.section] }));
       }
+      const index = optionCount;
       const option = el("div", {
         class: "palette-option",
         role: "option",
-        id: `palette-option-${String(optionCount)}`,
-        ariaSelected: optionCount === activeIndex,
-        dataset: { index: String(optionCount) },
+        id: `palette-option-${String(index)}`,
+        ariaSelected: index === activeIndex,
+        dataset: { index: String(index) },
       });
       const label = el("span", { class: "palette-label" });
       label.append(marked(command.label, positions));
       option.append(label);
       option.append(el("span", { class: "palette-hint", text: command.hint }));
       option.addEventListener("mouseenter", () => {
-        activeIndex = optionCount;
+        activeIndex = index;
         render();
       });
       option.addEventListener("click", () => {
-        run(optionCount);
+        run(index);
       });
       optionCount += 1;
       list.append(option);

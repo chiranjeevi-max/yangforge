@@ -101,5 +101,12 @@ test("a referenced delete is blocked and offers validation of the after snapshot
   await expectWorkspace(page, "validate");
   await expect(page.locator(".ws-validate .vl-list")).toHaveAttribute("aria-busy", "false");
   await expect(page.locator(".ws-validate .vl-stage")).not.toContainText("Validation failed");
+  // Only a completed run fills the coverage summary and the checked history entry.
+  await expect(page.locator(".ws-validate .vl-coverage-summary")).toContainText("tables mapped");
+  await page.getByRole("button", { name: "Run history and export" }).click();
+  await expect(
+    page.locator('.ws-validate .menu-item[aria-pressed="true"]', { hasText: BLOCKED_AFTER }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
   expect(issues).toEqual([]);
 });

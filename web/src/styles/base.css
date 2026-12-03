@@ -176,6 +176,13 @@ kbd {
   flex-direction: column;
 }
 
+@media (scripting: none) {
+  .boot,
+  .skip-link {
+    display: none;
+  }
+}
+
 /* ---- section label and status glyphs --------------------------------- */
 
 .label {
@@ -338,7 +345,7 @@ kbd {
   min-width: 0;
   padding: 0 var(--sp-2);
   background: var(--bg);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-control);
   border-radius: var(--radius);
   font: 400 var(--fs-mono) / 18px var(--mono);
   color: var(--ink);
@@ -405,6 +412,13 @@ kbd {
 
 .search:focus-within {
   box-shadow: inset 0 -2px 0 var(--focus);
+}
+
+@media (forced-colors: active) {
+  .search input:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 2px;
+  }
 }
 
 .field {
@@ -555,12 +569,12 @@ kbd {
 
 .menu-item:hover,
 .menu-item:focus-visible,
-.menu-item[aria-checked="true"] {
+.menu-item[aria-pressed="true"] {
   background: var(--bg-muted);
   color: var(--ink);
 }
 
-.menu-item[aria-checked="true"]::after {
+.menu-item[aria-pressed="true"]::after {
   content: "\2713";
   color: var(--ink);
 }
@@ -724,7 +738,7 @@ kbd {
 }
 
 .row-select.is-unverifiable[aria-selected="true"] {
-  border-left: 2px solid var(--ink);
+  box-shadow: inset 2px 0 0 var(--ink);
 }
 
 .empty-panel {

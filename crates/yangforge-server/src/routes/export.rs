@@ -93,10 +93,14 @@ fn build(
                     Ok(store) => store,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                store
-                    .latest()
-                    .cloned()
-                    .ok_or_else(|| ApiError::not_found("no diff plan is retained; run /api/diff"))?
+                match query.get("plan_id") {
+                    Some(id) => store.get(id).cloned().ok_or_else(|| {
+                        ApiError::not_found(format!("plan `{id}` is not retained"))
+                    })?,
+                    None => store.latest().cloned().ok_or_else(|| {
+                        ApiError::not_found("no diff plan is retained; run /api/diff")
+                    })?,
+                }
             };
             let total = u64::try_from(run.plan.ops.len()).unwrap_or(u64::MAX);
             let rows = plan_rows(&run.plan);

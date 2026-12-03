@@ -18,6 +18,7 @@ import { createShell } from "./app/shell.ts";
 import { Foley } from "./audio/foley.ts";
 import {
   createStore,
+  DEFAULT_SUBSCRIPTION,
   MAX_SUBSCRIPTION_PATHS,
   type DiffPair,
   type StoreSeed,
@@ -87,6 +88,21 @@ function restoreSeed(): StoreSeed {
   const paths = readStored<readonly SubscriptionPath[]>(STORAGE_KEYS.gnmiPaths, [], isPathList);
   if (paths.length > 0) {
     seed.telemetryPaths = paths;
+  } else {
+    const legacy = readStored<string>(
+      STORAGE_KEYS.legacyTelemetryPath,
+      "",
+      (value): value is string => typeof value === "string" && value.length > 0,
+    );
+    if (legacy.length > 0) {
+      seed.telemetryPaths = [
+        {
+          ...DEFAULT_SUBSCRIPTION,
+          path: legacy,
+          mode: readStored(STORAGE_KEYS.legacyTelemetryMode, DEFAULT_SUBSCRIPTION.mode, isMode),
+        },
+      ];
+    }
   }
   return seed;
 }
@@ -151,7 +167,9 @@ function boot(root: HTMLElement): void {
   const seed = restoreSeed();
   initTheme();
   const store = createStore({
-    ...(isWorkspace(initial.view) ? { view: initial.view } : {}),
+    view: isWorkspace(initial.view)
+      ? initial.view
+      : readStored<WorkspaceId>(STORAGE_KEYS.view, "validate", isWorkspace),
     ...seed,
   });
   const api = createApiClient();

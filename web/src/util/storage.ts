@@ -13,6 +13,9 @@ export const STORAGE_KEYS = {
   validateFixture: "yangforge.v1.validate-fixture",
   diffPair: "yangforge.v1.diff-pair",
   gnmiPaths: "yangforge.v1.gnmi-paths",
+  // Single-path subscription saved before multi-path gNMI; read once to migrate.
+  legacyTelemetryPath: "yangforge.v1.telemetry-path",
+  legacyTelemetryMode: "yangforge.v1.telemetry-mode",
   theme: "yangforge.v1.theme",
   schemaMode: "yangforge.v1.schema-mode",
   split: "yangforge.v1.split.",

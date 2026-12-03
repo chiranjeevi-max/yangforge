@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CANVAS_TOKENS } from "../src/canvas/palette.ts";
 
-const css = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 /** Collects `--name: #hex;` declarations from the block opened by `selector`. */
 function theme(selector) {
@@ -55,6 +55,13 @@ for (const [name, vars] of Object.entries(THEMES)) {
       }
     }
     assert.ok(ratio(get("--action-ink"), get("--action-bg")) >= 4.5);
+  });
+
+  test(`${name}: a selected row is distinct from the page and keeps its metadata readable`, () => {
+    assert.notEqual(get("--bg-selected").toLowerCase(), get("--bg").toLowerCase());
+    for (const fg of ["--ink", "--ink-2", "--ink-3"]) {
+      assert.ok(ratio(get(fg), get("--bg-selected")) >= 4.5, `${fg} on --bg-selected`);
+    }
   });
 
   test(`${name}: canvas strokes and event marks clear 3:1, the hairline stays quiet`, () => {

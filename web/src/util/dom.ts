@@ -99,7 +99,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   ) {
     element.value = props.value;
   }
-  if (props.placeholder !== undefined && element instanceof HTMLInputElement) {
+  if (
+    props.placeholder !== undefined &&
+    (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+  ) {
     element.placeholder = props.placeholder;
   }
   if (props.name !== undefined && "name" in element) {

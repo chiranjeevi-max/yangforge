@@ -1,0 +1,147 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createActions } from "../src/app/actions.ts";
+import { createStore } from "../src/store/store.ts";
+import { intervals } from "../src/views/schema-view.ts";
+
+function row(path, children = 0) {
+  return {
+    path,
+    gnmi_path: path,
+    name: path.split("/").at(-1),
+    module: "m",
+    kind: children > 0 ? "container" : "leaf",
+    config: true,
+    type: null,
+    keys: [],
+    mandatory: false,
+    children,
+    line: 1,
+    column: 1,
+  };
+}
+
+function page(schemaId, parent, nodes, truncated = false) {
+  return { schema_id: schemaId, parent, offset: 0, limit: 500, total: nodes.length, truncated, nodes, transport: "sse-sim" };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// Past the 6,000-node crawl cap every root stays unloaded until expanded.
+const ROOTS = Array.from({ length: 6_001 }, (_, index) => row(`/m:r${String(index)}`, 2));
+const BRANCH = "/m:r0";
+
+function harness() {
+  const store = createStore();
+  const calls = [];
+  const api = {
+    schemaId: 1,
+    getTree(query, signal) {
+      if (query.parent === "/") {
+        return Promise.resolve(page(api.schemaId, "/", ROOTS));
+      }
+      const pending = deferred();
+      calls.push({ query, signal, ...pending });
+      return pending.promise;
+    },
+    compile: async (body) => {
+      api.compiled = body;
+      return { schema_id: 2, counts: { nodes: 0 }, diagnostics: [] };
+    },
+    getSchema: async () => ({ kind: "not-modified" }),
+    getHealth: async () => ({}),
+  };
+  const actions = createActions({
+    store,
+    api,
+    foley: { error() {}, confirm() {} },
+    toast: { show() {}, clear() {} },
+    announce() {},
+  });
+  return { store, api, actions, calls };
+}
+
+async function readyTree(h) {
+  h.actions.loadTree();
+  for (let i = 0; i < 20 && h.store.getState().tree.status !== "ready"; i += 1) {
+    await tick();
+  }
+  assert.equal(h.store.getState().tree.status, "ready");
+}
+
+const tree = (h) => h.store.getState().tree.data;
+
+test("a branch stays unloaded until its last page arrives", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  await tick();
+  h.calls[0].resolve(page(1, BRANCH, [row(`${BRANCH}/a`)], true));
+  await tick();
+  assert.deepEqual(tree(h).children.get(BRANCH), [`${BRANCH}/a`]);
+  assert.ok(tree(h).unloaded.has(BRANCH));
+
+  h.calls[1].reject(new Error("offline"));
+  await tick();
+  assert.ok(tree(h).unloaded.has(BRANCH), "a failed second page leaves the branch retryable");
+
+  h.actions.loadChildren(BRANCH);
+  await tick();
+  h.calls[2].resolve(page(1, BRANCH, [row(`${BRANCH}/a`), row(`${BRANCH}/b`)]));
+  await tick();
+  assert.deepEqual(tree(h).children.get(BRANCH), [`${BRANCH}/a`, `${BRANCH}/b`]);
+  assert.ok(!tree(h).unloaded.has(BRANCH));
+});
+
+test("a second request for a branch already loading is not sent", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  h.actions.loadChildren(BRANCH);
+  await tick();
+  assert.equal(h.calls.length, 1);
+});
+
+test("a tree reload aborts branch loads and drops rows from the previous schema", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  await tick();
+  const stale = h.calls[0];
+  h.api.schemaId = 2;
+  await readyTree(h);
+  assert.ok(stale.signal.aborted);
+  stale.resolve(page(1, BRANCH, [row(`${BRANCH}/old`)]));
+  await tick();
+  assert.equal(tree(h).schemaId, 2);
+  assert.equal(tree(h).children.get(BRANCH), undefined);
+
+  h.store.dispatch({ type: "tree/children", schemaId: 1, parent: BRANCH, rows: [row(`${BRANCH}/old`)], done: true });
+  assert.equal(tree(h).children.get(BRANCH), undefined);
+  assert.ok(tree(h).unloaded.has(BRANCH));
+});
+
+test("a pasted module compiles with only its own enabled features", async () => {
+  const h = harness();
+  h.store.dispatch({ type: "features/draft", draft: new Set(["other:fast", "example:local"]) });
+  await h.actions.compileInline("example@2024-01-01.yang", "module example {}");
+  assert.deepEqual(h.api.compiled.features, ["example:local"]);
+});
+
+test("decimal64 ranges print in decimal, not as scaled integers", () => {
+  assert.equal(intervals([{ min: 5, max: 15 }], 1), "0.5..1.5");
+  assert.equal(intervals([{ min: -1250, max: 300 }], 2), "-12.5..3.0");
+  assert.equal(intervals([{ min: 5e17, max: 5e17 }], 18), "0.5..0.5");
+  assert.equal(intervals([{ min: -(2 ** 63), max: 2 ** 63 }], 2), "min..max");
+  assert.equal(intervals([{ min: 0, max: 255 }]), "0..255");
+});

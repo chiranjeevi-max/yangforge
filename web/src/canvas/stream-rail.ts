@@ -8,7 +8,7 @@
 
 import type { StreamEvent } from "../api/types";
 import { onThemeChange } from "../app/theme.ts";
-import { EVENT_RING } from "../store/store";
+import { EVENT_RING } from "../store/store.ts";
 import { createCanvasHost } from "./dpr.ts";
 import { readCanvasPalette } from "./palette.ts";
 import { fitMiddleWith, monoFont, sansFont, type MeasureFn } from "./text.ts";
@@ -43,6 +43,33 @@ export function laneLabel(path: string): string {
   return parts.map((part) => part.replace(/^[^[]*\[[^=\]]*=([^\]]*)\].*$/, "$1")).join("/");
 }
 
+const SLASH = 47;
+const BRACKET = 91;
+
+/**
+ * The lane an event path draws on: the exact subscription, else the longest
+ * subscribed container path that the event path continues with `/` or `[`.
+ * Returns -1 when no lane covers the path.
+ */
+export function laneOf(lanes: readonly string[], path: string): number {
+  let best = -1;
+  let bestLength = -1;
+  for (let i = 0; i < lanes.length; i += 1) {
+    const lane = lanes[i] ?? "";
+    if (lane === path) {
+      return i;
+    }
+    if (lane.length > bestLength && path.length > lane.length && path.startsWith(lane)) {
+      const next = path.charCodeAt(lane.length);
+      if (next === SLASH || next === BRACKET) {
+        best = i;
+        bestLength = lane.length;
+      }
+    }
+  }
+  return best;
+}
+
 export function createStreamRail(onPick: (seq: number) => void): StreamRail {
   const host = createCanvasHost({
     className: "gnmi-rail",
@@ -56,7 +83,6 @@ export function createStreamRail(onPick: (seq: number) => void): StreamRail {
   });
 
   let lanes: readonly string[] = [];
-  let laneIndex = new Map<string, number>();
   let labels: string[] = [];
   let labelWidth = -1;
   let events: readonly StreamEvent[] = NO_EVENTS;
@@ -146,8 +172,8 @@ export function createStreamRail(onPick: (seq: number) => void): StreamRail {
       if (event === undefined || event.ts_ns < start || event.ts_ns > nowNs) {
         continue;
       }
-      const lane = laneIndex.get(event.path);
-      if (lane === undefined) {
+      const lane = laneOf(lanes, event.path);
+      if (lane < 0) {
         continue;
       }
       const x = Math.round(left + ((event.ts_ns - start) / WINDOW_NS) * plotW);
@@ -213,7 +239,6 @@ export function createStreamRail(onPick: (seq: number) => void): StreamRail {
     update(nextLanes, nextEvents, nextNow, nextSelected, nextEmpty) {
       if (nextLanes !== lanes) {
         lanes = nextLanes;
-        laneIndex = new Map(lanes.map((path, index) => [path, index]));
         if (labelWidth > 0) {
           fitLabels();
         }

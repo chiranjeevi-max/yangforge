@@ -140,7 +140,9 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
       return;
     }
     const data = state.schema.data;
-    const unapplied = data.deviations.filter((item) => !item.applied);
+    // The compiler indexes deviations but never applies them; `applied` only
+    // records whether the target resolved.
+    const unapplied = data.deviations;
     summary.textContent = [
       plural(data.module_count, "module", "modules"),
       `${formatCount(data.node_count)} nodes`,
@@ -198,7 +200,7 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
         row.append(line);
         row.append(el("div", {
           class: "ms-module-meta tone-unverifiable",
-          text: `unverifiable · not applied · ${item.module ?? "unknown module"} ${formatLineColumn(item.line, item.column)}`,
+          text: `unverifiable · ${item.applied ? "not applied" : "target missing"} · ${item.module ?? "unknown module"} ${formatLineColumn(item.line, item.column)}`,
         }));
         devList.append(row);
       }

@@ -254,8 +254,8 @@ export type ExportFormat = "json" | "markdown";
  * `GET /api/export` answers an attachment, so the workbench links to it
  * instead of fetching: the browser owns the download and its filename.
  */
-export function exportHref(view: ExportView, format: ExportFormat): string {
-  return `/api/export${queryString({ view, format })}`;
+export function exportHref(view: ExportView, format: ExportFormat, planId?: string): string {
+  return `/api/export${queryString({ view, format, plan_id: planId })}`;
 }
 
 export interface ApiClient {
@@ -344,33 +344,17 @@ export function createApiClient(): ApiClient {
     },
 
     async getFindings(run, query, signal) {
-      // The server stores an unverifiable finding as severity `info` with an
-      // unverifiable class, so it is fetched as `info` and narrowed here.
-      const wantUnverifiable = query.severity === "unverifiable";
       const page = await requestData<FindingsPage>(
         `/api/config/runs/${encodeURIComponent(run)}/findings${queryString({
           class: query.class,
-          severity: wantUnverifiable ? "info" : query.severity,
+          severity: query.severity,
           table: query.table,
           offset: query.offset,
           limit: query.limit ?? 200,
         })}`,
         { method: "GET", ...(signal === undefined ? {} : { signal }) },
       );
-      const findings = page.findings.map(normaliseFinding);
-      if (!wantUnverifiable) {
-        return { ...page, findings };
-      }
-      // Paging offsets still count plain `info` findings, so pages are exact
-      // only while those stay rare; a server-side unverifiable filter removes the gap.
-      const kept = findings.filter((finding) => finding.severity === "unverifiable");
-      return {
-        ...page,
-        findings: kept,
-        returned: kept.length,
-        retained_matching: kept.length,
-        total: query.class === undefined && query.table === undefined ? page.summary.unverifiable : kept.length,
-      };
+      return { ...page, findings: page.findings.map(normaliseFinding) };
     },
 
     createDiff(body, signal) {

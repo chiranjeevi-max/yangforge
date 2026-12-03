@@ -137,10 +137,11 @@ export function createDiffView(ctx: ViewContext): View {
       if (state.diff.status !== "ready" || state.diff.data.plan === null) {
         return [el("p", { class: "menu-note", text: "Plan a pair first to export it." })];
       }
+      const planId = state.diff.data.plan.plan_id;
       return [
         menuLabel("Export plan"),
-        menuLink("Export Plan · JSON", exportHref("plan", "json")),
-        menuLink("Export Plan · Markdown", exportHref("plan", "markdown")),
+        menuLink("Export Plan · JSON", exportHref("plan", "json", planId)),
+        menuLink("Export Plan · Markdown", exportHref("plan", "markdown", planId)),
       ];
     },
   });
@@ -178,6 +179,8 @@ export function createDiffView(ctx: ViewContext): View {
 
   // ---- local state --------------------------------------------------------
   let lastInline: InlinePair | null = null;
+  // Pasted input of a plan still loading or failed; null when it used the fixture pair.
+  let pendingInline: InlinePair | null = null;
   let renderedDiff: AppState["diff"] | null = null;
   let renderedOp: string | null | undefined;
   let renderedPair: DiffPair | null = null;
@@ -186,8 +189,23 @@ export function createDiffView(ctx: ViewContext): View {
   let marked: string[] = [];
 
   const currentPair = (): DiffPair => ({ before: beforeSelect.value, after: afterSelect.value });
+  const submit = (inline: InlinePair | null): void => {
+    pendingInline = inline;
+    if (inline !== null) {
+      lastInline = inline;
+    }
+    actions.runDiff(inline === null ? currentPair() : store.getState().diffPair, inline);
+  };
   const plan = (): void => {
-    actions.runDiff(currentPair());
+    submit(null);
+  };
+  /** The pasted pair behind the displayed or failed plan, if it was pasted. */
+  const activeInline = (): InlinePair | null => {
+    const diff = store.getState().diff;
+    if (diff.status === "ready") {
+      return diff.data.inline ? lastInline : null;
+    }
+    return pendingInline;
   };
 
   // ---- header renderers ---------------------------------------------------
@@ -218,6 +236,7 @@ export function createDiffView(ctx: ViewContext): View {
   function renderHeader(state: AppState): void {
     if (renderedPair !== state.diffPair) {
       renderedPair = state.diffPair;
+      pendingInline = null;
       beforeSelect.value = state.diffPair.before;
       afterSelect.value = state.diffPair.after;
     }
@@ -448,6 +467,14 @@ export function createDiffView(ctx: ViewContext): View {
     return button;
   }
 
+  function retryCta(): HTMLButtonElement {
+    const button = el("button", { class: "btn btn-primary", type: "button", text: "Retry" });
+    button.addEventListener("click", () => {
+      submit(activeInline());
+    });
+    return button;
+  }
+
   function renderStage(state: AppState): void {
     const diff = state.diff;
     if (diff.status === "idle") {
@@ -469,7 +496,7 @@ export function createDiffView(ctx: ViewContext): View {
         emptyPanel(
           "Plan failed",
           `${diff.error.code}: ${diff.error.message}. A plan larger than 10,000 operations is refused whole rather than truncated.`,
-          [planCta("Retry")],
+          [retryCta()],
         ),
       );
       return;
@@ -520,7 +547,7 @@ export function createDiffView(ctx: ViewContext): View {
       row.append(text, el("span", { class: "diff-dep-go", text: "→", ariaHidden: true }));
       if (known) {
         row.addEventListener("click", () => {
-          select(id, false);
+          select(id, true);
         });
       }
       box.append(row);
@@ -681,6 +708,7 @@ export function createDiffView(ctx: ViewContext): View {
     const diffChanged = state.diff !== renderedDiff;
     if (diffChanged) {
       renderedDiff = state.diff;
+      summary.close();
       graph =
         state.diff.status === "ready" && state.diff.data.plan !== null && state.diff.data.blocked === null
           ? buildGraph(state.diff.data.plan)
@@ -706,6 +734,11 @@ export function createDiffView(ctx: ViewContext): View {
   beforeSelect.addEventListener("change", onPick);
   afterSelect.addEventListener("change", onPick);
   swapButton.addEventListener("click", () => {
+    const inline = activeInline();
+    if (inline !== null) {
+      submit({ before: inline.after, after: inline.before });
+      return;
+    }
     const before = beforeSelect.value;
     beforeSelect.value = afterSelect.value;
     afterSelect.value = before;
@@ -731,8 +764,7 @@ export function createDiffView(ctx: ViewContext): View {
             throw new Error(`${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
-        lastInline = { before, after };
-        actions.runDiff(store.getState().diffPair, lastInline);
+        submit({ before, after });
       },
     });
   });

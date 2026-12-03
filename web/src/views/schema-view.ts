@@ -92,8 +92,22 @@ function bound(value: number): string {
   return value > 0 ? "max" : "min";
 }
 
-function intervals(list: readonly { min: number; max: number }[]): string {
-  return list.map((item) => `${bound(item.min)}..${bound(item.max)}`).join(", ");
+// decimal64 endpoints arrive scaled by 10^fraction-digits; ±2^63 are the
+// type's own bounds. Past 2^53 the JSON number may already be rounded.
+function decimalBound(value: number, digits: number): string {
+  if (Math.abs(value) >= 2 ** 63) {
+    return value > 0 ? "max" : "min";
+  }
+  const scaled = BigInt(value);
+  const text = (scaled < 0n ? -scaled : scaled).toString().padStart(digits + 1, "0");
+  const fraction = text.slice(-digits).replace(/0+$/, "") || "0";
+  return `${scaled < 0n ? "-" : ""}${text.slice(0, -digits)}.${fraction}`;
+}
+
+export function intervals(list: readonly { min: number; max: number }[], fractionDigits = 0): string {
+  const format = (value: number): string =>
+    fractionDigits > 0 ? decimalBound(value, fractionDigits) : bound(value);
+  return list.map((item) => `${format(item.min)}..${format(item.max)}`).join(", ");
 }
 
 /** The server reports an unrestricted `0..max` length for every type. */
@@ -514,12 +528,18 @@ export function createSchemaView(ctx: ViewContext): View {
     return parent !== undefined && parent.kind === "list" && parent.keys.includes(node.name);
   }
 
-  function rowFor(node: LayoutNode, index: number, expandedSet: ReadonlySet<string>, selected: string | null): HTMLElement {
+  function rowFor(
+    node: LayoutNode,
+    index: number,
+    tabStop: number,
+    expandedSet: ReadonlySet<string>,
+    selected: string | null,
+  ): HTMLElement {
     const canOpen = expandable(node);
     const row = el("div", {
       class: "tree-row row-select",
       role: "treeitem",
-      tabIndex: index === activeIndex ? 0 : -1,
+      tabIndex: index === tabStop ? 0 : -1,
       ariaLevel: node.depth + 1,
       ariaSelected: node.path === selected,
       dataset: { index: String(index), path: node.path, kind: node.kind },
@@ -587,16 +607,18 @@ export function createSchemaView(ctx: ViewContext): View {
     const focused = document.activeElement;
     const hadFocus = focused instanceof HTMLElement && mirror.contains(focused);
     const state = store.getState();
+    // The roving tab stop must stay on a mounted row, or Tab skips the tree.
+    const tabStop = activeIndex >= start && activeIndex < end ? activeIndex : start;
     const fragment = document.createDocumentFragment();
     for (let index = start; index < end; index += 1) {
       const node = layout.nodes[index];
       if (node !== undefined) {
-        fragment.append(rowFor(node, index, state.treeExpanded, state.selection.nodePath));
+        fragment.append(rowFor(node, index, tabStop, state.treeExpanded, state.selection.nodePath));
       }
     }
     mirrorInner.replaceChildren(fragment);
     if (hadFocus) {
-      focusRow(activeIndex);
+      focusRow(tabStop);
     }
   }
 
@@ -615,6 +637,13 @@ export function createSchemaView(ctx: ViewContext): View {
     renderMirror(true);
     focusRow(index);
   }
+
+  on(mirror, "focusin", (event) => {
+    const index = event.target instanceof HTMLElement ? event.target.dataset["index"] : undefined;
+    if (index !== undefined) {
+      activeIndex = Number(index);
+    }
+  });
 
   on(mirror, "keydown", (event) => {
     if (layout === null || layout.nodes.length === 0) {
@@ -642,6 +671,9 @@ export function createSchemaView(ctx: ViewContext): View {
       case "ArrowRight":
         if (expandable(node) && !open) {
           setOpen(node, true);
+        } else if (unloaded().has(node.path)) {
+          // An open branch that is still unloaded had its load fail; retry it.
+          actions.loadChildren(node.path);
         } else if (node.hasChildren && activeIndex + 1 < total) {
           moveTo(activeIndex + 1);
         }
@@ -845,7 +877,7 @@ export function createSchemaView(ctx: ViewContext): View {
         optionIndex =
           event.key === "ArrowDown"
             ? (optionIndex + 1) % options.length
-            : (optionIndex - 1 + options.length) % options.length;
+            : (optionIndex <= 0 ? options.length : optionIndex) - 1;
         renderOptions();
         return;
       case "Enter": {
@@ -1041,7 +1073,7 @@ export function createSchemaView(ctx: ViewContext): View {
     if (type !== null) {
       grid.append(fact("Base type", type.base));
       if (type.name !== type.base) grid.append(fact("Type", type.name));
-      if (type.ranges.length > 0) grid.append(fact("Range", intervals(type.ranges)));
+      if (type.ranges.length > 0) grid.append(fact("Range", intervals(type.ranges, type.fraction_digits)));
       if (restrictsLength(type.lengths)) grid.append(fact("Length", intervals(type.lengths)));
       if (type.fraction_digits > 0) grid.append(fact("Fraction digits", String(type.fraction_digits)));
       if (type.enums.length > 0) grid.append(fact("Enum", type.enums.map((item) => item.name).join(", ")));
@@ -1114,7 +1146,9 @@ export function createSchemaView(ctx: ViewContext): View {
     }
     if (state.node.status === "error") {
       lastDetail = null;
-      pathInput.setAttribute("aria-invalid", "true");
+      if (pathInput.value.trim() === path) {
+        pathInput.setAttribute("aria-invalid", "true");
+      }
       const clear = el("button", { class: "btn", type: "button", text: "Clear path" });
       clear.addEventListener("click", () => {
         pathInput.value = "";

@@ -92,7 +92,7 @@ export function createSplit(options: SplitOptions): Split {
   let fraction = readStored(
     key,
     options.initial,
-    (value): value is number => typeof value === "number" && value > 0.1 && value < 0.9,
+    (value): value is number => typeof value === "number" && value >= 0.1 && value <= 0.9,
   );
   const element = el("div", { class: "split" });
   const primary = el("div", {
@@ -133,14 +133,23 @@ export function createSplit(options: SplitOptions): Split {
 
   handle.addEventListener("pointerdown", (event) => {
     event.preventDefault();
+    if ("dragging" in handle.dataset) {
+      return;
+    }
     handle.setPointerCapture(event.pointerId);
     handle.dataset["dragging"] = "";
     const rect = element.getBoundingClientRect();
     const move = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== event.pointerId) {
+        return;
+      }
       fraction = clamp((moveEvent.clientX - rect.left) / Math.max(1, rect.width));
       apply();
     };
-    const up = (): void => {
+    const up = (upEvent: PointerEvent): void => {
+      if (upEvent.pointerId !== event.pointerId) {
+        return;
+      }
       delete handle.dataset["dragging"];
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
@@ -204,7 +213,7 @@ export function menu(options: MenuOptions): MenuHandle {
     type: "button",
     ariaLabel: options.ariaLabel,
     ariaExpanded: false,
-    attrs: { "aria-haspopup": "true", "aria-controls": id },
+    attrs: { "aria-controls": id },
   });
   if (typeof options.label === "string") {
     button.textContent = options.label;
@@ -301,7 +310,6 @@ export function menuItem(
   });
   if (options.checked !== undefined) {
     item.setAttribute("aria-pressed", String(options.checked));
-    item.setAttribute("aria-checked", String(options.checked));
   }
   const text = el("span", { class: "trunc" });
   text.append(label);
@@ -366,8 +374,12 @@ export function hiddenUnverifiableNotice(count: number): HTMLElement | null {
 export function copyButton(label: string, text: () => string, className = "btn btn-link"): HTMLButtonElement {
   const button = el("button", { class: className, type: "button", text: label });
   button.addEventListener("click", () => {
-    const value = text();
-    void navigator.clipboard.writeText(value).then(
+    const clipboard = navigator.clipboard as Clipboard | undefined;
+    if (clipboard === undefined) {
+      announce("copying is unavailable in this browser", true);
+      return;
+    }
+    void clipboard.writeText(text()).then(
       () => {
         button.textContent = "Copied";
         announce(`${label.toLowerCase()} copied`);
@@ -476,6 +488,11 @@ export interface PasteOptions {
   onSubmit(values: readonly string[], name: string): Promise<void> | void;
 }
 
+interface FileRead {
+  token: number;
+  state: "idle" | "loading" | "failed";
+}
+
 /**
  * A modal with one textarea per field. Each accepts paste, a dropped file,
  * or a picked file; the submit button runs `onSubmit` and closes on success.
@@ -492,8 +509,13 @@ export function openPasteDialog(options: PasteOptions): void {
     label.append(nameInput);
     content.append(label);
   }
+  const error = el("p", { class: "dialog-error", role: "alert" });
   const areas: HTMLTextAreaElement[] = [];
+  // Per field: a token that a newer edit or upload bumps, and the latest read's state.
+  const reads: FileRead[] = [];
   for (const field of options.fields) {
+    const read: FileRead = { token: 0, state: "idle" };
+    reads.push(read);
     sequence += 1;
     const areaId = `paste-${String(sequence)}`;
     const wrap = el("div", { class: "field" });
@@ -513,18 +535,39 @@ export function openPasteDialog(options: PasteOptions): void {
     });
     const pick = el("button", { class: "btn btn-link", type: "button", text: "Upload file…" });
     const load = (file: File): void => {
-      void file.text().then((text) => {
-        area.value = text;
-        if (nameInput !== null && nameInput.value.trim().length === 0) {
-          nameInput.value = file.name;
-        }
-      });
+      read.token += 1;
+      read.state = "loading";
+      const token = read.token;
+      file.text().then(
+        (text) => {
+          if (token !== read.token) {
+            return;
+          }
+          read.state = "idle";
+          area.value = text;
+          if (nameInput !== null && nameInput.value.trim().length === 0) {
+            nameInput.value = file.name;
+          }
+        },
+        () => {
+          if (token !== read.token) {
+            return;
+          }
+          read.state = "failed";
+          error.textContent = `could not read ${file.name}; pick another file or paste the text`;
+        },
+      );
     };
+    area.addEventListener("input", () => {
+      read.token += 1;
+      read.state = "idle";
+    });
     pick.addEventListener("click", () => {
       picker.click();
     });
     picker.addEventListener("change", () => {
       const file = picker.files?.[0];
+      picker.value = "";
       if (file !== undefined) {
         load(file);
       }
@@ -549,7 +592,6 @@ export function openPasteDialog(options: PasteOptions): void {
     content.append(wrap);
     areas.push(area);
   }
-  const error = el("p", { class: "dialog-error", role: "alert" });
   const actions = el("div", { class: "dialog-actions" });
   const cancel = el("button", { class: "btn", type: "button", text: "Cancel" });
   const submit = el("button", { class: "btn btn-primary", type: "submit", text: options.submitLabel });
@@ -568,6 +610,14 @@ export function openPasteDialog(options: PasteOptions): void {
   });
   content.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (reads.some((read) => read.state === "loading")) {
+      error.textContent = "a file is still loading";
+      return;
+    }
+    if (reads.some((read) => read.state === "failed")) {
+      error.textContent = "a file could not be read; pick another file or paste the text";
+      return;
+    }
     const values = areas.map((area) => area.value);
     if (values.some((value) => value.trim().length === 0)) {
       error.textContent = "every field needs content";
@@ -575,14 +625,14 @@ export function openPasteDialog(options: PasteOptions): void {
     }
     submit.disabled = true;
     error.textContent = "";
-    Promise.resolve(options.onSubmit(values, nameInput?.value.trim() ?? "")).then(
-      () => {
+    void (async () => {
+      try {
+        await options.onSubmit(values, nameInput?.value.trim() ?? "");
         handle.close();
-      },
-      (reason: unknown) => {
+      } catch (reason: unknown) {
         submit.disabled = false;
         error.textContent = reason instanceof Error ? reason.message : String(reason);
-      },
-    );
+      }
+    })();
   });
 }
