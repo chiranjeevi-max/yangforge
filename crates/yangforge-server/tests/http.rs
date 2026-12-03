@@ -196,6 +196,22 @@ async fn compile_rebuilds_the_active_generation_and_keeps_the_previous_on_failur
 }
 
 #[tokio::test]
+async fn every_listed_feature_is_accepted_by_compile() {
+    let test = test_app();
+    let (status, _, summary) = get(&test.app, "/api/schema").await;
+    assert_eq!(status, StatusCode::OK);
+    let features = summary["features"].as_array().cloned().unwrap_or_default();
+    assert!(!features.is_empty(), "the test schema declares features");
+    let (status, _, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        json!({"modules": [], "features": features}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn a_get_never_pairs_a_new_schema_with_the_previous_datastore() {
     let test = test_app();
     let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
@@ -290,6 +306,40 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(body["total"], json!(22));
     assert_eq!(body["findings"].as_array().map(Vec::len), Some(5));
     assert_eq!(body["findings_total"], json!(41));
+    assert_eq!(body["unverifiable_hidden"], json!(17));
+
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/config/runs/{run}/findings?severity=unverifiable&offset=15&limit=5"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], json!(17));
+    assert_eq!(body["retained_matching"], json!(17));
+    assert_eq!(body["unverifiable_hidden"], json!(0));
+    let page = body["findings"].as_array().expect("findings");
+    assert_eq!(page.len(), 2);
+    assert!(
+        page.iter()
+            .all(|finding| finding["severity"] == json!("info"))
+    );
+
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/config/runs/{run}/findings?severity=info"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], json!(0));
+    assert_eq!(body["returned"], json!(0));
+
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/config/runs/{run}/findings?table=NO_SUCH_TABLE"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["unverifiable_hidden"], json!(17));
 
     let (status, _, body) = post(
         &test.app,
@@ -381,6 +431,32 @@ async fn diff_orders_dependencies_and_blocks_a_delete_while_referenced() {
     let (status, _, body) = get(&test.app, &format!("/api/diff/{plan_id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["counts"]["create"], json!(3));
+
+    let (status, _, _) = post(
+        &test.app,
+        "/api/diff",
+        json!({
+            "before": {"path": "diff/create-target-after.json"},
+            "after": {"path": "diff/create-target-before.json"},
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/export?view=plan&format=json&plan_id={plan_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], json!(ops.len()));
+    let exported = body["rows"].as_array().expect("rows");
+    assert!(exported.iter().all(|row| row["op"] != json!("delete")));
+    let (status, _, _) = get(
+        &test.app,
+        "/api/export?view=plan&format=json&plan_id=missing",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, _, body) = post(
         &test.app,

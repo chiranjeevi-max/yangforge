@@ -7,9 +7,21 @@ export const SAMPLE_PATH =
   "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
 export const ON_CHANGE_PATH =
   "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
-export const MINIMAL_MODULE = "yang/corpus/valid/minimal.yang";
 
-export type ViewId = "schema" | "validate" | "diff" | "telemetry" | "modules";
+export type WorkspaceId = "validate" | "schema" | "diff" | "gnmi";
+export type Theme = "light" | "dark";
+
+export const WORKSPACES: readonly WorkspaceId[] = ["validate", "schema", "diff", "gnmi"];
+
+export const TITLES: Readonly<Record<WorkspaceId, string>> = {
+  validate: "Validate",
+  schema: "Schema",
+  diff: "Diff",
+  gnmi: "gNMI",
+};
+
+export const THEME_KEY = "yangforge.v1.theme";
+export const MUTE_KEY = "yangforge.mute";
 
 export function shotDir(): string {
   const configured = process.env["SWSYF_SHOT_DIR"];
@@ -51,7 +63,7 @@ export function watchRuntime(page: Page, allow: readonly RegExp[] = []): string[
   });
   page.on("requestfailed", (request) => {
     const detail = request.failure()?.errorText ?? "failed";
-    // A hash change aborts an in-flight node or view request; that is the
+    // A route change aborts an in-flight node or stream request; that is the
     // documented supersede path, not a failed request.
     if (detail.includes("ERR_ABORTED") || allowed(request.url())) {
       return;
@@ -73,40 +85,63 @@ export async function assertNoOverflow(page: Page): Promise<void> {
     body: document.body.scrollWidth,
     viewport: window.innerWidth,
   }));
-  expect(widths.document, "document horizontal overflow").toBeLessThanOrEqual(widths.viewport + 1);
-  expect(widths.body, "body horizontal overflow").toBeLessThanOrEqual(widths.viewport + 1);
+  expect(widths.document, "document horizontal overflow").toBeLessThanOrEqual(widths.viewport);
+  expect(widths.body, "body horizontal overflow").toBeLessThanOrEqual(widths.viewport);
 }
 
-export async function gotoView(page: Page, view: ViewId): Promise<void> {
+/** Seeds the persisted theme before any page script runs. */
+export async function seedTheme(page: Page, theme: Theme): Promise<void> {
+  await page.addInitScript(
+    ([key, value]) => {
+      window.localStorage.setItem(key, JSON.stringify({ v: 1, value }));
+    },
+    [THEME_KEY, theme] as const,
+  );
+}
+
+export function workspace(page: Page, view: WorkspaceId) {
+  return page.locator(`section.workspace.ws-${view}`);
+}
+
+export async function expectWorkspace(page: Page, view: WorkspaceId): Promise<void> {
+  await expect(workspace(page, view)).toBeVisible();
+  await expect(workspace(page, view).locator("h1.view-title")).toHaveText(TITLES[view]);
+  await expect(page.locator(`nav.tabs a.tab[data-view="${view}"]`)).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+}
+
+export async function gotoView(page: Page, view: WorkspaceId): Promise<void> {
   await page.goto(`/#/${view}`);
-  await expect(page.locator(".view-title:visible")).toHaveText(view);
-  await page.locator(".topbar .brand-word").waitFor();
-}
-
-export async function waitTreeReady(page: Page): Promise<void> {
-  // The rail is hidden below 720, so the status class is the signal that works
-  // at every width without requiring the closed rail to be visible.
-  await page.waitForFunction(() => document.querySelector(".rail-stat-value.tree-ready") !== null);
+  await page.locator(".topbar .brand-word").waitFor({ state: "attached" });
+  await expectWorkspace(page, view);
 }
 
 export async function gotoBoot(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".view-title:visible")).toHaveText("schema");
-  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
+  await page.locator(".topbar .brand-word").waitFor({ state: "attached" });
+  await expectWorkspace(page, "validate");
 }
 
 export async function waitSchemaReady(page: Page): Promise<void> {
-  await expect(page.locator(".schema-view .tree-row").first()).toBeVisible();
-  await expect(page.locator(".canvas-overlay .loading-panel")).toHaveCount(0);
+  await expect(page.locator(".ws-schema .tree-row").first()).toBeVisible();
+  await expect(page.locator(".ws-schema .tree-mirror")).not.toHaveAttribute("aria-busy", "true");
 }
 
 export async function waitValidateReady(page: Page): Promise<void> {
-  await expect(page.locator(".validate-view .finding-row").first()).toBeVisible();
-  await expect(page.locator(".validate-view .summary-value").first()).toBeVisible();
+  await expect(page.locator(".ws-validate .finding-row").first()).toBeVisible();
+  await expect(page.locator(".ws-validate .vl-list")).toHaveAttribute("aria-busy", "false");
+}
+
+export async function planDiff(page: Page): Promise<void> {
+  await page.locator(".ws-diff .ws-head .btn-primary").click();
+  await expect(page.locator(".ws-diff .diff-verdict")).not.toHaveText("Planning…");
 }
 
 export async function waitDiffReady(page: Page): Promise<void> {
-  await expect(page.locator(".diff-view .plan-row").first()).toBeVisible();
+  await planDiff(page);
+  await expect(page.locator(".ws-diff .plan-row").first()).toBeVisible();
 }
 
 export async function openPalette(page: Page): Promise<void> {
@@ -115,9 +150,28 @@ export async function openPalette(page: Page): Promise<void> {
   await expect(page.locator("#palette-input")).toBeFocused();
 }
 
+export async function runPaletteCommand(page: Page, query: string): Promise<void> {
+  await openPalette(page);
+  await page.locator("#palette-input").fill(query);
+  await expect(page.locator(".palette-option").first()).toContainText(query, {
+    ignoreCase: true,
+  });
+  await page.keyboard.press("Enter");
+  await expect(page.locator("dialog.palette-dialog")).toHaveCount(0);
+}
+
 export async function openShortcuts(page: Page): Promise<void> {
   await page.keyboard.press("?");
   await expect(page.locator("dialog.shortcuts-dialog")).toBeVisible();
+}
+
+/** Moves focus off any text field so single-key shortcuts are honoured. */
+export async function blurToBody(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
 }
 
 export async function expectNoSeriousA11y(page: Page, label: string): Promise<void> {
@@ -143,18 +197,16 @@ export async function advanceClock(page: Page, milliseconds: number): Promise<vo
   expect(response.ok()).toBeTruthy();
 }
 
-export async function setAdminStatus(page: Page, value: string): Promise<void> {
-  const response = await page.request.post("/api/gnmi/set", {
-    data: {
-      update: [
-        {
-          path: ON_CHANGE_PATH,
-          value,
-        },
-      ],
-    },
+export async function readAdminStatus(page: Page): Promise<string> {
+  const response = await page.request.post("/api/gnmi/get", {
+    data: { path: ON_CHANGE_PATH, type: "ALL" },
   });
   expect(response.ok()).toBeTruthy();
+  const payload = (await response.json()) as {
+    notification: Array<{ update: Array<{ value: unknown }> }>;
+  };
+  const value = payload.notification[0]?.update[0]?.value;
+  return typeof value === "string" ? value : "up";
 }
 
 /**

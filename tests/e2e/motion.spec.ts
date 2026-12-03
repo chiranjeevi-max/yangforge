@@ -1,31 +1,34 @@
 import { expect, test } from "@playwright/test";
-import { gotoBoot, waitSchemaReady, watchRuntime } from "./helpers";
+import { gotoView, waitSchemaReady, watchRuntime } from "./helpers";
 
-test("reduced motion still changes state and removes panel travel", async ({ page }) => {
+test("reduced motion still changes state and removes sheet travel", async ({ page }) => {
   const issues = watchRuntime(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await gotoBoot(page);
+  await gotoView(page, "schema");
   await waitSchemaReady(page);
 
   await expect(page.locator(".schema-canvas")).toHaveAttribute("data-motion", "reduced");
+
+  await page.locator(".modules-trigger").click();
+  const sheet = page.locator("#modules-sheet");
+  await expect(sheet).toBeVisible();
   const durations = await page.evaluate(() => {
-    const inspector = document.querySelector(".inspector");
-    const rail = document.querySelector(".rail");
-    const read = (element: Element | null): string =>
-      element === null ? "" : getComputedStyle(element).transitionDuration;
-    return { inspector: read(inspector), rail: read(rail) };
+    const read = (selector: string): string => {
+      const node = document.querySelector(selector);
+      return node === null ? "0s" : getComputedStyle(node).transitionDuration;
+    };
+    return { sheet: read("#modules-sheet"), button: read(".modules-trigger") };
   });
   const seconds = (value: string): number =>
     Math.max(...value.split(",").map((part) => Number.parseFloat(part.trim())));
-  expect(seconds(durations.inspector)).toBeLessThanOrEqual(0.02);
-  expect(seconds(durations.rail)).toBeLessThanOrEqual(0.02);
+  expect(seconds(durations.sheet)).toBeLessThanOrEqual(0.02);
+  expect(seconds(durations.button)).toBeLessThanOrEqual(0.02);
 
-  if (await page.locator(".rail-toggle-left").isVisible()) {
-    await page.locator(".rail-toggle-left").click();
-    await expect(page.locator("#rail-left")).toHaveClass(/open/);
-    await page.keyboard.press("Escape");
-    await expect(page.locator("#rail-left")).not.toHaveClass(/open/);
-  }
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(page.locator(".modules-trigger")).toBeFocused();
 
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator(".schema-canvas")).toHaveAttribute("data-motion", "full");
   expect(issues).toEqual([]);
 });

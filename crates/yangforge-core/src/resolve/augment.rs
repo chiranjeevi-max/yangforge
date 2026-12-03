@@ -303,7 +303,7 @@ pub(crate) fn apply_deviations(program: &mut Program<'_>, schema: &mut Schema) {
                     span: deviation.stmt.span,
                 });
                 schema.deviations.push(DeviationRecord {
-                    module: deviation.module,
+                    module: schema_module(program, deviation.module),
                     target: target.to_string(),
                     span: deviation.stmt.span,
                     applied: true,
@@ -317,7 +317,7 @@ pub(crate) fn apply_deviations(program: &mut Program<'_>, schema: &mut Schema) {
                     format!("deviation target `{target}` does not exist"),
                 );
                 schema.deviations.push(DeviationRecord {
-                    module: deviation.module,
+                    module: schema_module(program, deviation.module),
                     target: target.to_string(),
                     span: deviation.stmt.span,
                     applied: false,
@@ -358,4 +358,14 @@ fn find_schema_path(program: &Program<'_>, schema: &Schema, unit: u16, path: &st
         current?;
     }
     current
+}
+
+/// Maps a main-module unit id to its index in `Schema::modules`.
+fn schema_module(program: &Program<'_>, unit: u16) -> u16 {
+    program
+        .main_modules
+        .iter()
+        .position(|candidate| *candidate == unit)
+        .and_then(|index| u16::try_from(index).ok())
+        .unwrap_or(u16::MAX)
 }

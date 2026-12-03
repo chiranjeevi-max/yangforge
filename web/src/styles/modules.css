@@ -1,0 +1,206 @@
+/* Modules & Features sheet. The drawer itself (.sheet) lives in chrome.css. */
+
+.modules-sheet {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.modules-sheet .ms-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.modules-sheet .ms-titles {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.modules-sheet .ms-title {
+  margin: 0;
+  font: 600 var(--fs-hero) / 22px var(--sans);
+  color: var(--ink);
+}
+
+.modules-sheet .ms-summary {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.modules-sheet .ms-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.modules-sheet .ms-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.modules-sheet .ms-section {
+  padding: var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.modules-sheet .ms-section > .label {
+  margin: 0 0 var(--sp-2);
+}
+
+.modules-sheet .ms-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.modules-sheet .ms-module {
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.modules-sheet .ms-module:first-child {
+  border-top: 0;
+}
+
+.modules-sheet .ms-module-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.modules-sheet .ms-module-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.modules-sheet .ms-filter {
+  flex: none;
+  font-size: var(--fs-sm);
+}
+
+.modules-sheet .ms-module-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--sp-3);
+  margin-top: 2px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.modules-sheet .ms-module-meta .mono {
+  font-size: var(--fs-sm);
+}
+
+.modules-sheet .ms-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--sp-1) var(--sp-4);
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.modules-sheet .ms-feature {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: var(--row-h);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.modules-sheet .ms-pending {
+  display: none;
+  flex: none;
+  font-size: var(--fs-label);
+}
+
+.modules-sheet .ms-feature[data-pending] {
+  color: var(--ink);
+}
+
+.modules-sheet .ms-feature[data-pending] .ms-pending {
+  display: inline;
+}
+
+.modules-sheet .ms-diag {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.modules-sheet .ms-diag:first-child {
+  border-top: 0;
+}
+
+.modules-sheet .ms-diag-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--sp-2);
+  min-width: 0;
+  color: var(--ink-2);
+}
+
+.modules-sheet .ms-diag-sev {
+  font-size: var(--fs-sm);
+}
+
+.modules-sheet .ms-diag-msg {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.modules-sheet .ms-deviation {
+  margin: var(--sp-2) 0;
+  padding-top: var(--sp-1);
+  padding-bottom: var(--sp-1);
+  min-width: 0;
+}
+
+.modules-sheet .ms-dev-target {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.modules-sheet .ms-empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+@media (max-width: 720px) {
+  .modules-sheet .ms-head,
+  .modules-sheet .ms-section {
+    padding: var(--sp-3);
+  }
+
+  .modules-sheet .ms-module-top {
+    flex-wrap: wrap;
+  }
+}

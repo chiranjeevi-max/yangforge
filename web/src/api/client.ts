@@ -11,7 +11,10 @@ import type {
   CompileResponse,
   DiffRequest,
   ErrorView,
+  Finding,
+  FindingClass,
   FindingsPage,
+  GetDataType,
   GetResponse,
   HealthInfo,
   PlanResponse,
@@ -27,6 +30,21 @@ import type {
   ValidateRequest,
   ValidateResponse,
 } from "./types";
+
+const UNVERIFIABLE_CLASSES: ReadonlySet<FindingClass> = new Set<FindingClass>([
+  "pattern_unsupported",
+  "xpath_unsupported",
+  "deviation_unapplied",
+  "node_not_enabled",
+  "leafref_unverifiable",
+]);
+
+/** Maps the server's `info` + unverifiable class to the UI's unverifiable severity. */
+export function normaliseFinding(finding: Finding): Finding {
+  return finding.severity === "info" && UNVERIFIABLE_CLASSES.has(finding.class)
+    ? { ...finding, severity: "unverifiable" }
+    : finding;
+}
 
 export class ApiError extends Error {
   readonly code: string;
@@ -229,6 +247,17 @@ export interface FindingsQuery {
   limit?: number;
 }
 
+export type ExportView = "findings" | "plan";
+export type ExportFormat = "json" | "markdown";
+
+/**
+ * `GET /api/export` answers an attachment, so the workbench links to it
+ * instead of fetching: the browser owns the download and its filename.
+ */
+export function exportHref(view: ExportView, format: ExportFormat, planId?: string): string {
+  return `/api/export${queryString({ view, format, plan_id: planId })}`;
+}
+
 export interface ApiClient {
   getHealth(signal?: AbortSignal): Promise<HealthInfo>;
   getSchema(options?: { signal?: AbortSignal; etag?: string | null }): Promise<JsonResult<SchemaSummary>>;
@@ -243,7 +272,7 @@ export interface ApiClient {
   subscribe(body: SubscribeRequest, signal?: AbortSignal): Promise<SubscribeResponse>;
   cancelSubscription(id: string, signal?: AbortSignal): Promise<void>;
   advanceClock(advanceMs: number, signal?: AbortSignal): Promise<ClockResponse>;
-  get(paths: string[], signal?: AbortSignal): Promise<GetResponse>;
+  get(paths: string[], type?: GetDataType, signal?: AbortSignal): Promise<GetResponse>;
   set(
     body: { update?: Array<{ path: string; value: unknown }>; replace?: Array<{ path: string; value: unknown }>; delete?: string[] },
     signal?: AbortSignal,
@@ -314,8 +343,8 @@ export function createApiClient(): ApiClient {
       });
     },
 
-    getFindings(run, query, signal) {
-      return requestData<FindingsPage>(
+    async getFindings(run, query, signal) {
+      const page = await requestData<FindingsPage>(
         `/api/config/runs/${encodeURIComponent(run)}/findings${queryString({
           class: query.class,
           severity: query.severity,
@@ -325,6 +354,7 @@ export function createApiClient(): ApiClient {
         })}`,
         { method: "GET", ...(signal === undefined ? {} : { signal }) },
       );
+      return { ...page, findings: page.findings.map(normaliseFinding) };
     },
 
     createDiff(body, signal) {
@@ -372,10 +402,10 @@ export function createApiClient(): ApiClient {
       });
     },
 
-    get(paths, signal) {
+    get(paths, type = "ALL", signal) {
       return requestData<GetResponse>("/api/gnmi/get", {
         method: "POST",
-        jsonBody: { path: paths, type: "ALL", encoding: "JSON" },
+        jsonBody: { path: paths, type, encoding: "JSON" },
         ...(signal === undefined ? {} : { signal }),
       });
     },

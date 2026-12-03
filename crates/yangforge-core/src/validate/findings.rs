@@ -121,6 +121,18 @@ impl FindingClass {
         }
     }
 
+    /// Whether the class marks a constraint that could not be checked.
+    pub const fn is_unverifiable(self) -> bool {
+        matches!(
+            self,
+            Self::PatternUnsupported
+                | Self::XPathUnsupported
+                | Self::DeviationUnapplied
+                | Self::NodeNotEnabled
+                | Self::LeafrefUnverifiable
+        )
+    }
+
     /// Default constraint source.
     pub const fn source(self) -> ConstraintSource {
         match self {
@@ -296,7 +308,7 @@ impl Findings {
             Severity::Error => self.errors = self.errors.saturating_add(1),
             Severity::Warning => self.warnings = self.warnings.saturating_add(1),
             Severity::Info => {
-                if is_unverifiable(finding.class) {
+                if finding.class.is_unverifiable() {
                     self.unverifiable = self.unverifiable.saturating_add(1);
                 } else {
                     self.infos = self.infos.saturating_add(1);
@@ -362,17 +374,6 @@ impl Findings {
     pub fn severity_totals(&self) -> (u64, u64, u64, u64) {
         (self.errors, self.warnings, self.infos, self.unverifiable)
     }
-}
-
-fn is_unverifiable(class: FindingClass) -> bool {
-    matches!(
-        class,
-        FindingClass::PatternUnsupported
-            | FindingClass::XPathUnsupported
-            | FindingClass::DeviationUnapplied
-            | FindingClass::NodeNotEnabled
-            | FindingClass::LeafrefUnverifiable
-    )
 }
 
 impl Default for Findings {

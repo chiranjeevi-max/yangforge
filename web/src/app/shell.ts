@@ -1,36 +1,31 @@
 /**
- * The instrument shell: 40 px top bar, 240 px view rail, flexible main,
- * 320 px inspector, 26 px status bar. At ≤1024 the inspector is a right
- * drawer; at ≤720 the view rail is a left drawer. Both are modal, make the
- * rest of the chrome inert, close on Escape, and return focus to the toggle.
+ * The workbench shell: a 44px top bar (mark, four workspace tabs, the
+ * Modules trigger, ⌘K, theme), one workspace at a time, and a 24px status
+ * bar. The Modules & Features sheet is a right-anchored modal drawer opened by
+ * the trigger, `g m`, or `#/modules`; while it is open the rest of the chrome
+ * is inert, Escape closes it, and focus returns to whatever opened it.
  */
 
 import type { ApiClient } from "../api/client";
+import type { WorkspaceId } from "../api/types";
 import type { AppActions } from "./actions";
 import { openPalette } from "./palette.ts";
-import { startRouter, type Route, type Router, VIEWS } from "./router.ts";
+import { isWorkspace, startRouter, type Route, type Router, VIEWS } from "./router.ts";
 import { openShortcuts } from "./shortcuts.ts";
-import type { AppState, Store } from "../store/store";
+import { currentTheme, onThemeChange, toggleTheme } from "./theme.ts";
+import { pendingFeatureCount, type AppState, type Store } from "../store/store";
 import type { Foley } from "../audio/foley";
 import { announce, mountLiveRegion } from "../ui/live-region.ts";
 import type { ToastHost } from "../ui/toast";
 import { icon } from "../ui/icon.ts";
-import { iconButton } from "../ui/button.ts";
-import { attachTooltip } from "../ui/tooltip.ts";
-import { el, focusWithoutScroll, isTextEntry, onMedia } from "../util/dom.ts";
-import {
-  formatCount,
-  formatDpr,
-  formatTimestamp,
-  middlePathText,
-  shortId,
-} from "../util/fmt";
+import { el, focusWithoutScroll, isTextEntry } from "../util/dom.ts";
+import { formatCount, formatTimestamp, plural, shortId } from "../util/fmt.ts";
 import { STORAGE_KEYS, writeMuted, writeStored } from "../util/storage.ts";
-import { createSchemaView } from "../views/schema-view.ts";
 import { createValidateView } from "../views/validate-view.ts";
+import { createSchemaView } from "../views/schema-view.ts";
 import { createDiffView } from "../views/diff-view.ts";
-import { createTelemetryView } from "../views/telemetry-view.ts";
-import { createModulesView } from "../views/modules-view.ts";
+import { createGnmiView } from "../views/gnmi-view.ts";
+import { createModulesSheet } from "../views/modules-sheet.ts";
 import type { View, ViewContext } from "../views/shared";
 
 export interface ShellDeps {
@@ -47,15 +42,8 @@ export interface Shell {
   router: Router;
 }
 
-function viewLoading(state: AppState): boolean {
-  if (state.schema.status === "loading" || state.tree.status === "loading") {
-    return true;
-  }
-  if (state.health.status === "loading") {
-    return true;
-  }
-  return false;
-}
+const FOCUSABLE =
+  "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 export function createShell(deps: ShellDeps): Shell {
   const { store, actions, foley } = deps;
@@ -63,196 +51,133 @@ export function createShell(deps: ShellDeps): Shell {
 
   // ---- top bar ----------------------------------------------------------
   const topbar = el("header", { class: "topbar" });
+  const left = el("div", { class: "topbar-left" });
   const brand = el("a", {
     class: "brand",
-    attrs: { href: "#/schema", "aria-label": "yangforge schema" },
+    attrs: { href: "#/validate", "aria-label": "yangforge, go to Validate" },
   });
-  brand.append(el("span", { class: "brand-mark", ariaHidden: true }));
-  brand.append(el("span", { class: "brand-word", text: "yangforge" }));
-
-  const schemaButton = el("button", {
-    class: "schema-id",
-    type: "button",
-  });
-  const schemaPrefix = el("span", { class: "schema-prefix", text: "schema" });
-  const schemaHex = el("span", { class: "schema-hex mono", text: "\u2014" });
-  // The accessible name starts with the visible text, then names the action.
-  schemaButton.append(
-    el("span", { class: "sr-only", text: "copy digest " }),
-    schemaPrefix,
-    schemaHex,
+  brand.append(
+    el("span", { class: "brand-mark", ariaHidden: true }),
+    el("span", { class: "brand-word", text: "yangforge" }),
   );
+  const tabs = el("nav", { class: "tabs", attrs: { "aria-label": "Workspaces" } });
+  const tabLinks = new Map<WorkspaceId, HTMLAnchorElement>();
+  for (const view of VIEWS) {
+    const link = el("a", {
+      class: "tab",
+      text: view.label,
+      attrs: { href: `#/${view.id}`, "data-view": view.id, "aria-keyshortcuts": `g ${view.key}` },
+    });
+    link.addEventListener("click", () => {
+      foley.click();
+    });
+    tabs.append(link);
+    tabLinks.set(view.id, link);
+  }
+  left.append(brand, tabs);
 
-  const modeChip = el("span", {
-    class: "mode-chip mono",
-    text: "sim",
-    title: "gNMI-shaped JSON over Server-Sent Events; no gRPC, no network",
+  const right = el("div", { class: "topbar-right" });
+  const modulesTrigger = el("button", {
+    class: "btn modules-trigger",
+    type: "button",
+    ariaExpanded: false,
+    attrs: { "aria-controls": "modules-sheet", "aria-keyshortcuts": "g m" },
   });
-  const busyChip = el("span", { class: "chip", text: "loading", hidden: true });
-  const spacer = el("div", { class: "topbar-spacer" });
-
-  const leftToggle = iconButton("menu", "toggle views", () => {
-    setPanel("left", !leftOpen);
-  }, { className: "rail-toggle rail-toggle-left" });
-  leftToggle.setAttribute("aria-controls", "rail-left");
-  leftToggle.setAttribute("aria-expanded", "false");
-
-  const rightToggle = iconButton("panel-right", "toggle inspector", () => {
-    setPanel("right", !rightOpen);
-  }, { className: "rail-toggle rail-toggle-right" });
-  rightToggle.setAttribute("aria-controls", "rail-right");
-  rightToggle.setAttribute("aria-expanded", "false");
+  const modulesText = el("span", { class: "modules-trigger-text", text: "sonic \u00b7 \u2014 modules" });
+  // The accessible name is the visible text plus sr-only context, so it
+  // always contains what a speech-input user reads on the button.
+  const modulesShort = el("span", { class: "sr-only", text: ", Modules & Features" });
+  const modulesPending = el("span", { class: "sr-only" });
+  const modulesDot = el("span", { class: "dot dot-warn", ariaHidden: true, hidden: true });
+  modulesTrigger.append(icon("list"), modulesText, modulesShort, modulesPending, modulesDot);
 
   const paletteButton = el("button", {
     class: "btn palette-button",
     type: "button",
-    ariaLabel: "open command palette \u2318K",
+    text: "\u2318K",
     ariaKeyshortcuts: "Meta+K Control+K",
   });
-  paletteButton.append(icon("search"));
-  paletteButton.append(el("span", { class: "kbd", text: "\u2318K" }));
-
-  const muteButton = iconButton("speaker", "mute interface audio", () => {
-    actions.toggleMute();
-  }, { className: "mute-button" });
-
-  topbar.append(
-    brand,
-    schemaButton,
-    modeChip,
-    busyChip,
-    spacer,
-    leftToggle,
-    rightToggle,
-    paletteButton,
-    muteButton,
-  );
-
-  // ---- left rail --------------------------------------------------------
-  const rail = el("aside", {
-    class: "rail",
-    id: "rail-left",
-    attrs: { "aria-label": "views and schema summary" },
+  paletteButton.append(el("span", { class: "sr-only", text: " Open command palette" }));
+  const themeButton = el("button", {
+    class: "btn btn-icon theme-toggle",
+    type: "button",
   });
-  const navSection = el("div", { class: "rail-section" });
-  navSection.append(el("div", { class: "rail-label", text: "views" }));
-  const nav = el("nav", { class: "view-nav", attrs: { "aria-label": "views" } });
-  const navLinks = new Map<string, HTMLAnchorElement>();
-  for (const view of VIEWS) {
-    const link = el("a", {
-      class: "view-link",
-      attrs: { href: `#/${view.id}`, "data-view": view.id },
-    });
-    link.append(el("span", { class: "view-index mono", text: view.index }));
-    link.append(el("span", { class: "view-label", text: view.label }));
-    link.append(el("span", { class: "view-hint", text: view.hint }));
-    link.addEventListener("click", () => {
-      foley.click();
-    });
-    nav.append(link);
-    navLinks.set(view.id, link);
-  }
-  navSection.append(nav);
-
-  const schemaSection = el("div", { class: "rail-section" });
-  schemaSection.append(el("div", { class: "rail-label", text: "compiled" }));
-  const railStats = el("div", { class: "rail-stats" });
-  schemaSection.append(railStats);
-
-  const clockSection = el("div", { class: "rail-section" });
-  clockSection.append(el("div", { class: "rail-label", text: "simulated clock" }));
-  const railClock = el("div", { class: "rail-clock mono", text: "\u2014" });
-  const railClockMeta = el("div", { class: "rail-clock-meta", text: "manual" });
-  clockSection.append(railClock, railClockMeta);
-
-  const transportSection = el("div", { class: "rail-section rail-section-foot" });
-  transportSection.append(el("div", { class: "rail-label", text: "transport" }));
-  const transportLine = el("div", { class: "rail-transport mono", text: "sse-sim \u00b7 127.0.0.1:4400" });
-  const transportLine2 = el("div", { class: "rail-transport", text: "fixtures on disk \u00b7 no switch contacted" });
-  transportSection.append(transportLine, transportLine2);
-
-  const railFoot = el("div", { class: "rail-foot" });
-  railFoot.append(el("span", { class: "rail-foot-version mono", text: "web 0.1.0" }));
-  const railClose = iconButton("close", "close views", () => {
-    setPanel("left", false);
-  }, { className: "rail-close" });
-  rail.append(railClose, navSection, schemaSection, clockSection, transportSection, railFoot);
+  right.append(modulesTrigger, paletteButton, themeButton);
+  topbar.append(left, right);
 
   // ---- main -------------------------------------------------------------
   const main = el("main", { class: "main", id: "main", tabIndex: -1 });
 
-  // ---- inspector --------------------------------------------------------
-  const inspector = el("div", {
-    class: "inspector",
-    id: "rail-right",
-    role: "complementary",
-    attrs: { "aria-label": "inspector" },
-  });
-  const inspectorSheetHead = el("div", { class: "inspector-sheet-head" });
-  inspectorSheetHead.append(el("span", { class: "inspector-sheet-title", text: "details" }));
-  inspectorSheetHead.append(el("span", { class: "inspector-sheet-hint", text: "esc closes" }));
-  const inspectorClose = iconButton("close", "close inspector", () => {
-    setPanel("right", false);
-  }, { className: "inspector-shell-close" });
-  inspectorSheetHead.append(inspectorClose);
-  const inspectorMount = el("div", { class: "inspector-mount" });
-  inspector.append(inspectorSheetHead, inspectorMount);
-
-  const body = el("div", { class: "body" });
-  body.append(rail, main, inspector);
-
   // ---- status bar -------------------------------------------------------
   const statusbar = el("footer", { class: "statusbar" });
-  const statusIdGroup = el("div", { class: "status-group status-group-id" });
-  const statusDot = el("span", { class: "state-dot", ariaHidden: true });
-  const statusId = el("span", { class: "mono status-id", text: "no schema" });
-  statusIdGroup.append(statusDot, statusId);
-  const statusCounts = el("div", { class: "status-group status-optional" });
-  statusCounts.append(el("span", { class: "status-label", text: "counts" }));
-  const statusCountValue = el("span", { class: "status-value mono", text: "\u2014" });
-  statusCounts.append(statusCountValue);
-  const statusKeysGroup = el("div", { class: "status-group" });
-  statusKeysGroup.append(el("span", { class: "status-label", text: "keys" }));
-  const statusKeys = el("span", { class: "status-value mono", text: "\u2014" });
-  statusKeysGroup.append(statusKeys);
-  const statusLast = el("div", { class: "status-group status-group-last status-optional" });
-  statusLast.append(el("span", { class: "status-label", text: "last" }));
-  const statusLastValue = el("span", { class: "status-value", text: "boot" });
-  statusLast.append(statusLastValue);
-  const statusSpacer = el("div", { class: "topbar-spacer" });
-  const statusDprGroup = el("div", { class: "status-group status-optional" });
-  statusDprGroup.append(el("span", { class: "status-label", text: "dpr" }));
-  const statusDpr = el("span", { class: "status-value mono", text: formatDpr(window.devicePixelRatio) });
-  statusDprGroup.append(statusDpr);
-  const statusTransport = el("div", { class: "status-group status-optional" });
-  statusTransport.append(el("span", { class: "status-label", text: "transport" }));
-  statusTransport.append(el("span", { class: "status-value mono", text: "sse-sim" }));
-  statusbar.append(
-    statusIdGroup,
-    statusKeysGroup,
-    statusCounts,
-    statusLast,
-    statusSpacer,
-    statusDprGroup,
-    statusTransport,
-  );
+  const statusLeft = el("div", { class: "status-left" });
+  const healthDot = el("span", { class: "dot dot-idle", ariaHidden: true });
+  const schemaText = el("span", { class: "trunc", text: "schema \u2014 \u00b7 local sim" });
+  const streamButton = el("button", {
+    class: "btn status-link status-stream",
+    type: "button",
+    hidden: true,
+  });
+  statusLeft.append(healthDot, schemaText, streamButton);
+  const statusRight = el("div", { class: "status-right" });
+  const clockButton = el("button", {
+    class: "btn status-link status-hide-narrow",
+    type: "button",
+    text: "\u2014",
+    title: "simulated clock \u00b7 open gNMI",
+  });
+  const shortcutsButton = el("button", {
+    class: "btn status-link",
+    type: "button",
+    text: "? Shortcuts",
+    ariaKeyshortcuts: "?",
+  });
+  statusRight.append(clockButton, el("span", { class: "status-hide-narrow", ariaHidden: true, text: "\u00b7" }), shortcutsButton);
+  statusbar.append(statusLeft, statusRight);
 
+  // ---- views --------------------------------------------------------------
+  let router: Router | null = null;
+  const navigate = (route: Route): void => {
+    router?.navigate(route);
+  };
+  const context: ViewContext = { store, api: deps.api, actions, foley, navigate };
+  const viewList: View[] = [
+    createValidateView(context),
+    createSchemaView(context),
+    createDiffView(context),
+    createGnmiView(context),
+  ];
+  const views = new Map<WorkspaceId, View>();
+  for (const view of viewList) {
+    views.set(view.id, view);
+    view.element.hidden = true;
+    main.append(view.element);
+  }
+
+  // ---- Modules sheet -----------------------------------------------------
   const scrim = el("div", { class: "scrim", ariaHidden: true, hidden: true });
-  app.append(topbar, body, statusbar, scrim, deps.toast.element);
+  const sheet = el("section", {
+    class: "sheet",
+    id: "modules-sheet",
+    role: "dialog",
+    ariaModal: true,
+    hidden: true,
+    attrs: { "aria-labelledby": "modules-sheet-title" },
+  });
+  const modules = createModulesSheet(context, () => {
+    closeSheet();
+  });
+  sheet.append(modules.element);
+
+  app.append(topbar, main, statusbar, scrim, sheet, deps.toast.element);
   mountLiveRegion(app);
 
   const skip = document.getElementById("skip-to-content");
-  if (skip !== null) {
-    skip.addEventListener("click", () => {
-      main.focus({ preventScroll: true });
-    });
-  }
+  skip?.addEventListener("click", () => {
+    main.focus({ preventScroll: true });
+  });
 
-  // ---- panels -----------------------------------------------------------
-  let leftOpen = false;
-  let rightOpen = false;
-  let leftOpener: HTMLElement | null = null;
-  let rightOpener: HTMLElement | null = null;
+  let sheetOpener: HTMLElement | null = null;
   let lastInput: "keyboard" | "pointer" = "pointer";
   document.addEventListener("keydown", () => {
     lastInput = "keyboard";
@@ -261,17 +186,62 @@ export function createShell(deps: ShellDeps): Shell {
     lastInput = "pointer";
   }, true);
 
-  const tabletMedia = window.matchMedia("(max-width: 1024px)");
-  const mobileMedia = window.matchMedia("(max-width: 720px)");
-  const FOCUSABLE =
-    "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+  const syncSheet = (open: boolean): void => {
+    if (sheet.hidden === !open) {
+      return;
+    }
+    sheet.hidden = !open;
+    scrim.hidden = !open;
+    modulesTrigger.setAttribute("aria-expanded", String(open));
+    for (const region of [topbar, main, statusbar, deps.toast.element]) {
+      region.toggleAttribute("inert", open);
+    }
+    skip?.toggleAttribute("inert", open);
+    if (open) {
+      const active = document.activeElement;
+      sheetOpener = active instanceof HTMLElement && active !== document.body ? active : modulesTrigger;
+      modules.activate();
+      if (app.isConnected) {
+        focusWithoutScroll(modules.initialFocus());
+      } else {
+        // A boot at #/modules opens the sheet before main.ts mounts the shell.
+        queueMicrotask(() => {
+          if (!sheet.hidden) {
+            focusWithoutScroll(modules.initialFocus());
+          }
+        });
+      }
+      announce("Modules & Features sheet open");
+    } else {
+      modules.deactivate();
+      const restore = sheetOpener !== null && sheetOpener.isConnected ? sheetOpener : modulesTrigger;
+      sheetOpener = null;
+      focusWithoutScroll(restore);
+    }
+  };
 
-  const trapTab = (container: HTMLElement, event: KeyboardEvent): void => {
+  function closeSheet(): void {
+    if (!store.getState().modulesOpen) {
+      return;
+    }
+    actions.setModulesOpen(false);
+    // Leave #/modules for the workspace underneath without a history entry.
+    if (router?.current().view === "modules") {
+      router.replace({ view: store.getState().view, target: null });
+    }
+  }
+
+  sheet.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      closeSheet();
+      return;
+    }
     if (event.key !== "Tab") {
       return;
     }
-    const items = [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (element) => element.getClientRects().length > 0,
+    const items = [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+      (item) => item.getClientRects().length > 0,
     );
     const first = items[0];
     const last = items[items.length - 1];
@@ -286,320 +256,135 @@ export function createShell(deps: ShellDeps): Shell {
       event.preventDefault();
       focusWithoutScroll(first);
     }
-  };
-
-  /*
-   * Closed rails are translated off-screen, not removed from the document, so
-   * inert keeps their links out of the tab order and the accessibility tree.
-   * While a drawer or the sheet is open it is the only interactive surface.
-   */
-  const syncInert = (): void => {
-    const modal = leftOpen || rightOpen;
-    topbar.toggleAttribute("inert", modal);
-    main.toggleAttribute("inert", modal);
-    statusbar.toggleAttribute("inert", modal);
-    deps.toast.element.toggleAttribute("inert", modal);
-    if (skip !== null) {
-      skip.toggleAttribute("inert", modal);
-    }
-    if (modal) {
-      rail.toggleAttribute("inert", !leftOpen);
-      inspector.toggleAttribute("inert", !rightOpen);
-    } else {
-      rail.toggleAttribute("inert", mobileMedia.matches);
-      inspector.toggleAttribute("inert", tabletMedia.matches);
-    }
-  };
-
-  const syncPanels = (): void => {
-    rail.classList.toggle("open", leftOpen);
-    inspector.classList.toggle("open", rightOpen);
-    leftToggle.setAttribute("aria-expanded", String(leftOpen));
-    rightToggle.setAttribute("aria-expanded", String(rightOpen));
-    scrim.hidden = !(leftOpen || rightOpen);
-    if (leftOpen) {
-      rail.setAttribute("role", "dialog");
-      rail.setAttribute("aria-modal", "true");
-    } else {
-      rail.setAttribute("role", "complementary");
-      rail.removeAttribute("aria-modal");
-    }
-    if (rightOpen) {
-      inspector.setAttribute("role", "dialog");
-      inspector.setAttribute("aria-modal", "true");
-      inspector.setAttribute("aria-label", "details");
-    } else {
-      inspector.setAttribute("role", "complementary");
-      inspector.removeAttribute("aria-modal");
-      inspector.setAttribute("aria-label", "inspector");
-    }
-    syncInert();
-  };
-
-  const openerNow = (): HTMLElement | null => {
-    const active = document.activeElement;
-    if (!(active instanceof HTMLElement) || active === document.body) {
-      return null;
-    }
-    if (rail.contains(active) || inspector.contains(active)) {
-      return null;
-    }
-    return active;
-  };
-
-  function setPanel(which: "left" | "right", open: boolean): void {
-    if (!open) {
-      closePanels();
-      return;
-    }
-    if (which === "left" && !mobileMedia.matches) {
-      return;
-    }
-    if (which === "right" && !tabletMedia.matches) {
-      return;
-    }
-    const opener = openerNow();
-    if (which === "left") {
-      leftOpener = opener;
-      rightOpener = null;
-      leftOpen = true;
-      rightOpen = false;
-    } else {
-      rightOpener = opener;
-      leftOpener = null;
-      rightOpen = true;
-      leftOpen = false;
-    }
-    syncPanels();
-    focusWithoutScroll(which === "left" ? railClose : inspectorClose);
-  }
-
-  const closePanels = (): void => {
-    if (!leftOpen && !rightOpen) {
-      return;
-    }
-    const which = leftOpen ? "left" : "right";
-    const opener = which === "left" ? leftOpener : rightOpener;
-    leftOpen = false;
-    rightOpen = false;
-    leftOpener = null;
-    rightOpener = null;
-    syncPanels();
-    const fallback = which === "left" ? leftToggle : rightToggle;
-    const restore =
-      opener !== null && opener.isConnected && opener.closest("[inert]") === null
-        ? opener
-        : fallback;
-    focusWithoutScroll(restore);
-  };
-
-  rail.addEventListener("keydown", (event) => {
-    if (leftOpen) {
-      trapTab(rail, event);
-    }
   });
-  inspector.addEventListener("keydown", (event) => {
-    if (rightOpen) {
-      trapTab(inspector, event);
-    }
+  scrim.addEventListener("click", closeSheet);
+  modulesTrigger.addEventListener("click", () => {
+    navigate({ view: "modules", target: null });
   });
 
-  scrim.addEventListener("click", closePanels);
-  onMedia(tabletMedia, () => {
-    if (!tabletMedia.matches) {
-      rightOpen = false;
-      rightOpener = null;
-    }
-    syncPanels();
-  });
-  onMedia(mobileMedia, () => {
-    if (!mobileMedia.matches) {
-      leftOpen = false;
-      leftOpener = null;
-    }
-    syncPanels();
-  });
-  syncPanels();
-
-  // ---- views ------------------------------------------------------------
-  const context: ViewContext = {
-    store,
-    api: deps.api,
-    actions,
-    foley,
-    revealInspector() {
-      if (!tabletMedia.matches) {
-        return;
-      }
-      setPanel("right", true);
-    },
-  };
-  const viewList: View[] = [
-    createSchemaView(context),
-    createValidateView(context),
-    createDiffView(context),
-    createTelemetryView(context),
-    createModulesView(context),
-  ];
-  const views = new Map<string, View>();
-  for (const view of viewList) {
-    views.set(view.id, view);
-    view.element.hidden = true;
-    main.append(view.element);
-  }
+  // ---- routing -------------------------------------------------------------
   let activeView: View | null = null;
-  let routerSettled = false;
+  let settled = false;
 
-  const switchView = (route: Route): void => {
-    const next = views.get(route.view);
-    if (next === undefined) {
-      return;
-    }
-    if (activeView === next) {
-      actions.openRoute(route);
+  const showWorkspace = (id: WorkspaceId, focus: boolean): void => {
+    const next = views.get(id);
+    if (next === undefined || next === activeView) {
       return;
     }
     activeView?.deactivate();
     for (const view of viewList) {
       view.element.hidden = view !== next;
     }
-    inspectorMount.replaceChildren(next.inspector);
     next.activate();
     activeView = next;
-    for (const [id, link] of navLinks) {
-      const current = id === route.view;
-      link.classList.toggle("is-active", current);
-      if (current) {
+    for (const [viewId, link] of tabLinks) {
+      if (viewId === id) {
         link.setAttribute("aria-current", "page");
       } else {
         link.removeAttribute("aria-current");
       }
     }
-    closePanels();
-    app.dataset["activeView"] = route.view;
-    writeStored(STORAGE_KEYS.view, route.view);
-    actions.openRoute(route);
-    if (!routerSettled) {
+    app.dataset["activeView"] = id;
+    writeStored(STORAGE_KEYS.view, id);
+    if (!focus) {
       return;
     }
-    // A route change is a context change: move focus to the new heading and
-    // say which view opened. A pointer-driven change suppresses the ring.
+    // A route change is a context change: focus the new heading, announce it.
     const heading = next.element.querySelector<HTMLElement>(".view-title");
     if (heading !== null) {
       heading.tabIndex = -1;
-      if (lastInput === "pointer") {
-        heading.setAttribute("data-programmatic-focus", "");
-      } else {
-        heading.removeAttribute("data-programmatic-focus");
-      }
+      heading.toggleAttribute("data-programmatic-focus", lastInput === "pointer");
       focusWithoutScroll(heading);
     }
-    const meta = VIEWS.find((view) => view.id === route.view);
-    announce(`${meta?.label ?? route.view} view`);
+    const meta = VIEWS.find((view) => view.id === id);
+    announce(`${meta?.label ?? id} workspace`);
   };
 
-  // ---- status and chrome ------------------------------------------------
-  function renderChrome(state: AppState): void {
-    const schema = state.schema.status === "ready" ? state.schema.data : null;
-    const health = state.health.status === "ready" ? state.health.data : null;
-    const digest = schema?.digest ?? health?.schema_digest ?? "";
-    schemaHex.textContent = digest.length > 0 ? shortId(digest) : "\u2014";
-    schemaButton.title = digest.length > 0 ? `${digest} \u00b7 click to copy` : "no schema digest";
-    busyChip.hidden = !viewLoading(state);
-    const loading = state.telemetry.status === "loading" || state.validate.status === "loading" || state.diff.status === "loading";
-    if (loading && busyChip.hidden) {
-      busyChip.hidden = false;
-    }
-    muteButton.replaceChildren(icon(state.muted ? "speaker-muted" : "speaker"));
-    muteButton.setAttribute("aria-pressed", String(state.muted));
-    muteButton.setAttribute(
-      "aria-label",
-      state.muted ? "turn interface audio on" : "mute interface audio",
-    );
-    muteButton.title = state.muted ? "audio muted \u00b7 m" : "mute interface audio \u00b7 m";
-
-    railStats.replaceChildren();
-    if (schema !== null) {
-      const pairs: Array<[string, string]> = [
-        ["modules", formatCount(schema.module_count)],
-        ["nodes", formatCount(schema.node_count)],
-        ["types", formatCount(schema.type_count)],
-        ["keys", formatCount(schema.key_count)],
-      ];
-      for (const [label, value] of pairs) {
-        const row = el("div", { class: "rail-stat" });
-        row.append(el("span", { class: "rail-stat-label", text: label }));
-        row.append(el("span", { class: "rail-stat-value mono", text: value }));
-        railStats.append(row);
-      }
-      const status = state.tree.status === "ready"
-        ? `tree ${formatCount(state.tree.data.nodes.size)}`
-        : state.tree.status;
-      const treeRow = el("div", { class: "rail-stat" });
-      treeRow.append(el("span", { class: "rail-stat-label", text: "tree" }));
-      treeRow.append(el("span", { class: `rail-stat-value mono tree-${state.tree.status}`, text: status }));
-      railStats.append(treeRow);
-    } else {
-      railStats.append(el("div", { class: "rail-stat muted", text: state.schema.status }));
-    }
-
-    const live = state.telemetry.status === "ready" ? state.telemetry.data : null;
-    const nowNs = live?.clockNs ?? health?.clock.now_ns;
-    railClock.textContent = nowNs === undefined ? "\u2014" : formatTimestamp(nowNs);
-    const manual = live?.manual ?? health?.clock.manual ?? false;
-    railClockMeta.textContent = manual ? "manual \u00b7 POST /api/gnmi/clock" : "tick 10 ms";
-
-    statusId.textContent = digest.length > 0 ? shortId(digest) : schema === null ? "no schema" : `S-${String(schema.schema_id)}`;
-    statusDot.className = schema === null
-      ? "state-dot is-idle"
-      : state.tree.status === "error" || state.schema.status === "error"
-        ? "state-dot is-critical"
-        : "state-dot";
-    statusCountValue.textContent = schema === null
-      ? "\u2014"
-      : `${String(schema.module_count)}m ${formatCount(schema.node_count)}n ${formatCount(schema.type_count)}t`;
-    statusKeys.textContent = schema === null ? "\u2014" : formatCount(schema.key_count);
-    statusLastValue.textContent = middlePathText(state.lastAction, 64);
-    statusLastValue.title = state.lastAction;
-    statusDpr.textContent = formatDpr(window.devicePixelRatio);
-  }
-
-  schemaButton.addEventListener("click", () => {
-    const state = store.getState();
-    const digest = state.schema.status === "ready"
-      ? state.schema.data.digest
-      : state.health.status === "ready"
-        ? state.health.data.schema_digest
-        : "";
-    if (digest.length === 0) {
+  const onRoute = (route: Route): void => {
+    if (route.view === "modules") {
+      showWorkspace(store.getState().view, false);
+      actions.openRoute(route);
       return;
     }
-    void navigator.clipboard.writeText(digest).then(() => {
-      announce("schema digest copied");
-      deps.toast.show("schema digest copied", "ok");
-    }).catch(() => {
-      announce("clipboard refused", true);
-    });
+    if (store.getState().modulesOpen) {
+      actions.setModulesOpen(false);
+    }
+    actions.openRoute(route);
+    if (isWorkspace(route.view)) {
+      showWorkspace(route.view, settled);
+    }
+  };
+
+  // ---- chrome rendering ------------------------------------------------------
+  const renderTheme = (): void => {
+    const dark = currentTheme() === "dark";
+    themeButton.replaceChildren(icon(dark ? "sun" : "moon", 16));
+    const label = dark ? "Switch to light theme" : "Switch to dark theme";
+    themeButton.setAttribute("aria-label", label);
+    themeButton.title = label;
+  };
+  themeButton.addEventListener("click", () => {
+    const theme = toggleTheme();
+    announce(`${theme} theme`);
+  });
+  onThemeChange(renderTheme);
+  renderTheme();
+
+  const renderChrome = (state: AppState): void => {
+    const schema = state.schema.status === "ready" ? state.schema.data : null;
+    const health = state.health.status === "ready" ? state.health.data : null;
+    const pending = pendingFeatureCount(state);
+    const moduleCount = schema?.module_count;
+    modulesText.textContent =
+      moduleCount === undefined ? "sonic \u00b7 \u2014 modules" : `sonic \u00b7 ${plural(moduleCount, "module", "modules")}`;
+    modulesDot.hidden = pending === 0;
+    modulesPending.textContent = pending > 0 ? `, ${plural(pending, "unsaved feature edit", "unsaved feature edits")}` : "";
+    syncSheet(state.modulesOpen);
+
+    const digest = schema?.digest ?? health?.schema_digest ?? "";
+    const failed = state.health.status === "error" || state.schema.status === "error" || state.tree.status === "error";
+    healthDot.className = `dot ${failed ? "dot-error" : health !== null ? "dot-ok" : "dot-idle"}`;
+    schemaText.textContent = `schema ${digest.length > 0 ? shortId(digest) : "\u2014"} \u00b7 local sim`;
+    schemaText.title = digest.length > 0 ? `${digest} \u00b7 ${formatCount(schema?.node_count ?? 0)} nodes` : "no schema yet";
+
+    const session = state.telemetry.status === "ready" ? state.telemetry.data : null;
+    const streaming = session !== null && session.streamStatus !== "closed";
+    streamButton.hidden = !streaming;
+    if (session !== null && streaming) {
+      const paths = session.subscription.paths.length;
+      const label = session.streamStatus === "open" ? "SSE open" : `SSE ${session.streamStatus}`;
+      streamButton.replaceChildren(
+        el("span", { class: `dot ${session.streamStatus === "open" ? "dot-ok" : "dot-warn"}`, ariaHidden: true }),
+        el("span", { text: `${label} \u00b7 ${plural(paths, "path", "paths")}` }),
+      );
+      streamButton.setAttribute("aria-label", `${label}, ${plural(paths, "path", "paths")}; open gNMI`);
+    }
+    const nowNs = session?.clockNs ?? health?.clock.now_ns;
+    clockButton.textContent = nowNs === undefined ? "\u2014" : formatTimestamp(nowNs);
+    clockButton.setAttribute("aria-label", `simulated clock ${clockButton.textContent}; open gNMI`);
+  };
+
+  streamButton.addEventListener("click", () => {
+    navigate({ view: "gnmi", target: null });
+  });
+  clockButton.addEventListener("click", () => {
+    navigate({ view: "gnmi", target: null });
+  });
+  shortcutsButton.addEventListener("click", () => {
+    openShortcuts();
   });
 
-  paletteButton.addEventListener("click", () => {
-    openPalette({
-      store,
-      actions,
-      foley,
-      navigate(route) {
-        router.navigate(route);
-      },
-    });
+  const showPalette = (): void => {
+    openPalette({ store, actions, foley, navigate });
+  };
+  paletteButton.addEventListener("click", showPalette);
+  document.addEventListener("yangforge:shortcuts", () => {
+    openShortcuts();
   });
 
-  attachTooltip(muteButton, "mute interface audio \u00b7 m");
-  attachTooltip(paletteButton, "command palette \u00b7 \u2318K");
-
-  // ---- keyboard ---------------------------------------------------------
+  // ---- keyboard --------------------------------------------------------------
   let pendingG = false;
   let pendingTimer: number | null = null;
-
   const clearChord = (): void => {
     pendingG = false;
     if (pendingTimer !== null) {
@@ -608,37 +393,23 @@ export function createShell(deps: ShellDeps): Shell {
     }
   };
 
-  const openShortcutSheet = (): void => {
-    openShortcuts();
-  };
-  document.addEventListener("yangforge:shortcuts", openShortcutSheet);
-
   document.addEventListener("keydown", (event) => {
     if (document.querySelector("dialog[open]") !== null) {
       return;
     }
-    const target = event.target;
     const command = event.metaKey || event.ctrlKey;
     if (command && event.key.toLowerCase() === "k") {
       event.preventDefault();
-      openPalette({
-        store,
-        actions,
-        foley,
-        navigate(route) {
-          router.navigate(route);
-        },
-      });
+      clearChord();
+      showPalette();
       return;
     }
-    if (event.key === "Escape") {
-      if (leftOpen || rightOpen) {
-        event.preventDefault();
-        closePanels();
-      }
+    if (event.key === "Escape" && store.getState().modulesOpen) {
+      event.preventDefault();
+      closeSheet();
       return;
     }
-    if (isTextEntry(target) || command || event.altKey) {
+    if (isTextEntry(event.target) || command || event.altKey) {
       clearChord();
       return;
     }
@@ -648,50 +419,30 @@ export function createShell(deps: ShellDeps): Shell {
       openShortcuts();
       return;
     }
-    if (event.key === "m") {
-      event.preventDefault();
-      clearChord();
-      actions.toggleMute();
-      return;
-    }
-    if (event.key === "g") {
+    if (event.key === "g" && !pendingG) {
       event.preventDefault();
       pendingG = true;
-      if (pendingTimer !== null) {
-        window.clearTimeout(pendingTimer);
-      }
-      pendingTimer = window.setTimeout(() => {
-        pendingG = false;
-        pendingTimer = null;
-      }, 900);
+      pendingTimer = window.setTimeout(clearChord, 900);
       return;
     }
-    if (pendingG) {
-      const meta = VIEWS.find((view) => view.key === event.key);
-      if (meta !== undefined) {
-        event.preventDefault();
-        clearChord();
-        router.navigate({ view: meta.id, target: null });
-        return;
-      }
-      clearChord();
+    if (!pendingG) {
+      return;
+    }
+    clearChord();
+    if (event.key === "m") {
+      event.preventDefault();
+      navigate({ view: "modules", target: null });
+      return;
+    }
+    const meta = VIEWS.find((view) => view.key === event.key);
+    if (meta !== undefined) {
+      event.preventDefault();
+      navigate({ view: meta.id, target: null });
     }
   });
 
-  // ---- store subscription ----------------------------------------------
-  store.subscribe((state) => {
-    renderChrome(state);
-  });
-
-  // ---- router -----------------------------------------------------------
-  const router: Router = startRouter(deps.initialRoute, (route) => {
-    switchView(route);
-  });
-  routerSettled = true;
-  router.replace(deps.initialRoute);
-
-  // Initial chrome paint and mute persistence.
-  renderChrome(store.getState());
+  // ---- store -----------------------------------------------------------------
+  store.subscribe(renderChrome);
   let persistedMuted = store.getState().muted;
   store.subscribe((state) => {
     if (state.muted !== persistedMuted) {
@@ -699,6 +450,10 @@ export function createShell(deps: ShellDeps): Shell {
       writeMuted(state.muted);
     }
   });
+
+  router = startRouter(deps.initialRoute, onRoute);
+  settled = true;
+  renderChrome(store.getState());
 
   return { element: app, router };
 }

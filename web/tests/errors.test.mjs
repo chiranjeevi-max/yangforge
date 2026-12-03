@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { errorFromResponse, ApiError, parseSseBlock } from "../src/api/client.ts";
+import { errorFromResponse, ApiError, normaliseFinding, parseSseBlock } from "../src/api/client.ts";
 
 test("an enveloped error keeps the server code, message, and request id", () => {
   const error = errorFromResponse(422, "Unprocessable Entity", {
@@ -53,4 +53,12 @@ test("SSE comments and heartbeat-only blocks are ignored", () => {
   const frame = parseSseBlock("event: stream_gap\ndata: {\"code\":\"stream_gap\"}");
   assert.equal(frame?.event, "stream_gap");
   assert.equal(frame?.data, '{"code":"stream_gap"}');
+});
+
+test("an info finding of an unverifiable class reads as unverifiable; others keep their severity", () => {
+  const base = { id: "F-1", pointer: "/PORT/Ethernet0/mtu" };
+  assert.equal(normaliseFinding({ ...base, class: "xpath_unsupported", severity: "info" }).severity, "unverifiable");
+  assert.equal(normaliseFinding({ ...base, class: "leafref_unverifiable", severity: "info" }).severity, "unverifiable");
+  assert.equal(normaliseFinding({ ...base, class: "noncanonical_value", severity: "info" }).severity, "info");
+  assert.equal(normaliseFinding({ ...base, class: "range_violation", severity: "error" }).severity, "error");
 });

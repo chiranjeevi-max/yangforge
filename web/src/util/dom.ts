@@ -92,11 +92,17 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   }
   if (
     props.value !== undefined &&
-    (element instanceof HTMLInputElement || element instanceof HTMLSelectElement)
+    (element instanceof HTMLInputElement ||
+      element instanceof HTMLSelectElement ||
+      element instanceof HTMLOptionElement ||
+      element instanceof HTMLTextAreaElement)
   ) {
     element.value = props.value;
   }
-  if (props.placeholder !== undefined && element instanceof HTMLInputElement) {
+  if (
+    props.placeholder !== undefined &&
+    (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+  ) {
     element.placeholder = props.placeholder;
   }
   if (props.name !== undefined && "name" in element) {

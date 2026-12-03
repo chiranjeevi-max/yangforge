@@ -3,23 +3,31 @@
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/chrome.css";
-import "./styles/views.css";
+import "./styles/validate.css";
+import "./styles/schema.css";
+import "./styles/diff.css";
+import "./styles/gnmi.css";
+import "./styles/modules.css";
 
-import type { SubscribeMode, ViewId } from "./api/types";
+import type { SubscribeMode, WorkspaceId } from "./api/types";
 import { createApiClient } from "./api/client.ts";
 import { createActions, DIFF_FIXTURES, VALIDATE_FIXTURES, type AppActions } from "./app/actions.ts";
-import { parseHash, VIEW_IDS, type Route } from "./app/router.ts";
+import { isWorkspace, parseHash, type Route } from "./app/router.ts";
+import { initTheme } from "./app/theme.ts";
 import { createShell } from "./app/shell.ts";
 import { Foley } from "./audio/foley.ts";
-import { createStore, type DiffPair, type StoreSeed } from "./store/store.ts";
+import {
+  createStore,
+  MAX_SUBSCRIPTION_PATHS,
+  type DiffPair,
+  type StoreSeed,
+  type SubscriptionPath,
+} from "./store/store.ts";
 import { announce } from "./ui/live-region.ts";
 import { createToastHost } from "./ui/toast.ts";
 import { el } from "./util/dom.ts";
 import { readMuted, readStored, STORAGE_KEYS } from "./util/storage.ts";
 
-function isViewId(value: unknown): value is ViewId {
-  return typeof value === "string" && (VIEW_IDS as readonly string[]).includes(value);
-}
 
 function isFixture(value: unknown): value is string {
   return typeof value === "string" && VALIDATE_FIXTURES.includes(value);
@@ -42,12 +50,31 @@ function isMode(value: unknown): value is SubscribeMode {
   return value === "SAMPLE" || value === "ON_CHANGE" || value === "TARGET_DEFINED";
 }
 
+function isPath(value: unknown): value is SubscriptionPath {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record["path"] === "string" &&
+    record["path"].length > 0 &&
+    isMode(record["mode"]) &&
+    typeof record["intervalMs"] === "number" &&
+    Number.isFinite(record["intervalMs"]) &&
+    record["intervalMs"] > 0
+  );
+}
+
+function isPathList(value: unknown): value is readonly SubscriptionPath[] {
+  return Array.isArray(value) && value.length <= MAX_SUBSCRIPTION_PATHS && value.every(isPath);
+}
+
 function restoreRoute(): Route {
   const fromHash = parseHash(window.location.hash);
   if (fromHash !== null) {
     return fromHash;
   }
-  const view = readStored(STORAGE_KEYS.view, "schema", isViewId);
+  const view: WorkspaceId = readStored<WorkspaceId>(STORAGE_KEYS.view, "validate", isWorkspace);
   return { view, target: null };
 }
 
@@ -56,13 +83,11 @@ function restoreSeed(): StoreSeed {
     muted: readMuted(),
     validateFixture: readStored(STORAGE_KEYS.validateFixture, "faults.json", isFixture),
     diffPair: readStored(STORAGE_KEYS.diffPair, { before: "vlan-broken.json", after: "clean.json" }, isDiffFixtures),
-    telemetryPath: readStored(
-      STORAGE_KEYS.telemetryPath,
-      "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu",
-      (value): value is string => typeof value === "string" && value.length > 0,
-    ),
-    telemetryMode: readStored(STORAGE_KEYS.telemetryMode, "SAMPLE", isMode),
   };
+  const paths = readStored<readonly SubscriptionPath[]>(STORAGE_KEYS.gnmiPaths, [], isPathList);
+  if (paths.length > 0) {
+    seed.telemetryPaths = paths;
+  }
   return seed;
 }
 
@@ -102,7 +127,7 @@ function fatal(root: HTMLElement, error: unknown): void {
   panel.append(
     el("p", {
       class: "fatal-copy",
-      text: "the instrument failed before the shell mounted. the API is still available under /api.",
+      text: "the workbench failed before the shell mounted. the API is still available under /api.",
     }),
   );
   panel.append(
@@ -124,8 +149,11 @@ function fatal(root: HTMLElement, error: unknown): void {
 function boot(root: HTMLElement): void {
   const initial = restoreRoute();
   const seed = restoreSeed();
+  initTheme();
   const store = createStore({
-    view: initial.view,
+    view: isWorkspace(initial.view)
+      ? initial.view
+      : readStored<WorkspaceId>(STORAGE_KEYS.view, "validate", isWorkspace),
     ...seed,
   });
   const api = createApiClient();

@@ -13,6 +13,7 @@
 import type { NodeKind } from "../api/types";
 import type { SchemaTreeData } from "../store/store";
 import type { Camera } from "./camera";
+import type { CanvasPalette } from "./palette";
 import type { HitEdge, HitNode } from "./hit";
 import { fitMiddleWith, monoFont } from "./text.ts";
 
@@ -116,52 +117,25 @@ export function emptyStats(): DrawStats {
 const FONT_10 = monoFont(10);
 const FONT_11 = monoFont(11, 500);
 
-/*
- * Structural strokes at the boxes LOD are meaning-bearing: they carry the
- * parent/child relation when labels are suppressed. #5d666f is 3.36:1 on the
- * canvas and 3.22:1 on the node fill, clearing 1.4.11-adjacent contrast;
- * CANVAS_LINE stays the decorative hairline for the labelled LOD.
+/**
+ * Marks the selected node and every ancestor with 1 so the painter can stroke
+ * that connector chain with `edgeActive`. Computed on selection or layout
+ * change, never per frame; `reuse` is recycled when it is large enough.
  */
-export const CANVAS_LINE = "#1e242a";
-export const CANVAS_STRUCTURE = "#5d666f";
-
-const COLOR = {
-  line: CANVAS_LINE,
-  structure: CANVAS_STRUCTURE,
-  lineStrong: "#2b333b",
-  ink: "#e4e7e4",
-  ink2: "#98a2a8",
-  ink3: "#7a868d",
-  accent: "#d2794a",
-  accentSoft: "rgba(210,121,74,0.10)",
-  accentLine: "rgba(210,121,74,0.55)",
-  critical: "#e4573d",
-  minor: "#5fc8d8",
-  ok: "#7bd88f",
-  panel: "#101418",
-  panelHover: "#181d22",
-  band: "#242c33",
-} as const;
-
-export function nodeTint(kind: NodeKind): string {
-  switch (kind) {
-    case "container":
-      return "#8d989f";
-    case "list":
-      return COLOR.accent;
-    case "leaf":
-      return COLOR.ink2;
-    case "leaf-list":
-      return COLOR.minor;
-    case "choice":
-    case "case":
-      return COLOR.ink3;
-    case "anydata":
-    case "anyxml":
-      return "#7f8b92";
-    default:
-      return COLOR.ink3;
+export function ancestorChain(
+  layout: TreeLayout,
+  selectedId: number | undefined,
+  reuse: Uint8Array | null,
+): Uint8Array {
+  const size = layout.nodes.length;
+  const chain = reuse !== null && reuse.length >= size ? reuse : new Uint8Array(size);
+  chain.fill(0);
+  let id = selectedId ?? -1;
+  while (id >= 0) {
+    chain[id] = 1;
+    id = layout.nodes[id]?.parentId ?? -1;
   }
+  return chain;
 }
 
 function includedSet(
@@ -444,9 +418,33 @@ function lowerBoundDepth(
   return low;
 }
 
+/** Appends one elbow connector to the current path; allocates nothing. */
+function traceEdge(
+  ctx: CanvasRenderingContext2D,
+  from: LayoutNode,
+  to: LayoutNode,
+  midWorldX: number,
+  camera: Camera,
+): void {
+  const scale = camera.scale;
+  // Match the node box's rounded left coordinate and width at fractional zoom.
+  const fromWidth = from.w * scale;
+  const fromLeft = Math.round(from.x * scale + camera.x - fromWidth / 2) + 0.5;
+  const x1 = fromLeft + Math.max(2, Math.round(fromWidth));
+  const y1 = Math.round(from.y * scale + camera.y) + 0.5;
+  const x2 = Math.round(to.x * scale + camera.x - (to.w * scale) / 2) + 0.5;
+  const y2 = Math.round(to.y * scale + camera.y) + 0.5;
+  const midX = Math.round(midWorldX * scale + camera.x) + 0.5;
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(midX, y1);
+  ctx.lineTo(midX, y2);
+  ctx.lineTo(x2, y2);
+}
+
 /**
  * Paints one frame. `stats` is reused by the caller; this function writes it
- * in place and creates no objects or arrays.
+ * in place and creates no objects or arrays. `chain` comes from
+ * `ancestorChain` (null draws no active connector chain).
  */
 export function drawSchemaTree(
   ctx: CanvasRenderingContext2D,
@@ -454,8 +452,10 @@ export function drawSchemaTree(
   height: number,
   layout: TreeLayout,
   camera: Camera,
+  palette: CanvasPalette,
   selectedPath: string | null,
   hoveredPath: string | null,
+  chain: Uint8Array | null,
   stats: DrawStats,
 ): void {
   stats.drawn = 0;
@@ -471,7 +471,7 @@ export function drawSchemaTree(
 
   if (scale < BAND_SCALE) {
     stats.lod = "bands";
-    drawBands(ctx, width, height, layout, selected, stats);
+    drawBands(ctx, width, height, layout, palette, selected, stats);
     return;
   }
 
@@ -481,16 +481,22 @@ export function drawSchemaTree(
   const showBoxes = scale < LABEL_SCALE;
 
   // Edges first, batched into one stroke. Marks LOD omits them entirely;
-  // boxes LOD draws them as structure so the tree does not fall apart.
+  // boxes LOD draws them as structure so the tree does not fall apart. The
+  // selected node's ancestor chain is stroked separately on top.
   if (!marks) {
-    ctx.strokeStyle = showBoxes ? COLOR.structure : COLOR.line;
+    ctx.strokeStyle = showBoxes ? palette.structure : palette.line;
     ctx.lineWidth = 1;
     ctx.beginPath();
     const edgeStride =
       layout.visible > NODE_BUDGET ? Math.ceil(layout.visible / NODE_BUDGET) : 1;
+    let chainEdges = 0;
     for (let edgeIndex = 0; edgeIndex < layout.edges.length; edgeIndex += 1) {
       const edge = layout.edges[edgeIndex];
       if (edge === undefined) {
+        continue;
+      }
+      if (chain !== null && chain[edge.to] === 1) {
+        chainEdges += 1;
         continue;
       }
       if (edgeStride > 1 && edge.from % edgeStride !== 0 && edge.to % edgeStride !== 0) {
@@ -507,20 +513,27 @@ export function drawSchemaTree(
       ) {
         continue;
       }
-      // Match the node box's rounded left coordinate and width at fractional zoom.
-      const fromWidth = from.w * scale;
-      const fromLeft = Math.round(from.x * scale + camera.x - fromWidth / 2) + 0.5;
-      const x1 = fromLeft + Math.max(2, Math.round(fromWidth));
-      const y1 = Math.round(from.y * scale + camera.y) + 0.5;
-      const x2 = Math.round(to.x * scale + camera.x - (to.w * scale) / 2) + 0.5;
-      const y2 = Math.round(to.y * scale + camera.y) + 0.5;
-      const midX = Math.round(edge.midX * scale + camera.x) + 0.5;
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(midX, y1);
-      ctx.lineTo(midX, y2);
-      ctx.lineTo(x2, y2);
+      traceEdge(ctx, from, to, edge.midX, camera);
     }
     ctx.stroke();
+    if (chain !== null && chainEdges > 0) {
+      ctx.strokeStyle = palette.edgeActive;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let edgeIndex = 0; edgeIndex < layout.edges.length; edgeIndex += 1) {
+        const edge = layout.edges[edgeIndex];
+        if (edge === undefined || chain[edge.to] !== 1) {
+          continue;
+        }
+        const from = layout.nodes[edge.from];
+        const to = layout.nodes[edge.to];
+        if (from !== undefined && to !== undefined) {
+          traceEdge(ctx, from, to, edge.midX, camera);
+        }
+      }
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
   }
 
   const labelStride =
@@ -571,10 +584,10 @@ export function drawSchemaTree(
       stats.drawn += 1;
 
       if (marks) {
-        ctx.fillStyle = isSelected ? COLOR.accent : nodeTint(node.kind);
+        ctx.fillStyle = isSelected ? palette.selected : palette.ink3;
         ctx.fillRect(Math.round(screenX) - 1, Math.round(screenY) - 1, 2, 2);
         if (isSelected) {
-          ctx.strokeStyle = COLOR.accentLine;
+          ctx.strokeStyle = palette.edgeActive;
           ctx.lineWidth = 1;
           ctx.strokeRect(Math.round(screenX) - 4.5, Math.round(screenY) - 4.5, 9, 9);
         }
@@ -585,45 +598,26 @@ export function drawSchemaTree(
       const boxY = Math.round(screenY - (node.h * scale) / 2) + 0.5;
       const boxW = Math.max(2, Math.round(node.w * scale));
       const boxH = Math.max(2, Math.round(node.h * scale));
-      ctx.fillStyle = isSelected
-        ? COLOR.accentSoft
-        : isHovered
-          ? COLOR.panelHover
-          : node.kind === "list"
-            ? "rgba(210,121,74,0.035)"
-            : COLOR.panel;
+      ctx.fillStyle = isSelected ? palette.selected : isHovered ? palette.nodeHover : palette.node;
       ctx.fillRect(boxX, boxY, boxW, boxH);
       ctx.strokeStyle = isSelected
-        ? COLOR.accent
-        : isHovered
-          ? COLOR.lineStrong
-          : showBoxes
-            ? COLOR.structure
-            : COLOR.line;
+        ? palette.selected
+        : isHovered || showBoxes || (chain !== null && chain[id] === 1)
+          ? palette.structure
+          : palette.line;
       ctx.lineWidth = 1;
       ctx.strokeRect(boxX, boxY, boxW, boxH);
-
-      if (isSelected) {
-        ctx.fillStyle = COLOR.accent;
-        ctx.fillRect(boxX, boxY, 2, boxH);
-        ctx.fillRect(boxX, boxY + boxH - 1, boxW, 1);
-      }
 
       // A 3 px square at the left edge marks config (filled) versus state
       // (hollow). It is drawn at every box LOD, not only 1:1.
       const markerX = screenX - (node.w * scale) / 2 + 7;
       if (node.config) {
-        ctx.fillStyle = nodeTint(node.kind);
+        ctx.fillStyle = isSelected ? palette.bg : palette.ink2;
         ctx.fillRect(Math.round(markerX), Math.round(screenY) - 1, 3, 3);
       } else {
-        ctx.strokeStyle = COLOR.ink3;
+        ctx.strokeStyle = isSelected ? palette.bg : palette.ink3;
         ctx.lineWidth = 1;
         ctx.strokeRect(Math.round(markerX) + 0.5, Math.round(screenY) - 0.5, 2, 2);
-      }
-
-      if (node.kind === "list" || node.mandatory) {
-        ctx.fillStyle = node.kind === "list" ? COLOR.accent : COLOR.critical;
-        ctx.fillRect(boxX + 3, boxY + 3, 2, 2);
       }
 
       const drawLabel =
@@ -634,9 +628,9 @@ export function drawSchemaTree(
           stats.labels < LABEL_LIMIT &&
           index % labelStride === 0);
       if (node.hasChildren && node.kind === "list") {
-        ctx.fillStyle = isSelected ? COLOR.accent : COLOR.ink3;
+        ctx.fillStyle = isSelected ? palette.bg : palette.ink3;
         ctx.textAlign = "center";
-        ctx.fillText(node.expanded ? "\u2212" : "+", boxX + boxW - 8, screenY + 0.5);
+        ctx.fillText(node.expanded ? "−" : "+", boxX + boxW - 8, screenY + 0.5);
       }
       if (!drawLabel) {
         continue;
@@ -644,11 +638,17 @@ export function drawSchemaTree(
       stats.labels += 1;
       const textX = screenX - (node.w * scale) / 2 + 14;
       const textY = screenY;
-      ctx.fillStyle = isSelected ? COLOR.ink : nodeTint(node.kind);
+      ctx.fillStyle = isSelected
+        ? palette.bg
+        : node.kind === "choice" || node.kind === "case"
+          ? palette.ink3
+          : node.hasChildren
+            ? palette.ink2
+            : palette.ink;
       ctx.textAlign = "left";
       ctx.fillText(node.labelName, textX, textY + 0.5);
       if (node.labelType.length > 0 && node.w * scale > 150) {
-        ctx.fillStyle = COLOR.ink3;
+        ctx.fillStyle = isSelected ? palette.bg : palette.ink3;
         ctx.textAlign = "right";
         ctx.fillText(
           node.labelType,
@@ -666,6 +666,7 @@ function drawBands(
   width: number,
   height: number,
   layout: TreeLayout,
+  palette: CanvasPalette,
   selected: number | undefined,
   stats: DrawStats,
 ): void {
@@ -678,6 +679,8 @@ function drawBands(
   if (selected !== undefined) {
     selectedDepth = layout.nodes[selected]?.depth ?? -1;
   }
+  ctx.font = FONT_10;
+  ctx.textBaseline = "middle";
   for (let index = 0; index < layout.bands.length; index += 1) {
     const band = layout.bands[index];
     if (band === undefined) {
@@ -690,25 +693,19 @@ function drawBands(
     const isSelected = band.depth === selectedDepth;
     const ratio = layout.maxBandCount === 0 ? 0 : band.count / layout.maxBandCount;
     const barWidth = Math.max(2, Math.round(available * ratio));
-    ctx.fillStyle = isSelected ? COLOR.accent : COLOR.band;
+    ctx.fillStyle = isSelected ? palette.selected : palette.band;
     ctx.fillRect(16, y + 7, barWidth, 8);
-    ctx.fillStyle = isSelected ? COLOR.ink : COLOR.ink2;
-    ctx.font = FONT_10;
+    ctx.fillStyle = isSelected ? palette.ink : palette.ink2;
     ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
     ctx.fillText(layout.bandDepthLabels[index] ?? "", 16, y + 1);
-    ctx.fillStyle = COLOR.ink3;
+    ctx.fillStyle = palette.ink3;
     ctx.textAlign = "right";
     ctx.fillText(layout.bandCountLabels[index] ?? "", 16 + available, y + 1);
   }
-  ctx.fillStyle = COLOR.ink3;
-  ctx.font = FONT_10;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
   stats.bands = layout.bands.length;
   stats.drawn = layout.bands.length;
   stats.lod = "bands";
-  ctx.strokeStyle = COLOR.line;
+  ctx.strokeStyle = palette.line;
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(16, startY + layout.bands.length * rowH + 2.5);

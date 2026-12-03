@@ -1,0 +1,593 @@
+/* gNMI workspace: composer (left) and stream stage (right). */
+
+/* ---- composer ------------------------------------------------------------ */
+
+.ws-gnmi .gnmi-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-4);
+}
+
+.ws-gnmi .gnmi-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.ws-gnmi .gnmi-rpc {
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+
+.ws-gnmi .gnmi-paths {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-gnmi .gnmi-path-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 64px auto;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0;
+}
+
+.ws-gnmi .gnmi-path-row + .gnmi-path-row {
+  border-top: 1px solid var(--line);
+}
+
+.ws-gnmi .gnmi-path-name {
+  font-size: var(--fs-mono);
+  color: var(--ink);
+}
+
+.ws-gnmi .gnmi-path-empty {
+  padding: var(--sp-2) 0;
+  font-size: var(--fs-sm);
+}
+
+.ws-gnmi .gnmi-interval {
+  width: 64px;
+}
+
+.ws-gnmi .gnmi-interval:disabled {
+  color: var(--ink-3);
+}
+
+.ws-gnmi [aria-invalid="true"] {
+  border-color: var(--critical);
+}
+
+.ws-gnmi .gnmi-advanced summary {
+  width: fit-content;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.ws-gnmi .gnmi-advanced summary:hover {
+  color: var(--ink);
+}
+
+.ws-gnmi .gnmi-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0 0 var(--sp-3);
+}
+
+.ws-gnmi .gnmi-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-mono);
+  color: var(--ink-2);
+}
+
+.ws-gnmi .gnmi-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.ws-gnmi .gnmi-run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-mono);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-gnmi .gnmi-run-error {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--critical);
+  overflow-wrap: anywhere;
+}
+
+.ws-gnmi .gnmi-rpc-seg {
+  display: grid;
+  width: 100%;
+}
+
+.ws-gnmi .gnmi-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.ws-gnmi .gnmi-panel[hidden] {
+  display: none;
+}
+
+.ws-gnmi .gnmi-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-2);
+}
+
+.ws-gnmi .field[hidden] {
+  display: none;
+}
+
+.ws-gnmi .gnmi-set-value {
+  min-height: 88px;
+}
+
+.ws-gnmi .gnmi-readout {
+  margin: 0;
+  max-height: 320px;
+  min-height: 96px;
+  overflow: auto;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: var(--fs-mono);
+  line-height: 18px;
+  color: var(--ink);
+  white-space: pre;
+}
+
+.ws-gnmi .gnmi-readout.is-error {
+  color: var(--critical);
+  white-space: pre-wrap;
+}
+
+/* Set verifies less than Validate: the notice keeps the unverifiable rule. */
+.ws-gnmi .gnmi-notice {
+  margin: 0;
+  padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
+  border-left: 2px dashed var(--unverifiable);
+  font-size: var(--fs-sm);
+  line-height: 18px;
+  color: var(--ink-3);
+}
+
+.ws-gnmi .gnmi-set-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+
+.ws-gnmi .gnmi-set-head,
+.ws-gnmi .gnmi-set-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--ink);
+}
+
+.ws-gnmi .gnmi-set-error {
+  color: var(--critical);
+  overflow-wrap: anywhere;
+}
+
+.ws-gnmi .gnmi-set-unverifiable {
+  padding-left: var(--sp-2);
+  border-left: 2px dashed var(--unverifiable);
+  color: var(--unverifiable);
+}
+
+.ws-gnmi .gnmi-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: var(--sp-2);
+  font-size: var(--fs-mono);
+}
+
+.ws-gnmi .gnmi-prev {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.ws-gnmi .gnmi-val {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---- path combobox ---------------------------------------------------------- */
+
+.ws-gnmi .combo {
+  position: relative;
+  min-width: 0;
+}
+
+.ws-gnmi .combo-input {
+  width: 100%;
+}
+
+.ws-gnmi .combo-list {
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sheet);
+}
+
+.ws-gnmi .combo-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--row-h);
+  padding: 0 var(--sp-2);
+  cursor: pointer;
+}
+
+.ws-gnmi .combo-option:hover,
+.ws-gnmi .combo-option[aria-selected="true"] {
+  background: var(--bg-selected);
+}
+
+.ws-gnmi .combo-option[aria-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+
+.ws-gnmi .combo-label {
+  font-size: var(--fs-mono);
+  color: var(--ink);
+}
+
+.ws-gnmi .combo-detail,
+.ws-gnmi .combo-mark {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* ---- stage: clock -------------------------------------------------------------- */
+
+.ws-gnmi .gnmi-clock {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+  min-height: var(--head-h);
+  padding: var(--sp-1) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-gnmi .gnmi-clock-left,
+.ws-gnmi .gnmi-clock-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+}
+
+.ws-gnmi .gnmi-clock-time {
+  font-weight: 600;
+  font-size: var(--fs-md);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-gnmi .gnmi-clock-meta {
+  font-size: var(--fs-mono);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-gnmi .gnmi-clock-right .btn[aria-pressed="true"] {
+  background: var(--bg-selected);
+  color: var(--ink);
+}
+
+/* ---- stage: rail ---------------------------------------------------------------- */
+
+.ws-gnmi .gnmi-rail {
+  position: relative;
+  flex: none;
+  height: 150px;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas-bg);
+  cursor: pointer;
+}
+
+.ws-gnmi .gnmi-rail .canvas-surface {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ws-gnmi .gnmi-close {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+  color: var(--critical);
+  overflow-wrap: anywhere;
+}
+
+.ws-gnmi .gnmi-close[hidden] {
+  display: none;
+}
+
+/* ---- stage: event log ------------------------------------------------------------- */
+
+.ws-gnmi .gnmi-loghead {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: var(--sub-h);
+}
+
+.ws-gnmi .gnmi-log-count {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-gnmi .gnmi-log-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ws-gnmi .gnmi-filter {
+  width: 176px;
+  min-width: 0;
+  height: 24px;
+  font-family: var(--sans);
+  font-size: var(--fs-sm);
+}
+
+.ws-gnmi .gnmi-log-cols,
+.ws-gnmi .event-row {
+  display: grid;
+  grid-template-columns: 56px 104px 84px minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-4) 0 calc(var(--sp-4) - 2px);
+}
+
+.ws-gnmi .gnmi-log-cols {
+  flex: none;
+  height: var(--row-h);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+  border-left: 2px solid transparent;
+}
+
+.ws-gnmi .gnmi-log-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 120px;
+}
+
+.ws-gnmi .gnmi-log-wrap > .gnmi-log-empty {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.ws-gnmi .gnmi-log {
+  position: relative;
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ws-gnmi .gnmi-log-sizer {
+  position: relative;
+}
+
+.ws-gnmi .event-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  border-bottom: 1px solid var(--line);
+  font: 400 var(--fs-mono) / 18px var(--mono);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-gnmi .event-row[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.ws-gnmi .event-row .col-seq,
+.ws-gnmi .event-row .col-time {
+  color: var(--ink-3);
+}
+
+.ws-gnmi .event-row[aria-selected="true"] .col-seq {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ws-gnmi .event-row .col-reason {
+  font-family: var(--sans);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.ws-gnmi .event-row.op-update .col-value,
+.ws-gnmi .event-row.op-delete .col-path {
+  color: var(--ink);
+}
+
+.ws-gnmi .event-row.op-update .col-value {
+  font-weight: 600;
+}
+
+.ws-gnmi .gnmi-op {
+  white-space: nowrap;
+}
+
+.ws-gnmi .op-update .gnmi-op,
+.ws-gnmi .gnmi-op.op-update {
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.ws-gnmi .gnmi-op.op-delete {
+  font-weight: 600;
+  color: var(--critical);
+}
+
+.ws-gnmi .gnmi-op.op-sync {
+  color: var(--ink-3);
+}
+
+.ws-gnmi .gnmi-log-empty {
+  padding: var(--sp-4);
+  font-size: var(--fs-sm);
+}
+
+.ws-gnmi .gnmi-log-empty[hidden] {
+  display: none;
+}
+
+/* ---- stage: delta strip ------------------------------------------------------------ */
+
+.ws-gnmi .gnmi-delta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: 64px;
+  min-width: 0;
+  padding: 0 var(--sp-4);
+  border-top: 1px solid var(--line);
+  background: var(--bg-subtle);
+  font-size: var(--fs-sm);
+}
+
+.ws-gnmi .gnmi-delta-path {
+  font-size: var(--fs-mono);
+  color: var(--ink);
+}
+
+.ws-gnmi .gnmi-delta-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-gnmi .gnmi-delta-line > span {
+  flex: none;
+}
+
+.ws-gnmi .gnmi-delta-line > .gnmi-prev,
+.ws-gnmi .gnmi-delta-line > .gnmi-val {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+
+.ws-gnmi .gnmi-delta-line > .gnmi-delta-meta {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--sans);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* ---- narrow ----------------------------------------------------------------------- */
+
+@media (max-width: 900px) {
+  .ws-gnmi .gnmi-composer {
+    padding: var(--sp-3);
+  }
+
+  .ws-gnmi .gnmi-clock,
+  .ws-gnmi .gnmi-loghead,
+  .ws-gnmi .gnmi-delta {
+    padding-left: var(--sp-3);
+    padding-right: var(--sp-3);
+  }
+}
+
+@media (max-width: 640px) {
+  .ws-gnmi .gnmi-log-cols,
+  .ws-gnmi .event-row {
+    grid-template-columns: 44px 76px minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: var(--sp-2);
+    padding: 0 var(--sp-3) 0 calc(var(--sp-3) - 2px);
+  }
+
+  .ws-gnmi .col-time,
+  .ws-gnmi .col-previous,
+  .ws-gnmi .col-reason {
+    display: none;
+  }
+
+  .ws-gnmi .gnmi-log-tools {
+    flex: 1;
+  }
+
+  .ws-gnmi .gnmi-filter {
+    flex: 1;
+    width: auto;
+  }
+
+  .ws-gnmi .gnmi-path-row {
+    grid-template-columns: minmax(0, 1fr) 64px auto;
+  }
+
+  .ws-gnmi .gnmi-path-name {
+    grid-column: 1 / -1;
+  }
+}

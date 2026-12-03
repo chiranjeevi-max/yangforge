@@ -1,7 +1,9 @@
 # ![YangForge — SONiC configuration workbench](docs/images/yangforge-hero.png)
 
-[![Rust 1.99.0][rust-badge]](rust-toolchain.toml) [![Node.js 22.18 or newer][node-badge]](#quick-start) [![PRs welcome][prs-badge]](#build-and-test)
+[![CI][ci-badge]](https://github.com/chiranjeevi-max/yangforge/actions/workflows/ci.yml) [![Rust 1.99.0][rust-badge]](rust-toolchain.toml) [![Node.js 22.18 or newer][node-badge]](#quick-start) [![Apache-2.0][license-badge]](LICENSE) [![PRs welcome][prs-badge]](#build-and-test)
 
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/chiranjeevi-max/yangforge/ci.yml?branch=main&label=CI&labelColor=30363d&style=flat
+[license-badge]: https://img.shields.io/badge/License-Apache--2.0-42515c?labelColor=30363d&style=flat
 [rust-badge]: https://img.shields.io/badge/Rust-1.99.0-42515c?labelColor=30363d&style=flat
 [node-badge]: https://img.shields.io/badge/Node.js-22.18%2B-42515c?labelColor=30363d&style=flat
 [prs-badge]: https://img.shields.io/badge/PRs-welcome-944d35?labelColor=30363d&style=flat
@@ -16,9 +18,31 @@ It shows the value and constraint behind a validation finding and orders
 changes between snapshots by dependency. Its gNMI simulator lets you inspect
 data and replay telemetry on a manual clock.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/validate-dark.webp">
+  <img src="docs/images/validate-light.webp" width="1440" alt="Validate workspace with the Ethernet1 mtu range_violation selected: actual value 99999, allowed range 1..9216, schema node, and the highlighted source line">
+</picture>
+
+Everything runs on your machine. YangForge reads YANG modules and
+`config_db` snapshots from disk, serves the workbench on loopback, and
+simulates gNMI over an in-memory datastore. It never contacts a switch, opens
+a gRPC session, or writes a device configuration. The
+[scope](ARCHITECTURE.md#1-scope) lists what it deliberately leaves out.
+
 ## Quick start
 
-From a checkout with Rust 1.99.0 and Node.js 22.18 or newer, run
+With Docker, run
+
+```bash
+docker compose -f docker/compose.yaml up --build
+```
+
+and open [localhost:4400](http://127.0.0.1:4400/). The image builds the web
+app, compiles the vendored SONiC and IETF modules, and publishes the server
+on loopback only, with a read-only root and every capability dropped.
+
+To build from a checkout with Rust 1.99.0 and Node.js 22.18 or newer, which
+also loads the OpenConfig modules, run
 
 ```bash
 bash scripts/serve-built.sh \
@@ -27,33 +51,38 @@ bash scripts/serve-built.sh \
 
 Open [localhost:4400](http://127.0.0.1:4400/). The script builds the web app
 and starts the Rust server on loopback with the vendored SONiC, IETF, and
-OpenConfig modules and the `clean.json` snapshot.
+OpenConfig modules and the `clean.json` snapshot. The workbench opens on
+**Validate**; the top bar switches between Light and Dark, `Cmd/Ctrl+K`
+opens the command palette, and `?` lists the keyboard shortcuts.
 
 The compiler resolves imports and submodules, expands groupings and augments,
-and follows leafrefs. The **modules** view shows each module’s source,
-revision, license, and compile diagnostics.
+and follows leafrefs. The **Modules & Features** sheet (the `sonic · N modules`
+button in the top bar, or `g m`) lists each module’s revision, its
+`if-feature` toggles, and compile diagnostics; **Recompile** applies the
+feature edits.
 
-In **schema**, select `sonic-port` and enter `/port:sonic-port/PORT/PORT_LIST/mtu`
-in the path field. Press `Enter` to select the leaf shown below.
+In **Schema**, enter `/port:sonic-port/PORT/PORT_LIST/mtu` in the path field
+and press `Enter` to open the leaf’s spec shown below.
 
-[![Schema canvas filtered to sonic-port, with the selected mtu leaf and its declared range in the inspector](docs/images/schema-inspector.webp)](docs/images/schema-inspector.webp?raw=true)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/schema-dark.webp">
+  <img src="docs/images/schema-light.webp" width="1440" alt="Schema workspace with the sonic-port mtu leaf selected in the tree and its spec showing base type uint16 and range 1..9216">
+</picture>
 
 *The selected `mtu` leaf shows its type, range, and source in the model.*
 
 ## Follow a validation finding
 
-Open **validate**, choose `config_db/faults.json`, and select the
-`range_violation` at `/PORT/Ethernet1/mtu`. The inspector shows `99999` beside
-the allowed range `1..9216` and the line from the supplied JSON. Select
-**open in schema** to inspect the `uint16` leaf that defines the range.
-
-[![Validation inspector comparing Ethernet1 MTU 99999 with its allowed range of 1 through 9216 and showing the source JSON](docs/images/validation-finding.webp)](docs/images/validation-finding.webp?raw=true)
-
-*The finding pairs the JSON pointer and source excerpt with the range that failed.*
+On **Validate**, choose `config_db/faults.json`, select **Validate**, and pick
+the `range_violation` at `/PORT/Ethernet1/mtu`. The stage shows `99999` under
+ACTUAL VALUE beside the ALLOWED CONSTRAINT `1..9216` and highlights the line
+from the supplied JSON, as in the screenshot at the top. Select
+**Open in Schema →** to inspect the `uint16` leaf that defines the range.
+**Paste / Drop JSON** validates a snapshot you supply instead of a fixture.
 
 Validation reports unsupported checks as `unverifiable` and names unmapped
-tables and unknown fields. **strict** promotes unmapped tables and unknown
-fields to errors. To run the same snapshot from the CLI, use
+tables and unknown fields; it never counts them as passed or failed.
+**Strict** promotes unmapped tables and unknown fields to errors. To run the same snapshot from the CLI, use
 
 ```bash
 cargo run --locked -q -p yangforge-cli -- validate \
@@ -71,6 +100,11 @@ Open the command palette with `Cmd/Ctrl+K`, type
 port and VLAN before the `VLAN_MEMBER` row that references them. Each
 dependency has a reason you can inspect in the workbench.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.webp">
+  <img src="docs/images/diff-light.webp" width="1440" alt="Diff workspace planning create-target before to after: VLAN_MEMBER Vlan100|Ethernet0 selected, ordered after the PORT and VLAN rows it references">
+</picture>
+
 ```bash
 cargo run --locked -q -p yangforge-cli -- diff \
   --schema fixtures/yang/real \
@@ -86,9 +120,17 @@ a port deletion.
 
 ## Replay telemetry
 
-Run **start telemetry port-mtu** from the palette, then select **+10s**.
-The manual clock produces one-second samples you can inspect by timestamp
-and value. Schema-aware completion supplies module paths and list keys.
+Open **gNMI**, select **Start**, then select **+10s**. The manual clock
+produces one-second samples you can inspect by timestamp and value on the
+stream rail and in the event log. Schema-aware completion supplies module
+paths and list keys, and a subscription can hold up to 256 paths. The
+**Get** and **Set** tabs send one-off requests; Set checks types, keys, and
+mandatory leaves only, so run Validate for full verification.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/gnmi-dark.webp">
+  <img src="docs/images/gnmi-light.webp" width="1440" alt="gNMI workspace streaming SAMPLE updates for Ethernet0 mtu: the stream rail, the event log, and the previous-to-current delta for the selected event">
+</picture>
 
 The simulator accepts gNMI-shaped Get, Set, and Subscribe requests over HTTP.
 Subscriptions deliver Server-Sent Events. Set applies its writes together to
@@ -143,6 +185,8 @@ fixture, web, and Docker Compose checks.
 - [Architecture](ARCHITECTURE.md) covers the HTTP API, CLI, and supported
   language subsets.
 - [Design](DESIGN.md) records the mark and workbench interaction rules.
+- [Roadmap](ROADMAP.md) lists planned work, from model coverage to device
+  sessions and configuration writes.
 - [Fixture provenance](fixtures/yang/PROVENANCE.md) lists pinned sources,
   upstream terms, and checksums.
 

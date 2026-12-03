@@ -12,8 +12,10 @@ export const STORAGE_KEYS = {
   mute: "yangforge.mute",
   validateFixture: "yangforge.v1.validate-fixture",
   diffPair: "yangforge.v1.diff-pair",
-  telemetryPath: "yangforge.v1.telemetry-path",
-  telemetryMode: "yangforge.v1.telemetry-mode",
+  gnmiPaths: "yangforge.v1.gnmi-paths",
+  theme: "yangforge.v1.theme",
+  schemaMode: "yangforge.v1.schema-mode",
+  split: "yangforge.v1.split.",
 } as const;
 
 interface Envelope {
@@ -63,16 +65,19 @@ export function writeStored(key: string, value: unknown): void {
   }
 }
 
-/** The mute key is a bare JSON boolean, as the architecture fixes it. */
+/**
+ * The mute key is a bare JSON boolean, as the architecture fixes it. Interface
+ * audio is opt-in: anything but an explicit `false` reads as muted.
+ */
 export function readMuted(): boolean {
   const raw = readRaw(STORAGE_KEYS.mute);
   if (raw === null) {
-    return false;
+    return true;
   }
   try {
-    return JSON.parse(raw) === true;
+    return JSON.parse(raw) !== false;
   } catch {
-    return false;
+    return true;
   }
 }
 

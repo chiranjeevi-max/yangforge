@@ -190,13 +190,28 @@ fn findings_inner(
             class
                 .as_ref()
                 .is_none_or(|value| finding.class.as_str() == value)
-                && severity
-                    .as_ref()
-                    .is_none_or(|value| finding.severity.as_str() == value)
+                && severity.as_ref().is_none_or(|value| {
+                    let effective = if finding.class.is_unverifiable() {
+                        "unverifiable"
+                    } else {
+                        finding.severity.as_str()
+                    };
+                    effective == value
+                })
                 && table.as_ref().is_none_or(|value| finding.table == *value)
         })
         .collect();
     let retained_total = filtered.len();
+    let unverifiable_hidden = run
+        .report
+        .findings
+        .iter()
+        .filter(|finding| finding.class.is_unverifiable())
+        .count()
+        - filtered
+            .iter()
+            .filter(|finding| finding.class.is_unverifiable())
+            .count();
     let exact_total = if table.is_some() {
         None
     } else {
@@ -232,6 +247,7 @@ fn findings_inner(
         "total": total,
         "total_exact": exact_total.is_some(),
         "retained_matching": retained_total,
+        "unverifiable_hidden": unverifiable_hidden,
         "by_class": run.report.by_class,
         "offset": offset,
         "limit": limit,

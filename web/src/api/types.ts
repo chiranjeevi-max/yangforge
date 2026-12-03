@@ -4,7 +4,11 @@
  * not read is deliberately absent rather than typed as `unknown`.
  */
 
-export type ViewId = "schema" | "validate" | "diff" | "telemetry" | "modules";
+/** The four workspaces behind the top-bar tabs. */
+export type WorkspaceId = "validate" | "schema" | "diff" | "gnmi";
+
+/** Every hash route: a workspace, or the Modules sheet over one. */
+export type ViewId = WorkspaceId | "modules";
 
 export type Severity = "error" | "warning" | "info" | "unverifiable";
 
@@ -321,6 +325,7 @@ export interface FindingsPage {
   total: number;
   total_exact: boolean;
   retained_matching: number;
+  unverifiable_hidden: number;
   by_class: Record<string, number>;
   offset: number;
   limit: number;
@@ -455,6 +460,10 @@ export interface SetChange {
   previous: unknown;
   value: unknown;
 }
+
+export type GetDataType = "ALL" | "CONFIG" | "STATE";
+
+export type SetOp = "update" | "replace" | "delete";
 
 export interface SetResponse {
   applied: boolean;
