@@ -348,20 +348,11 @@ export function createValidateView(ctx: ViewContext): View {
     return row;
   }
 
-  function hiddenUnverifiable(state: AppState, data: ValidateData): number {
-    const filter = state.validateFilter;
-    const total = data.page.summary.unverifiable;
-    const onPage = data.findings.some((finding) => finding.severity === "unverifiable");
-    let hidden = 0;
-    if (filter.severity !== null && filter.severity !== "unverifiable") {
-      hidden = total;
-    } else if (filter.class !== null && !onPage) {
-      hidden = total;
-    }
-    if (hidden === 0) {
-      hidden = data.findings.filter((f) => f.severity === "unverifiable" && !matchesText(f, textFilter)).length;
-    }
-    return hidden;
+  function hiddenUnverifiable(data: ValidateData): number {
+    return (
+      data.page.unverifiable_hidden +
+      data.findings.filter((f) => f.severity === "unverifiable" && !matchesText(f, textFilter)).length
+    );
   }
 
   function renderQueue(state: AppState): void {
@@ -432,7 +423,7 @@ export function createValidateView(ctx: ViewContext): View {
       coverageBody.append(el("dt", { text: term }), el("dd", { class: "mono", text: value }));
     }
 
-    const hidden = hiddenUnverifiableNotice(hiddenUnverifiable(state, data));
+    const hidden = hiddenUnverifiableNotice(hiddenUnverifiable(data));
     if (hidden !== null) {
       notices.append(hidden);
     }
@@ -455,7 +446,7 @@ export function createValidateView(ctx: ViewContext): View {
         ? "0 of 0"
         : `${formatCount(offset + 1)}–${formatCount(offset + page.returned)} of ${formatCount(page.total)}`;
     prev.disabled = offset <= 0;
-    next.disabled = offset + FINDINGS_PAGE >= page.total;
+    next.disabled = offset + FINDINGS_PAGE >= page.retained_matching;
   }
 
   function readout(label: string, value: string, extra = ""): HTMLElement {

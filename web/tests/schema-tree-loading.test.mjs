@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createActions } from "../src/app/actions.ts";
+import { createActions, declaredFeatures } from "../src/app/actions.ts";
 import { createStore } from "../src/store/store.ts";
 import { intervals } from "../src/views/schema-view.ts";
 
@@ -133,9 +133,17 @@ test("a tree reload aborts branch loads and drops rows from the previous schema"
 
 test("a pasted module compiles with only its own enabled features", async () => {
   const h = harness();
-  h.store.dispatch({ type: "features/draft", draft: new Set(["other:fast", "example:local"]) });
-  await h.actions.compileInline("example@2024-01-01.yang", "module example {}");
+  h.store.dispatch({ type: "features/draft", draft: new Set(["other:fast", "example:local", "example:gone"]) });
+  await h.actions.compileInline(
+    "example@2024-01-01.yang",
+    "module example {\n  // feature gone;\n  feature local { description \"x\"; }\n  leaf a { if-feature gone; type string; }\n}",
+  );
   assert.deepEqual(h.api.compiled.features, ["example:local"]);
+});
+
+test("declared features ignore comments and if-feature references", () => {
+  const source = "/* feature a; */ feature b; feature c {\n} if-feature d; // feature e;";
+  assert.deepEqual([...declaredFeatures(source)].sort(), ["b", "c"]);
 });
 
 test("decimal64 ranges print in decimal, not as scaled integers", () => {

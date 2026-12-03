@@ -306,6 +306,7 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(body["total"], json!(22));
     assert_eq!(body["findings"].as_array().map(Vec::len), Some(5));
     assert_eq!(body["findings_total"], json!(41));
+    assert_eq!(body["unverifiable_hidden"], json!(17));
 
     let (status, _, body) = get(
         &test.app,
@@ -315,6 +316,7 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"], json!(17));
     assert_eq!(body["retained_matching"], json!(17));
+    assert_eq!(body["unverifiable_hidden"], json!(0));
     let page = body["findings"].as_array().expect("findings");
     assert_eq!(page.len(), 2);
     assert!(
@@ -330,6 +332,14 @@ async fn validation_reports_exact_counts_and_pages_findings() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"], json!(0));
     assert_eq!(body["returned"], json!(0));
+
+    let (status, _, body) = get(
+        &test.app,
+        &format!("/api/config/runs/{run}/findings?table=NO_SUCH_TABLE"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["unverifiable_hidden"], json!(17));
 
     let (status, _, body) = post(
         &test.app,

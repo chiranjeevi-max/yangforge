@@ -249,9 +249,12 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
   });
   close.addEventListener("click", onClose);
   paste.addEventListener("click", () => {
+    const pending = pendingFeatureCount(store.getState());
     openPasteDialog({
       title: "Compile a .yang module",
-      note: "Compiling a pasted module REPLACES the compiled module set: the schema becomes this module alone (its imports are not resolved from the vendored set), compiled with the current feature selection. This sheet cannot restore the previous set afterwards.",
+      note: `Compiling a pasted module REPLACES the compiled module set: the schema becomes this module alone (its imports are not resolved from the vendored set), compiled with the features it declares that are currently selected. This sheet cannot restore the previous set afterwards.${
+        pending > 0 ? ` ${plural(pending, "pending feature edit", "pending feature edits")} will be discarded.` : ""
+      }`,
       fields: [{ label: "YANG source", placeholder: "module example { … }" }],
       submitLabel: "Compile",
       accept: ".yang",

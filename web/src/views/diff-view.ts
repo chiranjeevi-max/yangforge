@@ -709,6 +709,7 @@ export function createDiffView(ctx: ViewContext): View {
     if (diffChanged) {
       renderedDiff = state.diff;
       summary.close();
+      more.close();
       graph =
         state.diff.status === "ready" && state.diff.data.plan !== null && state.diff.data.blocked === null
           ? buildGraph(state.diff.data.plan)

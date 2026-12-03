@@ -491,6 +491,7 @@ export interface PasteOptions {
 interface FileRead {
   token: number;
   state: "idle" | "loading" | "failed";
+  message: string;
 }
 
 /**
@@ -513,8 +514,17 @@ export function openPasteDialog(options: PasteOptions): void {
   const areas: HTMLTextAreaElement[] = [];
   // Per field: a token that a newer edit or upload bumps, and the latest read's state.
   const reads: FileRead[] = [];
+  // A read that succeeds or is overwritten by an edit drops its error, unless another field still failed.
+  const settle = (read: FileRead): void => {
+    const shown = read.message !== "" && error.textContent === read.message;
+    read.state = "idle";
+    read.message = "";
+    if (shown) {
+      error.textContent = reads.find((other) => other.state === "failed")?.message ?? "";
+    }
+  };
   for (const field of options.fields) {
-    const read: FileRead = { token: 0, state: "idle" };
+    const read: FileRead = { token: 0, state: "idle", message: "" };
     reads.push(read);
     sequence += 1;
     const areaId = `paste-${String(sequence)}`;
@@ -543,7 +553,7 @@ export function openPasteDialog(options: PasteOptions): void {
           if (token !== read.token) {
             return;
           }
-          read.state = "idle";
+          settle(read);
           area.value = text;
           if (nameInput !== null && nameInput.value.trim().length === 0) {
             nameInput.value = file.name;
@@ -554,13 +564,14 @@ export function openPasteDialog(options: PasteOptions): void {
             return;
           }
           read.state = "failed";
-          error.textContent = `could not read ${file.name}; pick another file or paste the text`;
+          read.message = `could not read ${file.name}; pick another file or paste the text`;
+          error.textContent = read.message;
         },
       );
     };
     area.addEventListener("input", () => {
       read.token += 1;
-      read.state = "idle";
+      settle(read);
     });
     pick.addEventListener("click", () => {
       picker.click();

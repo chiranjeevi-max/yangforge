@@ -433,8 +433,8 @@ export function createSchemaView(ctx: ViewContext): View {
     if (node === undefined) {
       return;
     }
-    if (node.hasChildren && world.x - (node.x - node.w / 2) > node.w - 24) {
-      setOpen(node, !node.expanded);
+    if (expandable(node) && world.x - (node.x - node.w / 2) > node.w - 24) {
+      setOpen(node, !store.getState().treeExpanded.has(node.path));
     } else {
       actions.selectNode(node.path);
     }

@@ -571,8 +571,9 @@ export function createActions(deps: ActionDeps): AppActions {
     // The paste replaces the module set, so only its own features still
     // resolve. The compiler requires the file stem to name the module.
     const module = name.replace(/\.yang$/, "").split("@")[0] ?? "";
+    const declared = declaredFeatures(source);
     const features = [...effectiveFeatures(store.getState())]
-      .filter((feature) => feature.startsWith(`${module}:`))
+      .filter((feature) => feature.startsWith(`${module}:`) && declared.has(feature.slice(module.length + 1)))
       .sort();
     dispatch({ type: "compile/busy", busy: true });
     status(`compiling ${name}`);
@@ -1006,4 +1007,10 @@ export function createActions(deps: ActionDeps): AppActions {
       status(text);
     },
   };
+}
+
+/** Feature names a YANG source declares with a `feature` statement, ignoring comments. */
+export function declaredFeatures(source: string): Set<string> {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  return new Set(Array.from(code.matchAll(/(?<![\w-])feature\s+([A-Za-z_][\w.-]*)\s*[;{]/g), (match) => match[1] ?? ""));
 }

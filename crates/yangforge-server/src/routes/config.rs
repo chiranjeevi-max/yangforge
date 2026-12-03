@@ -202,6 +202,16 @@ fn findings_inner(
         })
         .collect();
     let retained_total = filtered.len();
+    let unverifiable_hidden = run
+        .report
+        .findings
+        .iter()
+        .filter(|finding| finding.class.is_unverifiable())
+        .count()
+        - filtered
+            .iter()
+            .filter(|finding| finding.class.is_unverifiable())
+            .count();
     let exact_total = if table.is_some() {
         None
     } else {
@@ -237,6 +247,7 @@ fn findings_inner(
         "total": total,
         "total_exact": exact_total.is_some(),
         "retained_matching": retained_total,
+        "unverifiable_hidden": unverifiable_hidden,
         "by_class": run.report.by_class,
         "offset": offset,
         "limit": limit,

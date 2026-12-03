@@ -325,6 +325,7 @@ export interface FindingsPage {
   total: number;
   total_exact: boolean;
   retained_matching: number;
+  unverifiable_hidden: number;
   by_class: Record<string, number>;
   offset: number;
   limit: number;

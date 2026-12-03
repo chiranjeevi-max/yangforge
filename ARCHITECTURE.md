@@ -304,7 +304,7 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/api/schema/node?path=` | one node: restrictions, leafref target, must/when support, description |
 | GET | `/api/schema/search?q=&limit=` | ranked path completions for the editor |
 | POST | `/api/config/validate` | `{snapshot: path\|inline, strict?}`; run id, summary, coverage; findings paged through the run route |
-| GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts; `severity=unverifiable` selects the unverifiable classes before paging, and `total` counts the filtered rows |
+| GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts; `severity=unverifiable` selects the unverifiable classes before paging, and `total` counts the filtered rows; `unverifiable_hidden` counts the retained unverifiable findings the filters exclude |
 | POST | `/api/config/import` | config_db to canonical instance JSON with row provenance |
 | POST | `/api/config/export` | canonical tree to config_db; canonical key and field order |
 | POST | `/api/diff` | `{before, after}`; plan id, status, ops, edges, counts |
