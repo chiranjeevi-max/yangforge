@@ -164,8 +164,9 @@ and DELETE route with its request and response details.
 
 ## Build and test
 
-PRs are welcome. For parser or validation fixes, a small YANG module or
-`config_db` fixture helps reviewers reproduce the issue.
+PRs are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the
+checks a change must pass, and the workbench rules. Report security issues
+privately as described in [SECURITY.md](SECURITY.md).
 
 ```bash
 cargo test --locked --workspace
@@ -185,6 +186,7 @@ fixture, web, and Docker Compose checks.
 - [Architecture](ARCHITECTURE.md) covers the HTTP API, CLI, and supported
   language subsets.
 - [Design](DESIGN.md) records the mark and workbench interaction rules.
+- [Changelog](CHANGELOG.md) records what changed in each release.
 - [Roadmap](ROADMAP.md) lists planned work, from model coverage to device
   sessions and configuration writes.
 - [Fixture provenance](fixtures/yang/PROVENANCE.md) lists pinned sources,
