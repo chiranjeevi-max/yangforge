@@ -43,6 +43,6 @@ of tokens (`web/src/styles/tokens.css`).
 - Motion animates only transform, opacity, and colour, for 100–150 ms.
   Interface audio is off by default and is toggled from the command palette.
 
-The [README walkthrough](README.md) shows the schema and findings with the
-steps to open each view. The [frontend architecture](ARCHITECTURE.md#10-frontend)
+The [README walkthrough](README.md) shows each workspace in the reader’s
+Light or Dark theme, with the steps to open it. The [frontend architecture](ARCHITECTURE.md#10-frontend)
 records the canvas, outline, and layout behavior.
