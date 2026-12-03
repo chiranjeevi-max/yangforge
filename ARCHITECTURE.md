@@ -304,7 +304,7 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/api/schema/node?path=` | one node: restrictions, leafref target, must/when support, description |
 | GET | `/api/schema/search?q=&limit=` | ranked path completions for the editor |
 | POST | `/api/config/validate` | `{snapshot: path\|inline, strict?}`; run id, summary, coverage; findings paged through the run route |
-| GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts |
+| GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts; `severity=unverifiable` selects the unverifiable classes before paging, and `total` counts the filtered rows |
 | POST | `/api/config/import` | config_db to canonical instance JSON with row provenance |
 | POST | `/api/config/export` | canonical tree to config_db; canonical key and field order |
 | POST | `/api/diff` | `{before, after}`; plan id, status, ops, edges, counts |
@@ -315,7 +315,7 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/api/gnmi/subscribe/{id}/events` | SSE, `text/event-stream`, no compression |
 | DELETE | `/api/gnmi/subscribe/{id}` | cancel; idempotent |
 | POST | `/api/gnmi/clock` | advance the simulated clock when `--clock-manual` |
-| GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown` | attachment, 2,000-row cap with total/exported/truncated |
+| GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown&plan_id=` | attachment, 2,000-row cap with total/exported/truncated; `plan_id` exports that plan, or 404 once it is evicted, and its absence exports the latest |
 | GET | `/`, `/assets/*` | Vite production build from `web/dist` |
 
 A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
