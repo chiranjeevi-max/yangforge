@@ -1,0 +1,467 @@
+/* Schema workspace: pyang tree, spec stage, canvas graph. */
+
+/* ---- header ------------------------------------------------------------ */
+
+.ws-schema .ws-head-left {
+  flex: 1;
+}
+
+.ws-schema .schema-combo {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
+}
+
+.ws-schema .schema-search {
+  height: var(--control-h);
+}
+
+.ws-schema .path-input[aria-invalid="true"] {
+  color: var(--critical);
+}
+
+.ws-schema .path-pop {
+  position: absolute;
+  top: calc(100% + var(--sp-1));
+  left: 0;
+  right: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px var(--bg-overlay);
+}
+
+.ws-schema .path-options {
+  max-height: 320px;
+  margin: 0;
+  padding: var(--sp-1) 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.ws-schema .path-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-height: var(--row-h);
+  padding: 0 var(--sp-3);
+  border-left: 2px solid transparent;
+  cursor: pointer;
+}
+
+.ws-schema .path-option:hover {
+  background: var(--bg-muted);
+}
+
+.ws-schema .path-option[aria-selected="true"] {
+  background: var(--bg-muted);
+  border-left-color: var(--ink);
+}
+
+.ws-schema .path-option-label {
+  min-width: 0;
+  font-size: var(--fs-mono);
+  color: var(--ink);
+}
+
+.ws-schema .path-option-detail {
+  flex: none;
+  max-width: 45%;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.ws-schema .path-pop-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding: var(--sp-1) var(--sp-3);
+  border-top: 1px solid var(--line);
+  background: var(--bg-subtle);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* ---- tree -------------------------------------------------------------- */
+
+.ws-schema .tree-bulk {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.ws-schema .tree-bulk .btn-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.ws-schema .tree-state {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ws-schema .tree-note {
+  padding: var(--sp-4);
+  color: var(--ink-3);
+}
+
+.ws-schema .tree-mirror {
+  padding: var(--sp-1) 0;
+}
+
+.ws-schema .tree-mirror-inner {
+  position: relative;
+}
+
+.ws-schema .tree-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--row-h);
+  padding: 0 var(--sp-4) 0 calc(var(--sp-3) + var(--depth, 0) * 16px);
+  font: 400 var(--fs-mono) / 18px var(--mono);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.ws-schema .tree-row[aria-selected="true"] .tree-name {
+  font-weight: 600;
+}
+
+.ws-schema .tree-row[aria-selected="true"] .tree-type {
+  color: var(--ink-2);
+}
+
+.ws-schema .tree-twisty {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  color: var(--ink-3);
+}
+
+.ws-schema .tree-name {
+  min-width: 0;
+}
+
+.ws-schema .tree-flag {
+  flex: none;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.ws-schema .tree-flag-key {
+  font-family: var(--sans);
+  font-style: italic;
+}
+
+.ws-schema .tree-type {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: var(--sp-3);
+  color: var(--ink-3);
+}
+
+/* ---- stage ------------------------------------------------------------- */
+
+.ws-schema .schema-stage {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.ws-schema .schema-stage[data-mode="spec"] .schema-canvas-wrap,
+.ws-schema .schema-stage[data-mode="graph"] .schema-spec {
+  display: none;
+}
+
+.ws-schema .schema-stage[data-mode="split"] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.ws-schema .schema-stage[data-mode="split"] .schema-spec {
+  border-right: 1px solid var(--line);
+}
+
+/* ---- spec -------------------------------------------------------------- */
+
+.ws-schema .schema-spec {
+  min-width: 0;
+  padding: var(--sp-6) var(--sp-8);
+}
+
+.ws-schema .spec {
+  display: flex;
+  flex-direction: column;
+  max-width: 760px;
+  min-width: 0;
+}
+
+.ws-schema .spec-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+}
+
+.ws-schema .spec-crumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  font-size: var(--fs-mono);
+  color: var(--ink-3);
+}
+
+.ws-schema .spec-crumb-link {
+  font: inherit;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.ws-schema .spec-crumb-link:hover {
+  color: var(--ink);
+}
+
+.ws-schema .spec-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+  margin-top: var(--sp-3);
+}
+
+.ws-schema .spec-name {
+  font: 600 var(--fs-hero) / 22px var(--mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.ws-schema .spec-meta {
+  font-size: var(--fs-mono);
+  color: var(--ink-3);
+}
+
+.ws-schema .spec-module {
+  margin-top: var(--sp-2);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ws-schema .spec-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin-top: var(--sp-6);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+
+.ws-schema .spec-paths {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+}
+
+.ws-schema .spec-path {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--sp-4);
+}
+
+.ws-schema .spec-path dd {
+  margin: 0;
+  font-size: var(--fs-mono);
+  color: var(--ink);
+}
+
+/* The dd wraps the value and its Copy action; both stay grid items. */
+.ws-schema .spec-path .spec-path-value {
+  display: contents;
+}
+
+.ws-schema .spec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--sp-4);
+  margin: 0;
+}
+
+.ws-schema .spec-fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.ws-schema .spec-fact-label {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.ws-schema .spec-fact-value {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.ws-schema .spec-constraints {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ws-schema .spec-constraint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.ws-schema .spec-constraint.unverifiable-rule {
+  padding-top: var(--sp-1);
+  padding-bottom: var(--sp-1);
+}
+
+.ws-schema .spec-constraint-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.ws-schema .spec-code {
+  font-size: var(--fs-mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.ws-schema .spec-reason,
+.ws-schema .spec-empty,
+.ws-schema .spec-loading {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+.ws-schema .schema-error .empty-copy {
+  overflow-wrap: anywhere;
+}
+
+/* ---- canvas ------------------------------------------------------------ */
+
+.ws-schema .schema-canvas-wrap {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas-bg);
+}
+
+.ws-schema .canvas-surface-host {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.ws-schema .canvas-surface-host:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.ws-schema .canvas-surface {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ws-schema .canvas-hud {
+  position: absolute;
+  left: var(--sp-3);
+  bottom: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
+.ws-schema .canvas-fit {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+/* ---- narrow ------------------------------------------------------------ */
+
+@media (max-width: 900px) {
+  .ws-schema .ws-head-left {
+    flex-basis: 100%;
+  }
+
+  .ws-schema .schema-combo {
+    max-width: none;
+  }
+
+  .ws-schema .schema-stage,
+  .ws-schema .schema-stage[data-mode="split"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+    overflow: auto;
+  }
+
+  .ws-schema .schema-stage[data-mode="split"] .schema-spec {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .ws-schema .schema-spec {
+    padding: var(--sp-4);
+    overflow: visible;
+  }
+
+  .ws-schema .schema-canvas-wrap {
+    min-height: 320px;
+  }
+}
+
+@media (max-width: 480px) {
+  .ws-schema .spec-path {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .ws-schema .spec-path dt {
+    grid-column: 1 / -1;
+  }
+
+  .ws-schema .ws-head-right {
+    flex-wrap: wrap;
+  }
+
+  .ws-schema .ws-head-right .select {
+    flex: 1 1 120px;
+  }
+}
