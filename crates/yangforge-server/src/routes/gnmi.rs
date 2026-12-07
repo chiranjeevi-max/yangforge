@@ -6,23 +6,19 @@ use crate::state::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use yangforge_core::gnmi::{
-    Encoding, GnmiPath, ReadType, Rendered, SetError, SetRequest, SetUpdate, SetValue, StoreValue,
-    apply as gnmi_apply, get as gnmi_get, parse_path,
+    Encoding, ReadType, Rendered, SetError, StoreValue, apply as gnmi_apply, get as gnmi_get,
 };
 
 /// `POST /api/gnmi/get`.
-pub async fn get(State(state): State<AppState>, body: JsonBody) -> Response {
-    match get_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn get(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
+    get_inner(state, body.0).await.map(Json)
 }
 
 async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let paths = parse_paths(body.get("path"), "path")?;
+    let paths = crate::gnmi_request::parse_paths(body.get("path"), "path")?;
     let read_type = match body.get("type").and_then(Value::as_str) {
         None => ReadType::All,
         Some(text) => ReadType::parse(text)
@@ -105,40 +101,34 @@ fn get_error(error: yangforge_core::gnmi::GetError) -> ApiError {
 }
 
 /// `POST /api/gnmi/set`.
-pub async fn set(State(state): State<AppState>, body: JsonBody) -> Response {
-    match set_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn set(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
+    set_inner(state, body.0).await.map(Json)
 }
 
 async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let request = SetRequest {
-        delete: parse_paths(body.get("delete"), "delete")?,
-        replace: parse_updates(body.get("replace"), "replace")?,
-        update: parse_updates(body.get("update"), "update")?,
-    };
-    if request.delete.is_empty() && request.replace.is_empty() && request.update.is_empty() {
-        return Err(ApiError::invalid("Set has no delete, replace, or update"));
-    }
+    let request = crate::gnmi_request::parse_set_request(&body)?;
     let guard = state
         .inner
         .set_lock
         .try_lock()
         .map_err(|_| AppState::set_busy())?;
     let snapshot = state.snapshot();
-    let (candidate, outcome) = gnmi_apply(
-        &snapshot.generation.compiled.schema,
-        &snapshot.datastore,
-        &request,
-    )
-    .map_err(set_error)?;
+    let schema_id = snapshot.generation.id;
+    let generation = Arc::clone(&snapshot.generation);
+    let datastore = Arc::clone(&snapshot.datastore);
+    let request_for_apply = request.clone();
+    let applied = tokio::task::spawn_blocking(move || {
+        gnmi_apply(&generation.compiled.schema, &datastore, &request_for_apply)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("Set task failed: {error}")))?;
+    let (candidate, outcome) = applied.map_err(set_error)?;
     state.install_datastore(candidate);
     crate::routes::stream::notify_change(&state, &outcome.changes);
     drop(guard);
     Ok(json!({
         "transport": "sse-sim",
-        "schema_id": snapshot.generation.id,
+        "schema_id": schema_id,
         "applied": true,
         "noop": outcome.noop,
         "changes": outcome.changes.iter().map(|change| json!({
@@ -188,85 +178,9 @@ fn set_error(error: SetError) -> ApiError {
     }))
 }
 
-fn parse_paths(value: Option<&Value>, field: &str) -> Result<Vec<GnmiPath>, ApiError> {
-    let mut out = Vec::new();
-    match value {
-        None | Some(Value::Null) => {}
-        Some(Value::String(text)) => out.push(parse_one_at(text, &format!("/{field}"))?),
-        Some(Value::Array(items)) => {
-            for (index, item) in items.iter().enumerate() {
-                let Some(text) = item.as_str() else {
-                    return Err(ApiError::invalid("a path array must contain strings"));
-                };
-                out.push(parse_one_at(text, &format!("/{field}/{index}"))?);
-            }
-        }
-        Some(_) => return Err(ApiError::invalid("`path` must be a string or array")),
-    }
-    Ok(out)
-}
-
-fn parse_one_at(text: &str, pointer: &str) -> Result<GnmiPath, ApiError> {
-    parse_path(text).map_err(|error| {
-        ApiError::invalid(error.to_string()).with_details(json!({
-            "class": error.class,
-            "offset": error.offset,
-            "pointer": pointer,
-        }))
-    })
-}
-
-fn parse_updates(value: Option<&Value>, field: &str) -> Result<Vec<SetUpdate>, ApiError> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let Some(items) = value.as_array() else {
-        return Err(ApiError::invalid("`replace` and `update` must be arrays"));
-    };
-    let mut out = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let Some(path) = item.get("path").and_then(Value::as_str) else {
-            return Err(ApiError::invalid(format!(
-                "operand {index} needs a string `path`"
-            )));
-        };
-        let Some(value) = item.get("value") else {
-            return Err(ApiError::invalid(format!(
-                "operand {index} needs a `value`"
-            )));
-        };
-        out.push(SetUpdate {
-            path: parse_one_at(path, &format!("/{field}/{index}/path"))?,
-            value: set_value(value),
-        });
-    }
-    Ok(out)
-}
-
-fn set_value(value: &Value) -> SetValue {
-    match value {
-        Value::Null => SetValue::Null,
-        Value::Bool(flag) => SetValue::Boolean(*flag),
-        Value::Number(number) => SetValue::Number(number.to_string()),
-        Value::String(text) => SetValue::String(text.clone()),
-        Value::Array(items) => SetValue::Array(items.iter().map(set_value).collect()),
-        Value::Object(map) => SetValue::Object(
-            map.iter()
-                .map(|(name, value)| (name.clone(), set_value(value)))
-                .collect(),
-        ),
-    }
-}
-
 /// `POST /api/gnmi/clock`.
-pub async fn clock(State(state): State<AppState>, body: JsonBody) -> Response {
-    match clock_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn clock(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
+    clock_inner(state, body.0).await.map(Json)
 }
 
 async fn clock_inner(state: AppState, body: Value) -> Result<Value, ApiError> {

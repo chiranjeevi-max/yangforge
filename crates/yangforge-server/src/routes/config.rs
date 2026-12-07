@@ -5,8 +5,6 @@ use crate::json_body::{JsonBody, boolean, snapshot};
 use crate::state::{AppState, ValidationRun};
 use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -145,11 +143,11 @@ fn finding_json(finding: &Finding) -> Value {
 
 /// `POST /api/config/validate` body is read outside the handler above so the
 /// extractor's rejection is a JSON envelope.
-pub async fn validate(State(state): State<AppState>, body: JsonBody) -> Response {
-    match validate_route(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn validate(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    validate_route(state, body.0).await.map(Json)
 }
 
 /// `GET /api/config/runs/{id}/findings`.
@@ -157,11 +155,8 @@ pub async fn findings(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    match findings_inner(state, &id, query) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+) -> Result<Json<Value>, ApiError> {
+    findings_inner(state, &id, query).map(Json)
 }
 
 fn findings_inner(
@@ -261,11 +256,11 @@ fn findings_inner(
 }
 
 /// `POST /api/config/import`.
-pub async fn import(State(state): State<AppState>, body: JsonBody) -> Response {
-    match import_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn import(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    import_inner(state, body.0).await.map(Json)
 }
 
 async fn import_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -352,11 +347,11 @@ fn instance_tables(instance: &Instance) -> Value {
 }
 
 /// `POST /api/config/export`.
-pub async fn export(State(state): State<AppState>, body: JsonBody) -> Response {
-    match export_inner(state, body.0) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn export(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    export_inner(state, body.0).map(Json)
 }
 
 fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {

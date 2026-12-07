@@ -11,11 +11,9 @@ pub mod stream;
 use crate::security;
 use crate::state::AppState;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router, middleware};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Builds the router with all routes and the request policy.
 pub fn router(state: AppState) -> Router {
@@ -50,7 +48,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// `GET /api/health`.
-pub async fn health(State(state): State<AppState>) -> Response {
+pub async fn health(State(state): State<AppState>) -> Json<Value> {
     let snapshot = state.snapshot();
     let (config, _) = yangforge_core::gnmi::store::counts(&snapshot.datastore);
     let (_, state_count) = yangforge_core::gnmi::store::counts(&snapshot.state_store);
@@ -58,22 +56,18 @@ pub async fn health(State(state): State<AppState>) -> Response {
         Ok(clock) => clock.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "status": "ok",
-            "version": env!("CARGO_PKG_VERSION"),
-            "uptime_s": state.uptime_s(),
-            "schema_id": snapshot.generation.id,
-            "schema_digest": format!("{:016x}", snapshot.generation.digest),
-            "datastore": {"config": config, "state": state_count},
-            "clock": {
-                "now_ns": clock.now_ns(),
-                "tick": clock.tick(),
-                "manual": state.inner.config.clock_manual,
-            },
-            "transport": "sse-sim",
-        })),
-    )
-        .into_response()
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_s": state.uptime_s(),
+        "schema_id": snapshot.generation.id,
+        "schema_digest": format!("{:016x}", snapshot.generation.digest),
+        "datastore": {"config": config, "state": state_count},
+        "clock": {
+            "now_ns": clock.now_ns(),
+            "tick": clock.tick(),
+            "manual": state.inner.config.clock_manual,
+        },
+        "transport": "sse-sim",
+    }))
 }
