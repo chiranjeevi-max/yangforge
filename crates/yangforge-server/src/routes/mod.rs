@@ -8,7 +8,6 @@ pub mod schema;
 pub mod static_files;
 pub mod stream;
 
-use crate::error::ApiError;
 use crate::security;
 use crate::state::AppState;
 use axum::extract::State;
@@ -52,9 +51,7 @@ pub fn router(state: AppState) -> Router {
 
 /// `GET /api/health`.
 pub async fn health(State(state): State<AppState>) -> Response {
-    let Ok(snapshot) = state.snapshot() else {
-        return ApiError::busy("a schema generation is being installed").into_response();
-    };
+    let snapshot = state.snapshot();
     let (config, _) = yangforge_core::gnmi::store::counts(&snapshot.datastore);
     let (_, state_count) = yangforge_core::gnmi::store::counts(&snapshot.state_store);
     let clock = match state.inner.clock.lock() {

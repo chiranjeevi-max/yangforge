@@ -8,7 +8,6 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use std::sync::Arc;
 use yangforge_core::gnmi::{
     Encoding, GnmiPath, ReadType, Rendered, SetError, SetRequest, SetUpdate, SetValue, StoreValue,
     apply as gnmi_apply, get as gnmi_get, parse_path,
@@ -34,7 +33,7 @@ async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         Some(text) => Encoding::parse(text)
             .ok_or_else(|| ApiError::invalid(format!("unknown encoding `{text}`")))?,
     };
-    let snapshot = state.snapshot()?;
+    let snapshot = state.snapshot();
     let now = state.now_ns();
     let notifications = gnmi_get(
         &snapshot.generation.compiled.schema,
@@ -127,17 +126,14 @@ async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         .set_lock
         .try_lock()
         .map_err(|_| AppState::set_busy())?;
-    let snapshot = state.snapshot()?;
+    let snapshot = state.snapshot();
     let (candidate, outcome) = gnmi_apply(
         &snapshot.generation.compiled.schema,
         &snapshot.datastore,
         &request,
     )
     .map_err(set_error)?;
-    match state.inner.datastore.write() {
-        Ok(mut store) => *store = Arc::new(candidate),
-        Err(poisoned) => *poisoned.into_inner() = Arc::new(candidate),
-    }
+    state.install_datastore(candidate);
     crate::routes::stream::notify_change(&state, &outcome.changes);
     drop(guard);
     Ok(json!({

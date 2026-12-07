@@ -9,9 +9,6 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 use tower::ServiceExt;
 use yangforge_server::{AppState, Config, router};
 
@@ -182,8 +179,9 @@ async fn compile_rebuilds_the_active_generation_and_keeps_the_previous_on_failur
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.get("schema_id").and_then(Value::as_u64).unwrap_or(0) > before);
     let generation = test.state.generation().id;
-    assert_eq!(test.state.datastore().schema_generation, generation);
-    assert_eq!(test.state.state_store().schema_generation, generation);
+    let snapshot = test.state.snapshot();
+    assert_eq!(snapshot.generation.id, generation);
+    assert!(!snapshot.datastore.entries.is_empty());
     let (status, _, body) = post(
         &test.app,
         "/api/schema/compile",
@@ -209,63 +207,6 @@ async fn every_listed_feature_is_accepted_by_compile() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-}
-
-#[tokio::test]
-async fn a_get_never_pairs_a_new_schema_with_the_previous_datastore() {
-    let test = test_app();
-    let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
-    let current = test.state.generation();
-    let next = Arc::new(yangforge_server::state::Generation {
-        id: current.id.saturating_add(1),
-        etag: current.etag.clone(),
-        digest: current.digest,
-        compiled: Arc::clone(&current.compiled),
-        units: Arc::clone(&current.units),
-        features: current.features.clone(),
-    });
-    let mut store = (*test.state.datastore()).clone();
-    if let Some(entry) = store.entries.get_mut(path) {
-        entry.value = yangforge_core::gnmi::StoreValue::Scalar("9200".to_string());
-    }
-    store.schema_generation = next.id;
-    let mut state_store = (*test.state.state_store()).clone();
-    state_store.schema_generation = next.id;
-
-    // The install writes the schema before the stores. A reader that calls
-    // generation() and datastore() separately answers from the new schema and
-    // the previous store in that window; the generation marker makes the
-    // request wait for the completed pair.
-    match test.state.inner.schema.write() {
-        Ok(mut guard) => *guard = Arc::clone(&next),
-        Err(poisoned) => *poisoned.into_inner() = Arc::clone(&next),
-    }
-    let inner = Arc::clone(&test.state.inner);
-    let writer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        match inner.datastore.write() {
-            Ok(mut guard) => *guard = Arc::new(store),
-            Err(poisoned) => *poisoned.into_inner() = Arc::new(store),
-        }
-        match inner.state_store.write() {
-            Ok(mut guard) => *guard = Arc::new(state_store),
-            Err(poisoned) => *poisoned.into_inner() = Arc::new(state_store),
-        }
-    });
-    let (status, _, body) = post(
-        &test.app,
-        "/api/gnmi/get",
-        json!({"path": path, "type": "ALL"}),
-    )
-    .await;
-    writer.join().expect("store writer");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["schema_id"], json!(next.id), "{body}");
-    assert_eq!(
-        body["notification"][0]["update"][0]["value"],
-        json!(9200),
-        "the read waited for the rebased store: {body}"
-    );
 }
 
 #[tokio::test]

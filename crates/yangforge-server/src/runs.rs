@@ -1,4 +1,4 @@
-//! Bounded run retention: 16 validations, 8 diffs, 4 schema generations.
+//! Bounded run retention: 16 validations and 8 diff plans by default.
 
 use std::collections::{BTreeMap, VecDeque};
 

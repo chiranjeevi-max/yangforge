@@ -97,7 +97,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         subscriptions,
         encoding,
     };
-    let snapshot = state.snapshot()?;
+    let snapshot = state.snapshot();
     let counters: BTreeSet<String> = state.inner.telemetry.keys().cloned().collect();
     let validated = validate_request(&snapshot.generation.compiled.schema, &request, &counters)
         .map_err(|error| {
@@ -514,9 +514,7 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
     if changes.is_empty() {
         return;
     }
-    let Ok(snapshot) = state.snapshot() else {
-        return;
-    };
+    let snapshot = state.snapshot();
     let now = state.now_ns();
     let map = lock_subscriptions(state);
     for subscription in map.values() {
@@ -593,9 +591,7 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
 /// subscriptions are closed with `stream_rate_limit` before any of their
 /// samples are produced, so the bound is global rather than per subscription.
 pub fn on_clock_advance(state: &AppState, now: u64) {
-    let Ok(snapshot) = state.snapshot() else {
-        return;
-    };
+    let snapshot = state.snapshot();
     let elapsed = elapsed_ms(now);
     let mut map = lock_subscriptions(state);
     reap_subscriptions(&mut map, state.tick(), false);

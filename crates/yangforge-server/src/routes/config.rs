@@ -26,6 +26,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
     }
     let permit = state.acquire_work()?;
     let generation = state.generation();
+    let schema_id = generation.id;
     let bindings = Arc::clone(&state.inner.bindings);
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -54,6 +55,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
         id: id.clone(),
         report: report.clone(),
         strict,
+        generation: schema_id,
     });
     match state.inner.validations.lock() {
         Ok(mut store) => store.insert(id.clone(), run),
@@ -79,7 +81,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
             "returned": report.findings.len().min(100),
             "total": report.findings.len(),
         },
-        "schema_id": state.generation().id,
+        "schema_id": schema_id,
         "transport": "sse-sim",
     }))
 }
@@ -234,6 +236,7 @@ fn findings_inner(
     Ok(json!({
         "run_id": run.id,
         "strict": run.strict,
+        "schema_id": run.generation,
         "findings_total": run.report.findings_total,
         "summary": {
             "error": run.report.summary.error,

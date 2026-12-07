@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::{Semaphore, broadcast};
 use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project;
@@ -89,6 +89,8 @@ pub struct ValidationRun {
     pub report: ValidationReport,
     /// Whether the request used strict promotion.
     pub strict: bool,
+    /// Schema generation the report was produced against.
+    pub generation: u64,
 }
 
 /// One retained diff run.
@@ -210,14 +212,8 @@ pub struct Inner {
     pub bindings: Arc<BindingSet>,
     /// Provenance declared by the vendored-module manifest, keyed by module name.
     pub module_manifest: Arc<BTreeMap<String, ModuleProvenance>>,
-    /// The active schema generation.
-    pub schema: std::sync::RwLock<Arc<Generation>>,
-    /// The four retained generations, newest last.
-    pub generations: std::sync::Mutex<VecDeque<Arc<Generation>>>,
-    /// The configuration datastore.
-    pub datastore: std::sync::RwLock<Arc<Datastore>>,
-    /// The static state overlay.
-    pub state_store: std::sync::RwLock<Arc<Datastore>>,
+    /// The active generation and both stores, published as one value.
+    pub snapshot: std::sync::RwLock<Arc<LiveSnapshot>>,
     /// Telemetry points by canonical path.
     pub telemetry: Arc<BTreeMap<String, Telemetry>>,
     /// The simulated clock.
@@ -312,9 +308,7 @@ impl AppState {
             datastore = from_instance(&generation.compiled.schema, &bindings, &projected.instance)
                 .map_err(|error| ServerError::Datastore(error.to_string()))?;
         }
-        datastore.schema_generation = generation.id;
-        let mut state_store = load_state(&config, &generation)?;
-        state_store.schema_generation = generation.id;
+        let state_store = load_state(&config, &generation)?;
         let telemetry = load_telemetry(&config)?;
         let (clock_notify, _) = broadcast::channel(64);
         let validations_capacity = config.max_retained_runs.unwrap_or(16);
@@ -324,10 +318,11 @@ impl AppState {
             started: Instant::now(),
             bindings,
             module_manifest,
-            schema: std::sync::RwLock::new(Arc::clone(&generation)),
-            generations: std::sync::Mutex::new(VecDeque::from([generation])),
-            datastore: std::sync::RwLock::new(Arc::new(datastore)),
-            state_store: std::sync::RwLock::new(Arc::new(state_store)),
+            snapshot: std::sync::RwLock::new(Arc::new(LiveSnapshot {
+                generation,
+                datastore: Arc::new(datastore),
+                state_store: Arc::new(state_store),
+            })),
             telemetry: Arc::new(telemetry),
             clock: std::sync::Mutex::new(Clock::new()),
             clock_notify,
@@ -348,58 +343,27 @@ impl AppState {
         })
     }
 
+    /// The active generation and both stores.
+    pub fn snapshot(&self) -> LiveSnapshot {
+        match self.inner.snapshot.read() {
+            Ok(lock) => (**lock).clone(),
+            Err(poisoned) => (**poisoned.into_inner()).clone(),
+        }
+    }
+
     /// The active generation.
     pub fn generation(&self) -> Arc<Generation> {
-        match self.inner.schema.read() {
-            Ok(lock) => Arc::clone(&lock),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
-        }
+        self.snapshot().generation
     }
 
     /// The active configuration datastore.
     pub fn datastore(&self) -> Arc<Datastore> {
-        match self.inner.datastore.read() {
-            Ok(lock) => Arc::clone(&lock),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
-        }
+        self.snapshot().datastore
     }
 
     /// The state overlay, rebased with the active generation.
     pub fn state_store(&self) -> Arc<Datastore> {
-        match self.inner.state_store.read() {
-            Ok(lock) => Arc::clone(&lock),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
-        }
-    }
-
-    /// The generation and both stores, validated to belong together.
-    ///
-    /// `install_generation` writes the schema and each store under separate
-    /// locks. A reader that observes a generation whose id differs from a
-    /// store's `schema_generation` caught the swap between writes and retries
-    /// instead of rendering one generation's node ids against another's store.
-    pub fn snapshot(&self) -> Result<LiveSnapshot, ApiError> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let generation = self.generation();
-            let datastore = self.datastore();
-            let state_store = self.state_store();
-            if datastore.schema_generation == generation.id
-                && state_store.schema_generation == generation.id
-            {
-                return Ok(LiveSnapshot {
-                    generation,
-                    datastore,
-                    state_store,
-                });
-            }
-            if Instant::now() >= deadline {
-                return Err(ApiError::busy(
-                    "a schema generation is being installed; retry the request",
-                ));
-            }
-            std::thread::sleep(Duration::from_micros(100));
-        }
+        self.snapshot().state_store
     }
 
     /// The current simulated instant.
@@ -442,47 +406,43 @@ impl AppState {
             .map_err(|_| ApiError::busy("four validate or diff runs are already active"))
     }
 
-    /// Installs a new generation, retaining four, and rebases the datastore.
+    /// Installs a new generation and rebases both stores as one publication.
     ///
-    /// The single-writer lock is taken first so a concurrent `Set` cannot swap
-    /// a store built against the previous generation into the new one. Both
-    /// stores are rebased and marked with the new generation id before the
-    /// schema is published, so a reader that observes the new generation also
-    /// observes stores whose node ids belong to it; a reader in the other
-    /// order sees the old pair and `snapshot` re-reads.
+    /// The single-writer lock keeps a concurrent `Set` from swapping a store
+    /// built against the previous generation into the new one. Readers see
+    /// either the old generation with its stores or the new one with its
+    /// stores, never a mixture.
     pub async fn install_generation(&self, generation: Arc<Generation>) {
         let _writer = self.inner.set_lock.lock().await;
-        let mut generations = match self.inner.generations.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        generations.push_back(Arc::clone(&generation));
-        while generations.len() > 4 {
-            generations.pop_front();
-        }
-        drop(generations);
-        let schema = &generation.compiled.schema;
-        let mut store = match self.inner.datastore.write() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let mut rebased = (**store).clone();
-        rebased.rebase(schema);
-        rebased.schema_generation = generation.id;
-        *store = Arc::new(rebased);
-        drop(store);
-        let mut state = match self.inner.state_store.write() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let mut rebased = (**state).clone();
-        rebased.rebase(schema);
-        rebased.schema_generation = generation.id;
-        *state = Arc::new(rebased);
-        drop(state);
-        match self.inner.schema.write() {
-            Ok(mut guard) => *guard = generation,
-            Err(poisoned) => *poisoned.into_inner() = generation,
+        let current = self.snapshot();
+        let mut datastore = (*current.datastore).clone();
+        datastore.rebase(&generation.compiled.schema);
+        let mut state_store = (*current.state_store).clone();
+        state_store.rebase(&generation.compiled.schema);
+        self.publish(LiveSnapshot {
+            generation,
+            datastore: Arc::new(datastore),
+            state_store: Arc::new(state_store),
+        });
+    }
+
+    /// Replaces the configuration datastore while keeping its generation.
+    ///
+    /// The caller holds `set_lock`, so the generation cannot change between
+    /// the read that produced `datastore` and this publication.
+    pub fn install_datastore(&self, datastore: Datastore) {
+        let current = self.snapshot();
+        self.publish(LiveSnapshot {
+            generation: current.generation,
+            datastore: Arc::new(datastore),
+            state_store: current.state_store,
+        });
+    }
+
+    fn publish(&self, snapshot: LiveSnapshot) {
+        match self.inner.snapshot.write() {
+            Ok(mut lock) => *lock = Arc::new(snapshot),
+            Err(poisoned) => *poisoned.into_inner() = Arc::new(snapshot),
         }
     }
 
