@@ -4,6 +4,10 @@
  * not read is deliberately absent rather than typed as `unknown`.
  */
 
+import type { FindingClass } from "./finding-classes";
+
+export type { FindingClass };
+
 /** The four workspaces behind the top-bar tabs. */
 export type WorkspaceId = "validate" | "schema" | "diff" | "gnmi";
 
@@ -11,30 +15,6 @@ export type WorkspaceId = "validate" | "schema" | "diff" | "gnmi";
 export type ViewId = WorkspaceId | "modules";
 
 export type Severity = "error" | "warning" | "info" | "unverifiable";
-
-export type FindingClass =
-  | "broken_leafref"
-  | "unreferenced_binding"
-  | "ref_ambiguous"
-  | "range_violation"
-  | "pattern_mismatch"
-  | "invalid_cidr"
-  | "invalid_mac"
-  | "invalid_type"
-  | "missing_key"
-  | "duplicate_key"
-  | "missing_mandatory"
-  | "value_conflict"
-  | "unknown_field"
-  | "unmapped_table"
-  | "noncanonical_value"
-  | "pattern_unsupported"
-  | "xpath_unsupported"
-  | "deviation_unapplied"
-  | "node_not_enabled"
-  | "leafref_unverifiable"
-  | "key_shape"
-  | "duplicate_json_key";
 
 export type NodeKind =
   | "container"

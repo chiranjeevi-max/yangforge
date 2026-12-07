@@ -477,3 +477,29 @@ fn query_usize(
             .map_err(|_| ApiError::invalid(format!("`{name}` must be a non-negative integer"))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::finding_json;
+    use serde_json::Value;
+    use yangforge_core::validate::ValidationReport;
+    use yangforge_core::validate::findings::FindingClass;
+
+    #[test]
+    fn the_server_finding_shape_matches_the_core_report() {
+        let report = ValidationReport::failed(
+            FindingClass::InvalidType,
+            "/PORT/Ethernet0/mtu",
+            2,
+            5,
+            "expected a number",
+        );
+        let core: Value = serde_json::from_str(&report.to_json()).expect("core report JSON");
+        let expected = core
+            .get("findings")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .expect("one core finding");
+        assert_eq!(finding_json(&report.findings[0]), *expected);
+    }
+}
