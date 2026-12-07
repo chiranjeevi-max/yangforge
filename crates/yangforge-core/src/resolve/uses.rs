@@ -370,7 +370,7 @@ fn apply_relative_augment<'a>(
         );
         return;
     }
-    let Some(target) = find_relative(arena, nodes, target_path) else {
+    let Some(target) = find_relative(program, arena, nodes, unit, target_path) else {
         program.error(
             DiagCode::AugmentTargetMissing,
             unit,
@@ -413,22 +413,40 @@ fn apply_relative_augment<'a>(
 }
 
 /// Finds a node by a relative path inside a slice of roots.
-pub(crate) fn find_relative(arena: &Arena<'_>, roots: &[u32], path: &str) -> Option<u32> {
+///
+/// A prefixed step resolves through the unit's imports and must name a node in
+/// that module. An unprefixed step keeps the historical local-name match.
+pub(crate) fn find_relative(
+    program: &Program<'_>,
+    arena: &Arena<'_>,
+    roots: &[u32],
+    unit: u16,
+    path: &str,
+) -> Option<u32> {
     let mut current: Option<u32> = None;
     let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if segments.is_empty() {
         return None;
     }
     for segment in segments {
-        let name = segment.split_once(':').map_or(segment, |(_, name)| name);
+        let (expected_module, name) = match segment.split_once(':') {
+            Some((prefix, name)) => {
+                let target = program.resolve_prefix(unit, prefix)?;
+                (Some(program.module_of(target)), name)
+            }
+            None => (None, segment),
+        };
+        let matches = |id: &u32| {
+            arena
+                .nodes
+                .get(usize::try_from(*id).unwrap_or(usize::MAX))
+                .is_some_and(|node| {
+                    node.name == name && expected_module.is_none_or(|module| node.module == module)
+                })
+        };
         match current {
             None => {
-                current = roots.iter().copied().find(|id| {
-                    arena
-                        .nodes
-                        .get(usize::try_from(*id).unwrap_or(usize::MAX))
-                        .is_some_and(|node| node.name == name)
-                });
+                current = roots.iter().copied().find(matches);
             }
             Some(parent) => {
                 let children = arena
@@ -436,12 +454,7 @@ pub(crate) fn find_relative(arena: &Arena<'_>, roots: &[u32], path: &str) -> Opt
                     .get(usize::try_from(parent).unwrap_or(usize::MAX))
                     .map(|node| node.children.clone())
                     .unwrap_or_default();
-                current = children.into_iter().find(|id| {
-                    arena
-                        .nodes
-                        .get(usize::try_from(*id).unwrap_or(usize::MAX))
-                        .is_some_and(|node| node.name == name)
-                });
+                current = children.iter().copied().find(matches);
             }
         }
         current?;

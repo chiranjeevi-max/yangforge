@@ -46,7 +46,7 @@ impl References {
         let mut list_tables = BTreeMap::new();
         for binding in bindings.iter() {
             if let Ok(list) = schema.find_display(&binding.schema_path) {
-                list_tables.insert(schema.display_path(list), binding.table.clone());
+                list_tables.insert(list, binding.table.clone());
             }
         }
         let mut by_table: BTreeMap<String, Vec<Reference>> = BTreeMap::new();
@@ -77,10 +77,10 @@ impl References {
                     let Some(type_def) = schema.type_of(node) else {
                         continue;
                     };
-                    let mut paths = Vec::new();
-                    collect_leafrefs(schema, type_def, &mut paths, 0);
-                    for path in paths {
-                        let Some(table) = target_table(schema, node, &path, &list_tables) else {
+                    let mut targets = Vec::new();
+                    collect_leafref_targets(schema, node, type_def, &mut targets, 0);
+                    for target in targets {
+                        let Some(table) = target_table(schema, target, &list_tables) else {
                             continue;
                         };
                         add_yang_reference(&mut references, &leaf, table);
@@ -122,49 +122,71 @@ fn add_yang_reference(references: &mut Vec<Reference>, leaf: &str, table: String
     });
 }
 
-fn collect_leafrefs(schema: &Schema, type_def: &TypeDef, paths: &mut Vec<String>, depth: u32) {
+fn collect_leafref_targets(
+    schema: &Schema,
+    leaf: u32,
+    type_def: &TypeDef,
+    targets: &mut Vec<u32>,
+    depth: u32,
+) {
     if depth > 16 {
         return;
     }
     if type_def.base == BaseType::Leafref
-        && let Some(path) = &type_def.leafref_path
+        && let Some(path) = type_def.leafref_path.as_deref()
     {
-        paths.push(path.clone());
+        if let Some(target) = type_def.leafref_target {
+            targets.push(target);
+        } else if let Some(target) = runtime_target(schema, leaf, path) {
+            // A union member is not flattened, so its target is resolved here.
+            targets.push(target);
+        }
     }
     for member in &type_def.members {
         if let Some(member) = schema
             .types
             .get(usize::try_from(*member).unwrap_or(usize::MAX))
         {
-            collect_leafrefs(schema, member, paths, depth.saturating_add(1));
+            collect_leafref_targets(schema, leaf, member, targets, depth.saturating_add(1));
         }
     }
 }
 
-fn target_table(
-    schema: &Schema,
-    leaf: u32,
-    path: &str,
-    list_tables: &BTreeMap<String, String>,
-) -> Option<String> {
+fn runtime_target(schema: &Schema, leaf: u32, path: &str) -> Option<u32> {
     let path = parse_leafref_path(path).ok()?;
     let mut current = if path.absolute { None } else { Some(leaf) };
     for step in &path.steps {
         match step {
-            LeafrefStep::Parent => {
-                current = current.and_then(|id| schema.data_parent(id));
-            }
-            LeafrefStep::Child { name, .. } => {
-                let found = schema.data_child(current, name)?;
-                current = Some(found);
+            LeafrefStep::Parent => current = current.and_then(|id| schema.data_parent(id)),
+            LeafrefStep::Child { name, prefix, .. } => {
+                let matches = |id: &u32| {
+                    schema.name(*id) == Some(name)
+                        && prefix.as_deref().is_none_or(|prefix| {
+                            schema.module(*id).is_some_and(|module| {
+                                module.prefix == prefix || module.name == prefix
+                            })
+                        })
+                };
+                current = match current {
+                    Some(parent) => schema.children(parent).find(matches),
+                    None => schema.roots.iter().copied().find(matches),
+                };
             }
         }
+        current?;
     }
-    let target = current?;
+    current
+}
+
+fn target_table(
+    schema: &Schema,
+    target: u32,
+    list_tables: &BTreeMap<u32, String>,
+) -> Option<String> {
     let mut list = Some(target);
     while let Some(id) = list {
         if schema.kind(id) == Some(NodeKind::List) {
-            return list_tables.get(&schema.display_path(id)).cloned();
+            return list_tables.get(&id).cloned();
         }
         list = schema.data_parent(id);
     }

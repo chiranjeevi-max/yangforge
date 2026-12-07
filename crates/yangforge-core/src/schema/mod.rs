@@ -247,24 +247,6 @@ impl Schema {
         None
     }
 
-    /// A data child by local name, looking through choice and case.
-    pub fn data_child(&self, parent: Option<u32>, name: &str) -> Option<u32> {
-        let candidates: Vec<u32> = match parent {
-            Some(parent) => self.children(parent).collect(),
-            None => self.roots.clone(),
-        };
-        for id in candidates {
-            if matches!(self.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
-                if let Some(found) = self.data_child(Some(id), name) {
-                    return Some(found);
-                }
-            } else if self.name(id) == Some(name) {
-                return Some(id);
-            }
-        }
-        None
-    }
-
     /// The local name of a node.
     pub fn name(&self, id: u32) -> Option<&str> {
         let node = self.node(id)?;
