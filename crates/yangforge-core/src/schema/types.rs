@@ -7,6 +7,7 @@
 
 use crate::schema::pattern::{Match, Pattern};
 use crate::span::Span;
+use crate::syntax::statement::{is_identifier, is_identifier_ref};
 
 /// Inclusive interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,7 +510,7 @@ impl TypeDef {
                 }),
             },
             BaseType::Identityref => {
-                if valid_qname(text) {
+                if is_identifier_ref(text) {
                     Ok(Value::Identity(text.to_string()))
                 } else {
                     Err(TypeError::InvalidLexical {
@@ -791,30 +792,6 @@ fn parse_bound(
     }
 }
 
-fn valid_qname(text: &str) -> bool {
-    let mut parts = text.split(':');
-    let Some(first) = parts.next() else {
-        return false;
-    };
-    let Some(second) = parts.next() else {
-        return is_identifier(first);
-    };
-    parts.next().is_none() && is_identifier(first) && is_identifier(second)
-}
-
-fn is_identifier(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let Some(first) = bytes.first() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || *first == b'_') {
-        return false;
-    }
-    bytes
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-}
-
 fn valid_instance_identifier(text: &str) -> bool {
     if !text.starts_with('/') || text.ends_with('/') {
         return false;
@@ -825,7 +802,7 @@ fn valid_instance_identifier(text: &str) -> bool {
         }
         let name_end = segment.find('[').unwrap_or(segment.len());
         let name = segment.get(..name_end).unwrap_or("");
-        if !valid_qname(name) {
+        if !is_identifier_ref(name) {
             return false;
         }
         let mut rest = segment.get(name_end..).unwrap_or("");
