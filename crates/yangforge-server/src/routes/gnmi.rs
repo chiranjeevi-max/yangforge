@@ -8,11 +8,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use yangforge_core::gnmi::{
-    Datastore, Encoding, GnmiPath, ReadType, Rendered, SetError, SetRequest, SetUpdate, SetValue,
-    StoreValue, apply as gnmi_apply, get as gnmi_get, parse_path,
+    Encoding, GnmiPath, ReadType, Rendered, SetError, SetRequest, SetUpdate, SetValue, StoreValue,
+    apply as gnmi_apply, get as gnmi_get, parse_path,
 };
 
 /// `POST /api/gnmi/get`.
@@ -209,15 +208,6 @@ fn parse_paths(value: Option<&Value>, field: &str) -> Result<Vec<GnmiPath>, ApiE
     Ok(out)
 }
 
-fn parse_one(text: &str) -> Result<GnmiPath, ApiError> {
-    parse_path(text).map_err(|error| {
-        ApiError::invalid(error.to_string()).with_details(json!({
-            "class": error.class,
-            "offset": error.offset,
-        }))
-    })
-}
-
 fn parse_one_at(text: &str, pointer: &str) -> Result<GnmiPath, ApiError> {
     parse_path(text).map_err(|error| {
         ApiError::invalid(error.to_string()).with_details(json!({
@@ -305,15 +295,4 @@ async fn clock_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         "tick": state.tick(),
         "manual": true,
     }))
-}
-
-/// Parses a datastore path, used by tests and the state loader.
-pub fn datastore_path(text: &str) -> Result<GnmiPath, ApiError> {
-    parse_one(text)
-}
-
-/// Counts entries by state flag.
-pub fn datastore_counts(store: &Datastore) -> BTreeMap<&'static str, usize> {
-    let (config, state) = yangforge_core::gnmi::store::counts(store);
-    BTreeMap::from([("config", config), ("state", state)])
 }

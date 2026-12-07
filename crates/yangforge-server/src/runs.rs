@@ -49,21 +49,6 @@ impl<T> RunStore<T> {
             .next_back()
             .and_then(|id| self.entries.get(id))
     }
-
-    /// Number of retained runs.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether nothing is retained.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// The retained ids in insertion order.
-    pub fn ids(&self) -> Vec<String> {
-        self.order.iter().cloned().collect()
-    }
 }
 
 #[cfg(test)]
@@ -76,8 +61,8 @@ mod tests {
         store.insert("a".to_string(), 1);
         store.insert("b".to_string(), 2);
         store.insert("c".to_string(), 3);
-        assert_eq!(store.len(), 2);
         assert!(store.get("a").is_none());
+        assert!(store.get("b").is_some());
         assert_eq!(store.get("c"), Some(&3));
         assert_eq!(store.latest(), Some(&3));
     }

@@ -162,7 +162,6 @@ fn build_node(
         line: node.span.line,
         column: u16::try_from(node.span.column).unwrap_or(u16::MAX),
         key_count: 0,
-        path_hash: 0,
     });
     schema.spans.push(node.span);
     schema.expanded.push(expanded_id);
@@ -248,13 +247,6 @@ fn build_node(
     build_defaults(schema, node, id, type_id);
     build_cardinality(schema, node, id);
     build_constraints(schema, node, id);
-    let path = schema.display_path(id);
-    if let Some(node_data) = schema
-        .nodes
-        .get_mut(usize::try_from(id).unwrap_or(usize::MAX))
-    {
-        node_data.path_hash = fnv1a64(path.as_bytes());
-    }
     Some(id)
 }
 
@@ -463,13 +455,4 @@ fn property_children<'a>(
     let overrides = refine::override_children(node, keyword);
     let own = node.stmt.children_of(keyword);
     Box::new(overrides.chain(own))
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
