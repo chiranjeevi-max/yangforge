@@ -199,13 +199,11 @@ pub fn validate_request(
         }
         let pointer = pointer_of(&combined);
         let pointer_for_error = pointer.clone();
-        let resolved = resolve(schema, &combined, true).map_err(|error| {
-            SubscribeError {
-                class: error.class(),
-                path: combined.canonical(),
-                pointer: pointer_for_error,
-                message: error.to_string(),
-            }
+        let resolved = resolve(schema, &combined, true).map_err(|error| SubscribeError {
+            class: error.class(),
+            path: combined.canonical(),
+            pointer: pointer_for_error,
+            message: error.to_string(),
         })?;
         let canonical = resolved_canonical(schema, &resolved);
         let node = resolved.node();

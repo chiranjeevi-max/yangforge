@@ -14,11 +14,13 @@ use crate::schema::xpath::XPathSupport;
 use crate::schema::{Constraint, Schema};
 use crate::span::Span;
 use crate::validate::cidr::parse_cidr;
-use crate::validate::findings::{ConstraintSource, FindingBuilder, FindingClass, Findings};
+use crate::validate::findings::{
+    ConstraintSource, Finding, FindingBuilder, FindingClass, Findings,
+};
 use crate::validate::mac::parse_mac;
 use crate::validate::report::ValidationReport;
 use crate::validate::xpath_context::ValidationXPath;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Validates one projected snapshot.
 pub fn validate(
@@ -75,30 +77,49 @@ pub fn validate(
         );
     }
 
-    let xpath = ValidationXPath::new(schema, bindings, &projected.instance);
+    let context = ValidationContext::new(schema, bindings, projected);
     let mut checked_containers = BTreeSet::new();
     for binding in bindings.iter() {
-        validate_binding(
-            schema,
-            projected,
-            binding,
-            &xpath,
-            &mut findings,
-            &mut checked_containers,
-        );
+        validate_binding(&context, binding, &mut findings, &mut checked_containers);
     }
-    validate_vlan_conflicts(projected, &mut findings, text);
+    crate::validate::sonic::validate_vlan_conflicts(projected, &mut findings, text);
     ValidationReport::from_findings(&findings, projected.coverage.clone(), strict)
 }
 
+/// Schema, instance, XPath adapter, and the list-to-binding index shared by one
+/// validation run.
+struct ValidationContext<'a> {
+    schema: &'a Schema,
+    projected: &'a Projected,
+    list_bindings: BTreeMap<u32, &'a Binding>,
+    xpath: ValidationXPath<'a>,
+}
+
+impl<'a> ValidationContext<'a> {
+    fn new(schema: &'a Schema, bindings: &'a BindingSet, projected: &'a Projected) -> Self {
+        let mut list_bindings = BTreeMap::new();
+        for binding in bindings.iter() {
+            if let Ok(list) = schema.find_display(&binding.schema_path) {
+                list_bindings.insert(list, binding);
+            }
+        }
+        Self {
+            schema,
+            projected,
+            list_bindings,
+            xpath: ValidationXPath::new(schema, bindings, &projected.instance),
+        }
+    }
+}
+
 fn validate_binding(
-    schema: &Schema,
-    projected: &Projected,
+    context: &ValidationContext<'_>,
     binding: &Binding,
-    xpath: &ValidationXPath<'_>,
     findings: &mut Findings,
     checked_containers: &mut BTreeSet<u32>,
 ) {
+    let schema = context.schema;
+    let projected = context.projected;
     let text = projected.doc.text.as_str();
     let Some(table) = projected.instance.table(&binding.table) else {
         return;
@@ -140,134 +161,48 @@ fn validate_binding(
     let module = schema.module(list).map(|module| module.name.clone());
     let containers = constrained_containers(schema, list);
     for row in table.rows.values() {
-        for key_leaf in &binding.key.leaves {
-            let Some(value) = row.normalized.get(key_leaf) else {
-                continue;
-            };
-            let Some(node) = schema.child(list, key_leaf) else {
-                continue;
-            };
-            let site = ValueSite {
-                schema,
-                text,
-                table: &binding.table,
-                key: &row.key_text,
-                field: key_leaf,
-                value,
-                pointer: &row.pointer,
-                span: row.span,
-                node,
-                module: module.as_deref(),
-                constraint: binding.constraints.get(key_leaf),
-                reference_covered: binding
-                    .refs
-                    .iter()
-                    .any(|reference| reference.leaf == *key_leaf),
-            };
-            check_value(&site, xpath, findings);
-        }
+        for_each_row_value(
+            schema,
+            text,
+            binding,
+            row,
+            list,
+            module.as_deref(),
+            |site| {
+                check_value(&site, &context.xpath, findings);
+            },
+        );
         for (config_field, schema_leaf) in &binding.fields {
+            if row.fields.contains_key(config_field) {
+                continue;
+            }
             let Some(node) = find_leaf_under(schema, list, schema_leaf) else {
                 continue;
             };
-            let value = row.fields.get(config_field);
-            match value {
-                Some(FieldValue::Scalar(text_value)) => {
-                    let pointer = crate::configdb::import::field_pointer(
-                        &binding.table,
-                        &row.key_text,
-                        config_field,
-                    );
-                    let span = row
-                        .field_spans
-                        .get(config_field)
-                        .copied()
-                        .unwrap_or(row.span);
-                    let site = ValueSite {
-                        schema,
-                        text,
+            if schema.mandatory_effective.contains(&node) && !schema.defaults.contains_key(&node) {
+                findings.push(
+                    FindingBuilder {
+                        class: FindingClass::MissingMandatory,
+                        severity: None,
+                        pointer: row.pointer.clone(),
                         table: &binding.table,
                         key: &row.key_text,
-                        field: config_field,
-                        value: text_value,
-                        pointer: &pointer,
-                        span,
-                        node,
-                        module: module.as_deref(),
-                        constraint: binding.constraints.get(config_field),
-                        reference_covered: binding
-                            .refs
-                            .iter()
-                            .any(|reference| reference.leaf == *config_field),
-                    };
-                    check_value(&site, xpath, findings);
-                }
-                Some(FieldValue::Array(values)) => {
-                    for (index, text_value) in values.iter().enumerate() {
-                        let pointer = format!(
-                            "{}/{index}",
-                            crate::configdb::import::field_pointer(
-                                &binding.table,
-                                &row.key_text,
-                                config_field
-                            )
-                        );
-                        let span = row
-                            .field_spans
-                            .get(config_field)
-                            .copied()
-                            .unwrap_or(row.span);
-                        let site = ValueSite {
-                            schema,
-                            text,
-                            table: &binding.table,
-                            key: &row.key_text,
-                            field: config_field,
-                            value: text_value,
-                            pointer: &pointer,
-                            span,
-                            node,
-                            module: module.as_deref(),
-                            constraint: binding.constraints.get(config_field),
-                            reference_covered: binding
-                                .refs
-                                .iter()
-                                .any(|reference| reference.leaf == *config_field),
-                        };
-                        check_value(&site, xpath, findings);
+                        field: Some(config_field),
+                        value: None,
+                        schema_path: Some(schema.display_path(node)),
+                        module: module.clone(),
+                        span: row.span,
+                        message: format!("mandatory leaf `{schema_leaf}` is absent from the row"),
+                        source: None,
                     }
-                }
-                None => {
-                    if schema.mandatory_effective.contains(&node)
-                        && !schema.defaults.contains_key(&node)
-                    {
-                        findings.push(
-                            FindingBuilder {
-                                class: FindingClass::MissingMandatory,
-                                severity: None,
-                                pointer: row.pointer.clone(),
-                                table: &binding.table,
-                                key: &row.key_text,
-                                field: Some(config_field),
-                                value: None,
-                                schema_path: Some(schema.display_path(node)),
-                                module: module.clone(),
-                                span: row.span,
-                                message: format!(
-                                    "mandatory leaf `{schema_leaf}` is absent from the row"
-                                ),
-                                source: None,
-                            }
-                            .build(text),
-                        );
-                    }
-                }
+                    .build(text),
+                );
             }
         }
         {
             let mut check = XPathCheck {
                 schema,
-                xpath,
+                xpath: &context.xpath,
                 findings,
                 text,
                 table: &binding.table,
@@ -283,33 +218,14 @@ fn validate_binding(
             check.run();
         }
         for reference in &binding.refs {
-            check_reference(
-                schema,
-                projected,
-                binding,
-                list,
-                row,
-                reference,
-                findings,
-                text,
-                module.as_deref(),
-            );
+            check_reference(context, binding, list, row, reference, findings);
         }
-        check_leafrefs(
-            schema,
-            projected,
-            binding,
-            list,
-            row,
-            findings,
-            text,
-            module.as_deref(),
-        );
+        check_leafrefs(context, binding, list, row, findings);
     }
     if let Some(row) = table.rows.values().next() {
         let mut check = XPathCheck {
             schema,
-            xpath,
+            xpath: &context.xpath,
             findings,
             text,
             table: &binding.table,
@@ -333,12 +249,148 @@ struct ValueSite<'a> {
     key: &'a str,
     field: &'a str,
     value: &'a str,
-    pointer: &'a str,
+    pointer: String,
     span: Span,
     node: u32,
     module: Option<&'a str>,
     constraint: Option<&'a ConstraintSpec>,
     reference_covered: bool,
+}
+
+impl<'a> ValueSite<'a> {
+    /// A finding whose evidence is this site.
+    fn finding(&self, class: FindingClass, message: impl Into<String>) -> Finding {
+        self.finding_with(class, message, None)
+    }
+
+    /// A finding whose evidence is this site and whose source is explicit.
+    fn finding_with(
+        &self,
+        class: FindingClass,
+        message: impl Into<String>,
+        source: Option<ConstraintSource>,
+    ) -> Finding {
+        self.finding_at(self.node, class, message, source)
+    }
+
+    /// A finding at another schema node, reusing this site's value evidence.
+    fn finding_at(
+        &self,
+        node: u32,
+        class: FindingClass,
+        message: impl Into<String>,
+        source: Option<ConstraintSource>,
+    ) -> Finding {
+        FindingBuilder {
+            class,
+            severity: None,
+            pointer: self.pointer.clone(),
+            table: self.table,
+            key: self.key,
+            field: Some(self.field),
+            value: Some(self.value.to_string()),
+            schema_path: Some(self.schema.display_path(node)),
+            module: self.module.map(str::to_string),
+            span: self.span,
+            message: message.into(),
+            source,
+        }
+        .build(self.text)
+    }
+}
+
+/// Visits every key, mapped scalar field, and array element in one row.
+///
+/// A key comes from `normalized`, a field from `fields`, and an array element
+/// points at its own RFC 6901 member. Keeping this walk in one place means the
+/// validator, the reference check, and the leafref check cannot disagree about
+/// which values a row carries.
+fn for_each_row_value<'a>(
+    schema: &'a Schema,
+    text: &'a str,
+    binding: &'a Binding,
+    row: &'a crate::instance::tree::Row,
+    list: u32,
+    module: Option<&'a str>,
+    mut visit: impl FnMut(ValueSite<'a>),
+) {
+    for key_leaf in &binding.key.leaves {
+        let Some(value) = row.normalized.get(key_leaf) else {
+            continue;
+        };
+        let Some(node) = schema.child(list, key_leaf) else {
+            continue;
+        };
+        visit(ValueSite {
+            schema,
+            text,
+            table: &binding.table,
+            key: &row.key_text,
+            field: key_leaf,
+            value,
+            pointer: row.pointer.clone(),
+            span: row.span,
+            node,
+            module,
+            constraint: binding.constraints.get(key_leaf),
+            reference_covered: binding
+                .refs
+                .iter()
+                .any(|reference| reference.leaf == *key_leaf),
+        });
+    }
+    for (config_field, schema_leaf) in &binding.fields {
+        let Some(node) = find_leaf_under(schema, list, schema_leaf) else {
+            continue;
+        };
+        let span = row
+            .field_spans
+            .get(config_field)
+            .copied()
+            .unwrap_or(row.span);
+        let pointer =
+            crate::configdb::import::field_pointer(&binding.table, &row.key_text, config_field);
+        let constraint = binding.constraints.get(config_field);
+        let reference_covered = binding
+            .refs
+            .iter()
+            .any(|reference| reference.leaf == *config_field);
+        match row.fields.get(config_field) {
+            Some(FieldValue::Scalar(value)) => visit(ValueSite {
+                schema,
+                text,
+                table: &binding.table,
+                key: &row.key_text,
+                field: config_field,
+                value,
+                pointer,
+                span,
+                node,
+                module,
+                constraint,
+                reference_covered,
+            }),
+            Some(FieldValue::Array(values)) => {
+                for (index, value) in values.iter().enumerate() {
+                    visit(ValueSite {
+                        schema,
+                        text,
+                        table: &binding.table,
+                        key: &row.key_text,
+                        field: config_field,
+                        value,
+                        pointer: format!("{pointer}/{index}"),
+                        span,
+                        node,
+                        module,
+                        constraint,
+                        reference_covered,
+                    });
+                }
+            }
+            None => {}
+        }
+    }
 }
 
 fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut Findings) {
@@ -355,23 +407,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
         } else {
             FindingClass::PatternUnsupported
         };
-        findings.push(
-            FindingBuilder {
-                class,
-                severity: None,
-                pointer: site.pointer.to_string(),
-                table: site.table,
-                key: site.key,
-                field: Some(site.field),
-                value: Some(site.value.to_string()),
-                schema_path: Some(site.schema.display_path(site.node)),
-                module: site.module.map(str::to_string),
-                span: site.span,
-                message: unsupported.reason.clone(),
-                source: None,
-            }
-            .build(site.text),
-        );
+        findings.push(site.finding(class, unsupported.reason.clone()));
     }
     let mut type_class = None;
     if unsupported.is_none()
@@ -390,7 +426,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
             text: site.text,
             table: site.table,
             key: site.key,
-            pointer: site.pointer,
+            pointer: &site.pointer,
             span: site.span,
             node: site.node,
             module: site.module,
@@ -408,23 +444,10 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
         .node(site.node)
         .is_some_and(|node| node.has(flags::DEVIATION))
     {
-        findings.push(
-            FindingBuilder {
-                class: FindingClass::DeviationUnapplied,
-                severity: None,
-                pointer: site.pointer.to_string(),
-                table: site.table,
-                key: site.key,
-                field: Some(site.field),
-                value: Some(site.value.to_string()),
-                schema_path: Some(site.schema.display_path(site.node)),
-                module: site.module.map(str::to_string),
-                span: site.span,
-                message: "a deviation on this node was not applied".to_string(),
-                source: None,
-            }
-            .build(site.text),
-        );
+        findings.push(site.finding(
+            FindingClass::DeviationUnapplied,
+            "a deviation on this node was not applied",
+        ));
     }
 }
 
@@ -569,23 +592,12 @@ impl XPathCheck<'_> {
             crate::schema::ConstraintKind::Must => (FindingClass::MustViolation, "must"),
             crate::schema::ConstraintKind::When => (FindingClass::WhenViolation, "when"),
         };
-        self.findings.push(
-            FindingBuilder {
-                class,
-                severity: None,
-                pointer: self.pointer.to_string(),
-                table: self.table,
-                key: self.key,
-                field: self.field,
-                value: self.value.map(str::to_string),
-                schema_path: Some(self.schema.display_path(constraint_node)),
-                module: self.module.map(str::to_string),
-                span: self.span,
-                message: format!("{keyword} `{}` is false", constraint.expression),
-                source: None,
-            }
-            .build(self.text),
+        let finding = self.finding(
+            class,
+            constraint_node,
+            format!("{keyword} `{}` is false", constraint.expression),
         );
+        self.findings.push(finding);
     }
 
     fn push_unsupported(&mut self, constraint_node: u32, constraint: &Constraint, reason: &str) {
@@ -593,23 +605,30 @@ impl XPathCheck<'_> {
             crate::schema::ConstraintKind::Must => "must",
             crate::schema::ConstraintKind::When => "when",
         };
-        self.findings.push(
-            FindingBuilder {
-                class: FindingClass::XPathUnsupported,
-                severity: None,
-                pointer: self.pointer.to_string(),
-                table: self.table,
-                key: self.key,
-                field: self.field,
-                value: self.value.map(str::to_string),
-                schema_path: Some(self.schema.display_path(constraint_node)),
-                module: self.module.map(str::to_string),
-                span: self.span,
-                message: format!("{keyword} `{}`: {reason}", constraint.expression),
-                source: None,
-            }
-            .build(self.text),
+        let finding = self.finding(
+            FindingClass::XPathUnsupported,
+            constraint_node,
+            format!("{keyword} `{}`: {reason}", constraint.expression),
         );
+        self.findings.push(finding);
+    }
+
+    fn finding(&self, class: FindingClass, node: u32, message: String) -> Finding {
+        FindingBuilder {
+            class,
+            severity: None,
+            pointer: self.pointer.to_string(),
+            table: self.table,
+            key: self.key,
+            field: self.field,
+            value: self.value.map(str::to_string),
+            schema_path: Some(self.schema.display_path(node)),
+            module: self.module.map(str::to_string),
+            span: self.span,
+            message,
+            source: None,
+        }
+        .build(self.text)
     }
 }
 
@@ -638,66 +657,21 @@ fn push_type_error(
     error: &TypeError,
 ) -> FindingClass {
     let (class, message) = match error {
-        TypeError::InvalidLexical { expected } => {
-            (FindingClass::InvalidType, format!("expected {expected}"))
+        TypeError::InvalidLexical { .. } => (FindingClass::InvalidType, error.to_string()),
+        TypeError::Range { .. } | TypeError::Length { .. } => {
+            (FindingClass::RangeViolation, error.to_string())
         }
-        TypeError::Range { intervals } => (
-            FindingClass::RangeViolation,
-            format!(
-                "value is outside {}",
-                intervals
-                    .iter()
-                    .map(|interval| format!("{}..{}", interval.min, interval.max))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            ),
-        ),
-        TypeError::Length { intervals, length } => (
-            FindingClass::RangeViolation,
-            format!(
-                "length {length} is outside {}",
-                intervals
-                    .iter()
-                    .map(|interval| format!("{}..{}", interval.min, interval.max))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            ),
-        ),
-        TypeError::Pattern {
-            expression, offset, ..
-        } => (
-            FindingClass::PatternMismatch,
-            format!(
-                "value does not match `{expression}`{}",
-                offset.map_or_else(String::new, |offset| format!(" at offset {offset}"))
-            ),
-        ),
-        TypeError::Unsupported { kind, reason } => {
+        TypeError::Pattern { .. } => (FindingClass::PatternMismatch, error.to_string()),
+        TypeError::Unsupported { kind, .. } => {
             let class = if *kind == UnsupportedKind::Leafref {
                 FindingClass::LeafrefUnverifiable
             } else {
                 FindingClass::PatternUnsupported
             };
-            (class, reason.clone())
+            (class, error.to_string())
         }
     };
-    findings.push(
-        FindingBuilder {
-            class,
-            severity: None,
-            pointer: site.pointer.to_string(),
-            table: site.table,
-            key: site.key,
-            field: Some(site.field),
-            value: Some(site.value.to_string()),
-            schema_path: Some(site.schema.display_path(site.node)),
-            module: site.module.map(str::to_string),
-            span: site.span,
-            message,
-            source: None,
-        }
-        .build(site.text),
-    );
+    findings.push(site.finding(class, message));
     class
 }
 
@@ -720,23 +694,11 @@ fn check_constraint(
         if let Some(parsed) = parsed
             && (parsed < low || parsed > high)
         {
-            findings.push(
-                FindingBuilder {
-                    class: FindingClass::RangeViolation,
-                    severity: None,
-                    pointer: site.pointer.to_string(),
-                    table: site.table,
-                    key: site.key,
-                    field: Some(site.field),
-                    value: Some(site.value.to_string()),
-                    schema_path: Some(site.schema.display_path(site.node)),
-                    module: site.module.map(str::to_string),
-                    span: site.span,
-                    message: format!("value is outside the binding range `{range}`"),
-                    source: Some(ConstraintSource::Binding),
-                }
-                .build(site.text),
-            );
+            findings.push(site.finding_with(
+                FindingClass::RangeViolation,
+                format!("value is outside the binding range `{range}`"),
+                Some(ConstraintSource::Binding),
+            ));
         }
     }
     if let Some(pattern) = &constraint.pattern
@@ -745,43 +707,21 @@ fn check_constraint(
         let compiled = Pattern::compile(pattern, false);
         if compiled.nfa.is_none() {
             findings.push(
-                FindingBuilder {
-                    class: FindingClass::PatternUnsupported,
-                    severity: None,
-                    pointer: site.pointer.to_string(),
-                    table: site.table,
-                    key: site.key,
-                    field: Some(site.field),
-                    value: Some(site.value.to_string()),
-                    schema_path: Some(site.schema.display_path(site.node)),
-                    module: site.module.map(str::to_string),
-                    span: site.span,
-                    message: compiled
+                site.finding_with(
+                    FindingClass::PatternUnsupported,
+                    compiled
                         .unsupported
                         .as_ref()
                         .map_or_else(|| "pattern is unsupported".to_string(), ToString::to_string),
-                    source: Some(ConstraintSource::Binding),
-                }
-                .build(site.text),
+                    Some(ConstraintSource::Binding),
+                ),
             );
         } else if compiled.evaluate(site.value) == Match::No {
-            findings.push(
-                FindingBuilder {
-                    class: FindingClass::PatternMismatch,
-                    severity: None,
-                    pointer: site.pointer.to_string(),
-                    table: site.table,
-                    key: site.key,
-                    field: Some(site.field),
-                    value: Some(site.value.to_string()),
-                    schema_path: Some(site.schema.display_path(site.node)),
-                    module: site.module.map(str::to_string),
-                    span: site.span,
-                    message: format!("value does not match `{pattern}`"),
-                    source: Some(ConstraintSource::Binding),
-                }
-                .build(site.text),
-            );
+            findings.push(site.finding_with(
+                FindingClass::PatternMismatch,
+                format!("value does not match `{pattern}`"),
+                Some(ConstraintSource::Binding),
+            ));
         }
     }
     match constraint.kind {
@@ -789,62 +729,26 @@ fn check_constraint(
             Ok(cidr) => {
                 if cidr.host_bits_set {
                     if constraint.canonical {
-                        findings.push(
-                            FindingBuilder {
-                                class: FindingClass::InvalidCidr,
-                                severity: None,
-                                pointer: site.pointer.to_string(),
-                                table: site.table,
-                                key: site.key,
-                                field: Some(site.field),
-                                value: Some(site.value.to_string()),
-                                schema_path: Some(site.schema.display_path(site.node)),
-                                module: site.module.map(str::to_string),
-                                span: site.span,
-                                message: "prefix has host bits set".to_string(),
-                                source: Some(ConstraintSource::Binding),
-                            }
-                            .build(site.text),
-                        );
+                        findings.push(site.finding_with(
+                            FindingClass::InvalidCidr,
+                            "prefix has host bits set".to_string(),
+                            Some(ConstraintSource::Binding),
+                        ));
                     } else {
-                        findings.push(
-                            FindingBuilder {
-                                class: FindingClass::NoncanonicalValue,
-                                severity: None,
-                                pointer: site.pointer.to_string(),
-                                table: site.table,
-                                key: site.key,
-                                field: Some(site.field),
-                                value: Some(site.value.to_string()),
-                                schema_path: Some(site.schema.display_path(site.node)),
-                                module: site.module.map(str::to_string),
-                                span: site.span,
-                                message: "prefix has host bits set".to_string(),
-                                source: Some(ConstraintSource::Binding),
-                            }
-                            .build(site.text),
-                        );
+                        findings.push(site.finding_with(
+                            FindingClass::NoncanonicalValue,
+                            "prefix has host bits set".to_string(),
+                            Some(ConstraintSource::Binding),
+                        ));
                     }
                 }
             }
             Err(error) => {
-                findings.push(
-                    FindingBuilder {
-                        class: FindingClass::InvalidCidr,
-                        severity: None,
-                        pointer: site.pointer.to_string(),
-                        table: site.table,
-                        key: site.key,
-                        field: Some(site.field),
-                        value: Some(site.value.to_string()),
-                        schema_path: Some(site.schema.display_path(site.node)),
-                        module: site.module.map(str::to_string),
-                        span: site.span,
-                        message: error.message,
-                        source: Some(ConstraintSource::Binding),
-                    }
-                    .build(site.text),
-                );
+                findings.push(site.finding_with(
+                    FindingClass::InvalidCidr,
+                    error.message,
+                    Some(ConstraintSource::Binding),
+                ));
             }
         },
         Some(FieldKind::Ipv4 | FieldKind::Ipv6) => {
@@ -854,191 +758,87 @@ fn check_constraint(
                 6
             };
             if site.value.contains('/') {
-                findings.push(
-                    FindingBuilder {
-                        class: FindingClass::InvalidCidr,
-                        severity: None,
-                        pointer: site.pointer.to_string(),
-                        table: site.table,
-                        key: site.key,
-                        field: Some(site.field),
-                        value: Some(site.value.to_string()),
-                        schema_path: Some(site.schema.display_path(site.node)),
-                        module: site.module.map(str::to_string),
-                        span: site.span,
-                        message: "an address field must not carry a prefix length".to_string(),
-                        source: Some(ConstraintSource::Binding),
-                    }
-                    .build(site.text),
-                );
+                findings.push(site.finding_with(
+                    FindingClass::InvalidCidr,
+                    "an address field must not carry a prefix length".to_string(),
+                    Some(ConstraintSource::Binding),
+                ));
             } else if let Err(error) = parse_cidr(site.value, Some(family)) {
-                findings.push(
-                    FindingBuilder {
-                        class: FindingClass::InvalidCidr,
-                        severity: None,
-                        pointer: site.pointer.to_string(),
-                        table: site.table,
-                        key: site.key,
-                        field: Some(site.field),
-                        value: Some(site.value.to_string()),
-                        schema_path: Some(site.schema.display_path(site.node)),
-                        module: site.module.map(str::to_string),
-                        span: site.span,
-                        message: error.message,
-                        source: Some(ConstraintSource::Binding),
-                    }
-                    .build(site.text),
-                );
+                findings.push(site.finding_with(
+                    FindingClass::InvalidCidr,
+                    error.message,
+                    Some(ConstraintSource::Binding),
+                ));
             }
         }
         Some(FieldKind::Mac) => match parse_mac(site.value) {
             Ok(mac) => {
                 if constraint.unicast && mac.is_multicast() {
-                    findings.push(
-                        FindingBuilder {
-                            class: FindingClass::InvalidMac,
-                            severity: None,
-                            pointer: site.pointer.to_string(),
-                            table: site.table,
-                            key: site.key,
-                            field: Some(site.field),
-                            value: Some(site.value.to_string()),
-                            schema_path: Some(site.schema.display_path(site.node)),
-                            module: site.module.map(str::to_string),
-                            span: site.span,
-                            message: "MAC address has the group bit set".to_string(),
-                            source: Some(ConstraintSource::Binding),
-                        }
-                        .build(site.text),
-                    );
+                    findings.push(site.finding_with(
+                        FindingClass::InvalidMac,
+                        "MAC address has the group bit set".to_string(),
+                        Some(ConstraintSource::Binding),
+                    ));
                 }
                 if mac.canonical() != site.value {
-                    findings.push(
-                        FindingBuilder {
-                            class: FindingClass::NoncanonicalValue,
-                            severity: None,
-                            pointer: site.pointer.to_string(),
-                            table: site.table,
-                            key: site.key,
-                            field: Some(site.field),
-                            value: Some(site.value.to_string()),
-                            schema_path: Some(site.schema.display_path(site.node)),
-                            module: site.module.map(str::to_string),
-                            span: site.span,
-                            message: format!("canonical form is `{}`", mac.canonical()),
-                            source: Some(ConstraintSource::Binding),
-                        }
-                        .build(site.text),
-                    );
+                    findings.push(site.finding_with(
+                        FindingClass::NoncanonicalValue,
+                        format!("canonical form is `{}`", mac.canonical()),
+                        Some(ConstraintSource::Binding),
+                    ));
                 }
             }
             Err(error) => {
-                findings.push(
-                    FindingBuilder {
-                        class: FindingClass::InvalidMac,
-                        severity: None,
-                        pointer: site.pointer.to_string(),
-                        table: site.table,
-                        key: site.key,
-                        field: Some(site.field),
-                        value: Some(site.value.to_string()),
-                        schema_path: Some(site.schema.display_path(site.node)),
-                        module: site.module.map(str::to_string),
-                        span: site.span,
-                        message: error.message,
-                        source: Some(ConstraintSource::Binding),
-                    }
-                    .build(site.text),
-                );
+                findings.push(site.finding_with(
+                    FindingClass::InvalidMac,
+                    error.message,
+                    Some(ConstraintSource::Binding),
+                ));
             }
         },
         None => {}
     }
 }
 
-// A row reference needs the row, its schema node, and the finding sink; the row is the unit.
-#[allow(clippy::too_many_arguments)]
 fn check_reference(
-    schema: &Schema,
-    projected: &Projected,
+    context: &ValidationContext<'_>,
     binding: &Binding,
     list: u32,
     row: &crate::instance::tree::Row,
     reference: &RefSpec,
     findings: &mut Findings,
-    text: &str,
-    module: Option<&str>,
 ) {
-    let node = if binding.key.leaves.contains(&reference.leaf) {
-        schema.child(list, &reference.leaf)
-    } else {
-        binding
-            .fields
-            .get(&reference.leaf)
-            .and_then(|leaf| find_leaf_under(schema, list, leaf))
-    };
-    let type_def = node.and_then(|node| schema.type_of(node));
-    let is_leafref = type_def.is_some_and(|type_def| {
-        type_def.leafref_path.is_some()
-            || type_def
+    let schema = context.schema;
+    let projected = context.projected;
+    let text = projected.doc.text.as_str();
+    let module = schema.module(list).map(|module| module.name.as_str());
+    for_each_row_value(schema, text, binding, row, list, module, |site| {
+        if site.field != reference.leaf.as_str() {
+            return;
+        }
+        let type_def = schema.type_of(site.node);
+        if type_def.is_some_and(|type_def| type_def.leafref_path.is_some()) {
+            // The YANG leafref check reports this reference with its target path.
+            return;
+        }
+        let is_leafref = type_def.is_some_and(|type_def| {
+            type_def
                 .unsupported
                 .iter()
                 .any(|unsupported| unsupported.kind == UnsupportedKind::Leafref)
-    });
-    let single_leafref = type_def.is_some_and(|type_def| type_def.leafref_path.is_some());
-    if single_leafref {
-        // The YANG leafref check reports this reference with its target path.
-        return;
-    }
-    let values: Vec<(String, String)> = match reference.kind {
-        RefKind::Identity => {
-            let value = if binding.key.leaves.contains(&reference.leaf) {
-                row.normalized.get(&reference.leaf).cloned()
-            } else {
-                row.fields
-                    .get(&reference.leaf)
-                    .and_then(FieldValue::scalar)
-                    .map(str::to_string)
-            };
-            value
-                .map(|value| vec![(value, row.pointer.clone())])
-                .unwrap_or_default()
-        }
-        RefKind::Member => {
-            let Some(field) = row.fields.get(&reference.leaf) else {
-                return;
-            };
-            field
-                .elements()
-                .into_iter()
-                .enumerate()
-                .map(|(index, value)| {
-                    (
-                        value.to_string(),
-                        format!(
-                            "{}/{index}",
-                            crate::configdb::import::field_pointer(
-                                &binding.table,
-                                &row.key_text,
-                                &reference.leaf
-                            )
-                        ),
-                    )
-                })
-                .collect()
-        }
-    };
-    for (value, pointer) in values {
-        let mut matches = 0u32;
-        for target in &reference.tables {
-            if projected.instance.row(target, &value).is_some() {
-                matches = matches.saturating_add(1);
-            }
-        }
+        });
+        let matches = reference
+            .tables
+            .iter()
+            .filter(|target| projected.instance.row(target, site.value).is_some())
+            .count();
         let (class, message) = if matches > 1 {
             (
                 FindingClass::RefAmbiguous,
-                format!("`{value}` matches rows in more than one target table"),
+                format!(
+                    "`{}` matches rows in more than one target table",
+                    site.value
+                ),
             )
         } else if matches == 0 {
             (
@@ -1048,225 +848,81 @@ fn check_reference(
                     FindingClass::UnreferencedBinding
                 },
                 format!(
-                    "`{value}` names no row in {}",
+                    "`{}` names no row in {}",
+                    site.value,
                     reference.tables.join(" or ")
                 ),
             )
         } else {
-            continue;
+            return;
         };
-        findings.push(
-            FindingBuilder {
-                class,
-                severity: None,
-                pointer,
-                table: &binding.table,
-                key: &row.key_text,
-                field: Some(&reference.leaf),
-                value: Some(value),
-                schema_path: node.map(|node| schema.display_path(node)),
-                module: module.map(str::to_string),
-                span: row
-                    .field_spans
-                    .get(&reference.leaf)
-                    .copied()
-                    .unwrap_or(row.span),
-                message,
-                source: Some(if is_leafref {
-                    ConstraintSource::Yang
-                } else {
-                    ConstraintSource::Binding
-                }),
-            }
-            .build(text),
-        );
-    }
+        let source = if is_leafref {
+            ConstraintSource::Yang
+        } else {
+            ConstraintSource::Binding
+        };
+        findings.push(site.finding_with(class, message, Some(source)));
+    });
 }
 
-// The leafref walk shares the row and its binding; no caller varies them separately.
-#[allow(clippy::too_many_arguments)]
 fn check_leafrefs(
-    schema: &Schema,
-    projected: &Projected,
+    context: &ValidationContext<'_>,
     binding: &Binding,
     list: u32,
     row: &crate::instance::tree::Row,
     findings: &mut Findings,
-    text: &str,
-    module: Option<&str>,
 ) {
-    let mut checks: Vec<(&str, u32, String, String)> = Vec::new();
-    for key_leaf in &binding.key.leaves {
-        let Some(node) = schema.child(list, key_leaf) else {
-            continue;
-        };
-        let Some(value) = row.normalized.get(key_leaf) else {
-            continue;
-        };
-        checks.push((key_leaf, node, value.clone(), row.pointer.clone()));
-    }
-    for (config_field, schema_leaf) in &binding.fields {
-        let Some(node) = find_leaf_under(schema, list, schema_leaf) else {
-            continue;
-        };
-        let Some(field) = row.fields.get(config_field) else {
-            continue;
-        };
-        match field {
-            FieldValue::Scalar(value) => {
-                checks.push((config_field, node, value.clone(), row.pointer.clone()));
-            }
-            FieldValue::Array(values) => {
-                for (index, value) in values.iter().enumerate() {
-                    checks.push((
-                        config_field,
-                        node,
-                        value.clone(),
-                        format!(
-                            "{}/{index}",
-                            crate::configdb::import::field_pointer(
-                                &binding.table,
-                                &row.key_text,
-                                config_field
-                            )
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    for (config_field, node, value, pointer) in checks {
-        let Some(type_def) = schema.type_of(node) else {
-            continue;
+    let schema = context.schema;
+    let projected = context.projected;
+    let text = projected.doc.text.as_str();
+    let module = schema.module(list).map(|module| module.name.as_str());
+    for_each_row_value(schema, text, binding, row, list, module, |site| {
+        let Some(type_def) = schema.type_of(site.node) else {
+            return;
         };
         let Some(path) = type_def.leafref_path.as_deref() else {
-            continue;
+            return;
         };
         if !type_def.require_instance {
-            continue;
+            return;
         }
-        let Some((target_table, _target_leaf)) = leafref_target(path) else {
-            findings.push(
-                FindingBuilder {
-                    class: FindingClass::LeafrefUnverifiable,
-                    severity: None,
-                    pointer,
-                    table: &binding.table,
-                    key: &row.key_text,
-                    field: Some(config_field),
-                    value: Some(value),
-                    schema_path: Some(schema.display_path(node)),
-                    module: module.map(str::to_string),
-                    span: row.span,
-                    message: format!(
-                        "leafref target `{path}` is outside the four bound-table shapes"
-                    ),
-                    source: None,
-                }
-                .build(text),
-            );
-            continue;
+        let Some(target) = type_def.leafref_target else {
+            findings.push(site.finding(
+                FindingClass::LeafrefUnverifiable,
+                format!("leafref target `{path}` is not a bound table"),
+            ));
+            return;
         };
-        if projected.instance.row(target_table, &value).is_none() {
-            findings.push(
-                FindingBuilder {
-                    class: FindingClass::BrokenLeafref,
-                    severity: None,
-                    pointer,
-                    table: &binding.table,
-                    key: &row.key_text,
-                    field: Some(config_field),
-                    value: Some(value.clone()),
-                    schema_path: Some(schema.display_path(node)),
-                    module: module.map(str::to_string),
-                    span: row.span,
-                    message: format!("leafref `{path}` has no instance in `{target_table}`"),
-                    source: None,
-                }
-                .build(text),
-            );
+        let Some(target_table) = binding_table(schema, target, &context.list_bindings) else {
+            findings.push(site.finding(
+                FindingClass::LeafrefUnverifiable,
+                format!("leafref target `{path}` is not a bound table"),
+            ));
+            return;
+        };
+        if projected.instance.row(target_table, site.value).is_none() {
+            findings.push(site.finding(
+                FindingClass::BrokenLeafref,
+                format!("leafref `{path}` has no instance in `{target_table}`"),
+            ));
         }
-    }
+    });
 }
 
-fn leafref_target(path: &str) -> Option<(&'static str, &'static str)> {
-    let segments: Vec<&str> = path
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| segment.split_once(':').map_or(segment, |(_, name)| name))
-        .collect();
-    let has = |first: &str, second: &str| {
-        segments
-            .windows(2)
-            .any(|window| window.first() == Some(&first) && window.get(1) == Some(&second))
-    };
-    if has("VLAN", "VLAN_LIST") {
-        Some(("VLAN", "name"))
-    } else if has("ACL_TABLE", "ACL_TABLE_LIST") {
-        Some(("ACL_TABLE", "ACL_TABLE_NAME"))
-    } else if has("PORT", "PORT_LIST") {
-        Some(("PORT", "name"))
-    } else if has("PORTCHANNEL", "PORTCHANNEL_LIST") {
-        Some(("PORTCHANNEL", "name"))
-    } else {
-        None
-    }
-}
-
-fn validate_vlan_conflicts(projected: &Projected, findings: &mut Findings, text: &str) {
-    let Some(table) = projected.instance.table("VLAN") else {
-        return;
-    };
-    let mut by_id: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for row in table.rows.values() {
-        let Some(vlanid) = row.fields.get("vlanid").and_then(FieldValue::scalar) else {
-            continue;
-        };
-        if let Some(first) = by_id.insert(vlanid.to_string(), row.key_text.clone()) {
-            findings.push(
-                FindingBuilder {
-                    class: FindingClass::ValueConflict,
-                    severity: None,
-                    pointer: row.pointer.clone(),
-                    table: "VLAN",
-                    key: &row.key_text,
-                    field: Some("vlanid"),
-                    value: Some(vlanid.to_string()),
-                    schema_path: None,
-                    module: None,
-                    span: row.field_spans.get("vlanid").copied().unwrap_or(row.span),
-                    message: format!("VLAN id {vlanid} is also used by `{first}`"),
-                    source: None,
-                }
-                .build(text),
-            );
+/// The binding table whose list contains a resolved leafref target.
+fn binding_table<'a>(
+    schema: &Schema,
+    target: u32,
+    list_bindings: &'a BTreeMap<u32, &'a Binding>,
+) -> Option<&'a str> {
+    let mut current = Some(target);
+    while let Some(id) = current {
+        if schema.kind(id) == Some(NodeKind::List) {
+            return list_bindings.get(&id).map(|binding| binding.table.as_str());
         }
-        let name_number = row
-            .key_text
-            .strip_prefix("Vlan")
-            .and_then(|digits| digits.parse::<u32>().ok());
-        if let Some(number) = name_number
-            && number.to_string() != vlanid
-        {
-            findings.push(
-                FindingBuilder {
-                    class: FindingClass::ValueConflict,
-                    severity: None,
-                    pointer: row.pointer.clone(),
-                    table: "VLAN",
-                    key: &row.key_text,
-                    field: Some("vlanid"),
-                    value: Some(vlanid.to_string()),
-                    schema_path: None,
-                    module: None,
-                    span: row.span,
-                    message: format!("key `{}` and vlanid `{vlanid}` disagree", row.key_text),
-                    source: None,
-                }
-                .build(text),
-            );
-        }
+        current = schema.data_parent(id);
     }
+    None
 }
 
 fn parse_range(text: &str) -> Option<(i128, i128)> {

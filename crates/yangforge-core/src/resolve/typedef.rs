@@ -269,10 +269,11 @@ fn apply_restrictions(
                     return None;
                 }
                 if let Some(unsupported) = &pattern.unsupported {
-                    base.unsupported.push(crate::schema::types::TypeUnsupported {
-                        kind: crate::schema::types::UnsupportedKind::Pattern,
-                        reason: format!("pattern `{source}`: {unsupported}"),
-                    });
+                    base.unsupported
+                        .push(crate::schema::types::TypeUnsupported {
+                            kind: crate::schema::types::UnsupportedKind::Pattern,
+                            reason: format!("pattern `{source}`: {unsupported}"),
+                        });
                 }
                 base.patterns.push(pattern);
             }
@@ -360,10 +361,11 @@ fn apply_restrictions(
                 if let Some(member_type) = schema.types.get(usize::try_from(member).ok()?)
                     && member_type.leafref_path.is_some()
                 {
-                    base.unsupported.push(crate::schema::types::TypeUnsupported {
-                        kind: crate::schema::types::UnsupportedKind::Leafref,
-                        reason: "a leafref union member has no single target".to_string(),
-                    });
+                    base.unsupported
+                        .push(crate::schema::types::TypeUnsupported {
+                            kind: crate::schema::types::UnsupportedKind::Leafref,
+                            reason: "a leafref union member has no single target".to_string(),
+                        });
                 }
                 base.members.push(member);
             }
@@ -396,11 +398,12 @@ fn apply_restrictions(
             .any(|member| member.leafref_path.is_some())
             && base.members.len() > 1
         {
-            base.unsupported.push(crate::schema::types::TypeUnsupported {
-                kind: crate::schema::types::UnsupportedKind::Leafref,
-                reason: "a leafref union member is supported only when it is the sole member"
-                    .to_string(),
-            });
+            base.unsupported
+                .push(crate::schema::types::TypeUnsupported {
+                    kind: crate::schema::types::UnsupportedKind::Leafref,
+                    reason: "a leafref union member is supported only when it is the sole member"
+                        .to_string(),
+                });
         }
     }
     Some(())

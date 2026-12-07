@@ -84,6 +84,80 @@ fn probe_binding() -> Binding {
     }
 }
 
+fn compile_leafref_probe() -> yangforge_core::Schema {
+    let text = r#"
+module refprobe {
+  yang-version 1.1;
+  namespace "urn:refprobe";
+  prefix r;
+  container refprobe {
+    list TARGETS {
+      key "name";
+      leaf name { type string; }
+    }
+    list SOURCES {
+      key "name";
+      leaf name { type string; }
+      leaf target {
+        type leafref { path "/r:refprobe/r:TARGETS/r:name"; }
+      }
+    }
+  }
+}
+"#;
+    match compile(
+        &[LoadUnit {
+            filename: "refprobe.yang".to_string(),
+            text: text.to_string(),
+        }],
+        &CompileOptions::default(),
+    ) {
+        Ok(compiled) => compiled.schema,
+        Err(error) => panic!("compile: {error}"),
+    }
+}
+
+fn leafref_probe_binding(table: &str, list: &str, fields: &[(&str, &str)]) -> Binding {
+    Binding {
+        format: FORMAT.to_string(),
+        module: "refprobe".to_string(),
+        table: table.to_string(),
+        schema_path: format!("/refprobe:refprobe/{list}"),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: BTreeMap::new(),
+        },
+        fields: fields
+            .iter()
+            .map(|(field, leaf)| ((*field).to_string(), (*leaf).to_string()))
+            .collect(),
+        constraints: BTreeMap::new(),
+        refs: Vec::new(),
+        rank: 10,
+    }
+}
+
+#[test]
+fn a_leafref_to_any_bound_table_is_checked() {
+    let schema = compile_leafref_probe();
+    let bindings = BindingSet::new(vec![
+        leafref_probe_binding("TARGETS", "TARGETS", &[]),
+        leafref_probe_binding("SOURCES", "SOURCES", &[("target", "target")]),
+    ])
+    .expect("bindings");
+    let text = r#"{"TARGETS": {"t1": {}}, "SOURCES": {"s1": {"target": "missing"}}}"#;
+    let projected = project("config_db.json", text.as_bytes(), &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert!(
+        report.findings().iter().any(|finding| {
+            finding.class == FindingClass::BrokenLeafref && finding.pointer == "/SOURCES/s1/target"
+        }),
+        "{}",
+        report.to_json()
+    );
+}
+
 #[test]
 fn unsupported_patterns_and_xpath_and_deviations_are_unverifiable() {
     let schema = compile_probe();

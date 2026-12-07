@@ -5,6 +5,7 @@ pub mod findings;
 pub mod mac;
 pub mod report;
 pub mod rules;
+mod sonic;
 pub(crate) mod xpath_context;
 
 pub use findings::{

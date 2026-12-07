@@ -258,7 +258,11 @@ impl std::fmt::Display for TypeError {
         match self {
             Self::InvalidLexical { expected } => write!(formatter, "expected {expected}"),
             Self::Range { intervals } => {
-                write!(formatter, "value is outside {}", render_intervals(intervals))
+                write!(
+                    formatter,
+                    "value is outside {}",
+                    render_intervals(intervals)
+                )
             }
             Self::Length { intervals, length } => write!(
                 formatter,
@@ -340,6 +344,8 @@ pub struct TypeDef {
     pub bases: Vec<String>,
     /// `leafref` path, resolved by the compiler.
     pub leafref_path: Option<String>,
+    /// Resolved leaf or leaf-list a leafref targets.
+    pub leafref_target: Option<u32>,
     /// Unit whose import scope applies to the leafref path.
     pub path_unit: u16,
     /// `leafref` or `instance-identifier` require-instance flag.
@@ -368,6 +374,7 @@ impl TypeDef {
             fraction_digits: 0,
             bases: Vec::new(),
             leafref_path: None,
+            leafref_target: None,
             path_unit: 0,
             require_instance: false,
             members: Vec::new(),

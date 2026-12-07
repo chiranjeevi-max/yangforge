@@ -279,6 +279,10 @@ fn resolve_one(
     let mut resolved = target_type;
     resolved.name = "leafref".to_string();
     resolved.leafref_path = Some(path_text);
+    // A chain keeps the final target the recursive pass already recorded.
+    if resolved.leafref_target.is_none() {
+        resolved.leafref_target = Some(target);
+    }
     resolved.path_unit = path_unit;
     resolved.require_instance = type_def.require_instance;
     resolved.default = type_def.default;
