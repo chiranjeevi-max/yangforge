@@ -204,7 +204,6 @@ impl Parser<'_> {
     }
 }
 
-
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
@@ -216,10 +215,7 @@ mod tests {
             .expect("valid JSON");
         assert_eq!(value.get("a").and_then(Json::as_str), Some("x\"y"));
         assert_eq!(
-            value
-                .get("b")
-                .and_then(Json::as_array)
-                .map(<[Json]>::len),
+            value.get("b").and_then(Json::as_array).map(<[Json]>::len),
             Some(3)
         );
         assert_eq!(

@@ -290,4 +290,3 @@ impl Response {
         String::from_utf8_lossy(&self.body).to_string()
     }
 }
-

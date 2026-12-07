@@ -22,40 +22,54 @@ pub(crate) fn resolve_leaf_type(
 ) -> Option<u32> {
     let type_statement = statement.child(Keyword::Type)?;
     let mut stack = Vec::new();
-    resolve_type(program, schema, unit, scope, type_statement, &mut stack, 0)
+    resolve_type(
+        program,
+        schema,
+        TypeCursor {
+            unit,
+            scope,
+            statement: type_statement,
+            depth: 0,
+        },
+        &mut stack,
+    )
 }
 
-// The resolver cursor (program, schema, unit, scope, stack, depth) travels as one unit.
-#[allow(clippy::too_many_arguments)]
+/// One typedef-chain position: the statement, its scope, and its depth.
+struct TypeCursor<'a> {
+    unit: u16,
+    scope: u32,
+    statement: &'a Statement,
+    depth: u32,
+}
+
 fn resolve_type(
     program: &mut Program<'_>,
     schema: &mut Schema,
-    unit: u16,
-    scope: u32,
-    type_statement: &Statement,
+    cursor: TypeCursor<'_>,
     stack: &mut Vec<(u16, u32)>,
-    depth: u32,
 ) -> Option<u32> {
-    if depth > MAX_TYPEDEF_DEPTH {
+    if cursor.depth > MAX_TYPEDEF_DEPTH {
         program.error(
             DiagCode::TypedefDepth,
-            unit,
-            type_statement.span,
+            cursor.unit,
+            cursor.statement.span,
             format!("typedef chain exceeds the {MAX_TYPEDEF_DEPTH}-level limit"),
         );
         return None;
     }
-    let name = type_statement.argument().unwrap_or("");
+    let name = cursor.statement.argument().unwrap_or("");
     let mut base = if let Some(base_type) = BaseType::from_name(name) {
-        TypeDef::builtin(base_type, type_statement.span)
+        TypeDef::builtin(base_type, cursor.statement.span)
     } else {
-        let def = match program.lookup_qualified(scope, unit, DefKind::Typedef, name) {
+        let def = match program.lookup_qualified(cursor.scope, cursor.unit, DefKind::Typedef, name)
+        {
             Ok(Some(def)) => def.clone(),
             Ok(None) => {
                 program.error(
                     DiagCode::TypedefNotFound,
-                    unit,
-                    type_statement.span,
+                    cursor.unit,
+                    cursor.statement.span,
                     format!("type `{name}` is not a built-in and no typedef is visible"),
                 );
                 return None;
@@ -74,8 +88,8 @@ fn resolve_type(
             chain.push(name.to_string());
             program.error(
                 DiagCode::TypedefCycle,
-                unit,
-                type_statement.span,
+                cursor.unit,
+                cursor.statement.span,
                 format!("typedef cycle: {}", chain.join(" -> ")),
             );
             return None;
@@ -83,8 +97,8 @@ fn resolve_type(
         if stack.len() >= MAX_TYPEDEF_DEPTH as usize {
             program.error(
                 DiagCode::TypedefDepth,
-                unit,
-                type_statement.span,
+                cursor.unit,
+                cursor.statement.span,
                 format!("typedef chain exceeds the {MAX_TYPEDEF_DEPTH}-level limit"),
             );
             return None;
@@ -94,11 +108,13 @@ fn resolve_type(
         let resolved = resolve_type(
             program,
             schema,
-            def.unit,
-            def.body_scope,
-            inner,
+            TypeCursor {
+                unit: def.unit,
+                scope: def.body_scope,
+                statement: inner,
+                depth: cursor.depth.saturating_add(1),
+            },
             stack,
-            depth.saturating_add(1),
         );
         stack.pop();
         let mut resolved = schema.types.get(usize::try_from(resolved?).ok()?)?.clone();
@@ -109,40 +125,26 @@ fn resolve_type(
         {
             resolved.default = Some(default.to_string());
         }
-        resolved.span = type_statement.span;
+        resolved.span = cursor.statement.span;
         resolved
     };
 
-    apply_restrictions(
-        program,
-        schema,
-        unit,
-        scope,
-        &mut base,
-        type_statement,
-        stack,
-        depth,
-    )?;
+    apply_restrictions(program, schema, cursor, &mut base, stack)?;
 
     let id = u32::try_from(schema.types.len()).ok()?;
     schema.types.push(base);
     Some(id)
 }
 
-// The resolver cursor (program, schema, unit, scope, stack, depth) travels as one unit.
-#[allow(clippy::too_many_arguments)]
 fn apply_restrictions(
     program: &mut Program<'_>,
     schema: &mut Schema,
-    unit: u16,
-    scope: u32,
+    cursor: TypeCursor<'_>,
     base: &mut TypeDef,
-    type_statement: &Statement,
     stack: &mut Vec<(u16, u32)>,
-    depth: u32,
 ) -> Option<()> {
     if base.base == BaseType::Decimal64 && base.fraction_digits == 0 {
-        for child in type_statement.children_of(Keyword::FractionDigits) {
+        for child in cursor.statement.children_of(Keyword::FractionDigits) {
             let Some(text) = child.argument() else {
                 continue;
             };
@@ -153,23 +155,23 @@ fn apply_restrictions(
             break;
         }
     } else if base.base == BaseType::Decimal64
-        && let Some(child) = type_statement.child(Keyword::FractionDigits)
+        && let Some(child) = cursor.statement.child(Keyword::FractionDigits)
     {
         program.error(
             DiagCode::InvalidArgument,
-            unit,
+            cursor.unit,
             child.span,
             "a derived decimal64 may not change fraction-digits",
         );
         return None;
     }
     if base.base == BaseType::Enumeration {
-        apply_enums(program, unit, base, type_statement)?;
+        apply_enums(program, cursor.unit, base, cursor.statement)?;
     }
     if base.base == BaseType::Bits {
-        apply_bits(program, unit, base, type_statement)?;
+        apply_bits(program, cursor.unit, base, cursor.statement)?;
     }
-    for child in &type_statement.children {
+    for child in &cursor.statement.children {
         match child.keyword {
             Keyword::Range => {
                 let Some(text) = child.argument() else {
@@ -186,7 +188,7 @@ fn apply_restrictions(
                         if intervals.len() > 64 {
                             program.error(
                                 DiagCode::LimitExceeded,
-                                unit,
+                                cursor.unit,
                                 child.span,
                                 "range has more than 64 intervals",
                             );
@@ -197,7 +199,7 @@ fn apply_restrictions(
                     Err(message) => {
                         program.error(
                             DiagCode::RangeOutOfBase,
-                            unit,
+                            cursor.unit,
                             child.span,
                             format!("invalid range `{text}`: {message}"),
                         );
@@ -212,7 +214,7 @@ fn apply_restrictions(
                 if !base.base.has_length() {
                     program.error(
                         DiagCode::StatementNotAllowed,
-                        unit,
+                        cursor.unit,
                         child.span,
                         "`length` applies only to string and binary",
                     );
@@ -224,7 +226,7 @@ fn apply_restrictions(
                         if intervals.len() > 64 {
                             program.error(
                                 DiagCode::LimitExceeded,
-                                unit,
+                                cursor.unit,
                                 child.span,
                                 "length has more than 64 intervals",
                             );
@@ -235,7 +237,7 @@ fn apply_restrictions(
                     Err(message) => {
                         program.error(
                             DiagCode::LengthOutOfBase,
-                            unit,
+                            cursor.unit,
                             child.span,
                             format!("invalid length `{text}`: {message}"),
                         );
@@ -247,7 +249,7 @@ fn apply_restrictions(
                 if base.base != BaseType::String {
                     program.error(
                         DiagCode::StatementNotAllowed,
-                        unit,
+                        cursor.unit,
                         child.span,
                         "`pattern` applies only to string",
                     );
@@ -262,7 +264,7 @@ fn apply_restrictions(
                 if base.patterns.len() >= 32 {
                     program.error(
                         DiagCode::LimitExceeded,
-                        unit,
+                        cursor.unit,
                         child.span,
                         "type has more than 32 patterns",
                     );
@@ -292,7 +294,7 @@ fn apply_restrictions(
                 if base.base != BaseType::Leafref {
                     program.error(
                         DiagCode::StatementNotAllowed,
-                        unit,
+                        cursor.unit,
                         child.span,
                         "`path` applies only to leafref",
                     );
@@ -301,14 +303,14 @@ fn apply_restrictions(
                 if parse_leafref_path(text).is_err() {
                     program.error(
                         DiagCode::InvalidArgument,
-                        unit,
+                        cursor.unit,
                         child.span,
                         format!("invalid leafref path `{text}`"),
                     );
                     return None;
                 }
                 base.leafref_path = Some(text.to_string());
-                base.path_unit = unit;
+                base.path_unit = cursor.unit;
             }
             Keyword::RequireInstance => {
                 let Some(text) = child.argument() else {
@@ -317,7 +319,7 @@ fn apply_restrictions(
                 if !matches!(base.base, BaseType::Leafref | BaseType::InstanceIdentifier) {
                     program.error(
                         DiagCode::StatementNotAllowed,
-                        unit,
+                        cursor.unit,
                         child.span,
                         "`require-instance` applies only to leafref and instance-identifier",
                     );
@@ -332,7 +334,7 @@ fn apply_restrictions(
                 let Some(name) = child.argument() else {
                     continue;
                 };
-                match crate::resolve::identity::resolve_identity(program, unit, name) {
+                match crate::resolve::identity::resolve_identity(program, cursor.unit, name) {
                     Ok((module, local)) => {
                         let key = format!("{}:{local}", program.module_name(module));
                         if !base.bases.contains(&key) {
@@ -352,11 +354,13 @@ fn apply_restrictions(
                 let member = resolve_type(
                     program,
                     schema,
-                    unit,
-                    scope,
-                    child,
+                    TypeCursor {
+                        unit: cursor.unit,
+                        scope: cursor.scope,
+                        statement: child,
+                        depth: cursor.depth.saturating_add(1),
+                    },
                     stack,
-                    depth.saturating_add(1),
                 )?;
                 if let Some(member_type) = schema.types.get(usize::try_from(member).ok()?)
                     && member_type.leafref_path.is_some()
@@ -376,8 +380,8 @@ fn apply_restrictions(
         if base.members.len() > 64 {
             program.error(
                 DiagCode::LimitExceeded,
-                unit,
-                type_statement.span,
+                cursor.unit,
+                cursor.statement.span,
                 "union has more than 64 members",
             );
             return None;
