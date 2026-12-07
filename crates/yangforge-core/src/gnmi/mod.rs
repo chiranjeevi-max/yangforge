@@ -9,6 +9,7 @@
 pub mod clock;
 pub mod path;
 pub mod set;
+mod set_validate;
 pub mod store;
 pub mod subscribe;
 pub mod telemetry;
