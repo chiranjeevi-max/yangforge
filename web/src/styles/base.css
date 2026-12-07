@@ -259,6 +259,10 @@ kbd {
   color: var(--unverifiable);
 }
 
+.tone-info {
+  color: var(--muted-foreground);
+}
+
 /* Epistemic honesty: unverifiable is never folded into pass or error. */
 .unverifiable-rule {
   border-left: 2px dashed var(--unverifiable);

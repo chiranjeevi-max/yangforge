@@ -18,6 +18,7 @@ import type { Foley } from "../audio/foley";
 import { announce, mountLiveRegion } from "../ui/live-region.ts";
 import type { ToastHost } from "../ui/toast";
 import { icon } from "../ui/icon.ts";
+import { trapTab } from "../ui/focus.ts";
 import { el, focusWithoutScroll, isTextEntry } from "../util/dom.ts";
 import { formatCount, formatTimestamp, plural, shortId } from "../util/fmt.ts";
 import { STORAGE_KEYS, writeMuted, writeStored } from "../util/storage.ts";
@@ -41,9 +42,6 @@ export interface Shell {
   element: HTMLElement;
   router: Router;
 }
-
-const FOCUSABLE =
-  "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 export function createShell(deps: ShellDeps): Shell {
   const { store, actions, foley } = deps;
@@ -237,25 +235,7 @@ export function createShell(deps: ShellDeps): Shell {
       closeSheet();
       return;
     }
-    if (event.key !== "Tab") {
-      return;
-    }
-    const items = [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (item) => item.getClientRects().length > 0,
-    );
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (first === undefined || last === undefined) {
-      event.preventDefault();
-      return;
-    }
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      focusWithoutScroll(last);
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      focusWithoutScroll(first);
-    }
+    trapTab(event, sheet);
   });
   scrim.addEventListener("click", closeSheet);
   modulesTrigger.addEventListener("click", () => {

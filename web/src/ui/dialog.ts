@@ -5,6 +5,7 @@
 
 import { el, on } from "../util/dom.ts";
 import { iconButton } from "./button.ts";
+import { focusable, trapTab } from "./focus.ts";
 
 export interface DialogOptions {
   title: string;
@@ -20,14 +21,6 @@ export interface DialogHandle {
 }
 
 let sequence = 0;
-
-const FOCUSABLE =
-  "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
-
-function focusable(dialog: HTMLDialogElement): HTMLElement[] {
-  const found = dialog.querySelectorAll<HTMLElement>(FOCUSABLE);
-  return [...found].filter((element) => element.getClientRects().length > 0);
-}
 
 export function openDialog(options: DialogOptions): DialogHandle {
   sequence += 1;
@@ -94,23 +87,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
   );
   cleanups.push(
     on(dialog, "keydown", (event) => {
-      if (event.key !== "Tab") {
-        return;
-      }
-      const items = focusable(dialog);
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (first === undefined || last === undefined) {
-        event.preventDefault();
-        return;
-      }
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, dialog);
     }),
   );
   dialog.addEventListener("close", finish);

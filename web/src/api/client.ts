@@ -474,7 +474,7 @@ const CLOSE_CODES: ReadonlySet<string> = new Set([
 export type StreamStatus = "connecting" | "open" | "reconnecting" | "closed";
 
 export interface StreamCallbacks {
-  onEvent(event: StreamEvent): void;
+  onEvents(events: readonly StreamEvent[]): void;
   onClose(close: StreamClose): void;
   onStatus(status: StreamStatus): void;
   onOverflow(dropped: number): void;
@@ -539,12 +539,12 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     }
     flushTimer = window.requestAnimationFrame(() => {
       flushTimer = null;
-      let delivered = 0;
-      while (queue.length > 0 && delivered < FLUSH_BATCH) {
-        const event = queue.shift();
-        if (event !== undefined) {
-          callbacks.onEvent(event);
-          delivered += 1;
+      const batch = queue.splice(0, FLUSH_BATCH);
+      if (batch.length > 0) {
+        callbacks.onEvents(batch);
+        const last = batch[batch.length - 1];
+        if (last !== undefined) {
+          lastSeq = last.seq;
         }
       }
       if (queue.length > 0) {
@@ -554,7 +554,6 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
   };
 
   const enqueue = (event: StreamEvent): void => {
-    lastSeq = event.seq;
     if (queue.length >= QUEUE_CAP) {
       queue.shift();
       dropped += 1;

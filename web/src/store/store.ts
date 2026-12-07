@@ -14,7 +14,6 @@ import type {
   HealthInfo,
   NodeKind,
   PlanEdge,
-  PlanOperation,
   PlanResponse,
   SchemaModule,
   SchemaNodeDetail,
@@ -169,8 +168,6 @@ export interface AppState {
   diffPair: DiffPair;
   telemetry: LoadState<TelemetrySession>;
   telemetryDraft: TelemetryDraft;
-  lastAction: string;
-  epoch: number;
 }
 
 export type Action =
@@ -228,8 +225,7 @@ export type Action =
   | { type: "telemetry/overflow"; dropped: number }
   | { type: "telemetry/clock"; nowNs: number; manual: boolean; tick: number }
   | { type: "telemetry/reset" }
-  | { type: "telemetry/draft"; draft: Partial<TelemetryDraft> }
-  | { type: "status/text"; text: string };
+  | { type: "telemetry/draft"; draft: Partial<TelemetryDraft> };
 
 const EMPTY_SELECTION: Selection = {
   nodePath: null,
@@ -281,8 +277,6 @@ export function initialise(seed: StoreSeed = {}): AppState {
       suppressRedundant: false,
       updatesOnly: false,
     },
-    lastAction: "boot",
-    epoch: 0,
   };
 }
 
@@ -362,7 +356,7 @@ export function reduce(state: AppState, action: Action): AppState {
     case "view/set":
       return state.view === action.view
         ? state
-        : { ...state, view: action.view, epoch: state.epoch + 1 };
+        : { ...state, view: action.view };
     case "modules/open":
       return state.modulesOpen === action.open ? state : { ...state, modulesOpen: action.open };
     case "mute/set":
@@ -530,8 +524,6 @@ export function reduce(state: AppState, action: Action): AppState {
       }
       return { ...state, telemetryDraft: draft };
     }
-    case "status/text":
-      return state.lastAction === action.text ? state : { ...state, lastAction: action.text };
   }
 }
 
@@ -604,33 +596,6 @@ export function pendingFeatureCount(state: AppState): number {
   return count;
 }
 
-export function selectedFinding(state: AppState): Finding | null {
-  if (state.validate.status !== "ready" || state.selection.findingId === null) {
-    return null;
-  }
-  return (
-    state.validate.data.findings.find((finding) => finding.id === state.selection.findingId) ??
-    null
-  );
-}
-
-export function selectedOperation(state: AppState): PlanOperation | null {
-  if (state.diff.status !== "ready" || state.diff.data.plan === null) {
-    return null;
-  }
-  return state.diff.data.plan.ops.find((operation) => operation.id === state.selection.opId) ?? null;
-}
-
-export function selectedEvent(state: AppState): StreamEvent | null {
-  if (state.telemetry.status !== "ready" || state.selection.eventSeq === null) {
-    return null;
-  }
-  return (
-    state.telemetry.data.events.find((event) => event.seq === state.selection.eventSeq) ?? null
-  );
-}
-
-/** Diff fixtures either live under `config_db/` or under `diff/`. */
 export function diffFixturePath(fixture: string): string {
   return fixture.startsWith("diff/") ? fixture : `config_db/${fixture}`;
 }
