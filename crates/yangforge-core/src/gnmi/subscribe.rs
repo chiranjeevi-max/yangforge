@@ -6,7 +6,7 @@
 //! `ON_CHANGE` because the simulated counter changes only when sampled.
 
 use crate::gnmi::path::{
-    GnmiPath, MAX_SUBSCRIPTION_PATHS, ResolveError, ResolvedPath, parse_path, pointer_of, resolve,
+    GnmiPath, MAX_SUBSCRIPTION_PATHS, ResolvedPath, parse_path, pointer_of, resolve,
 };
 use crate::gnmi::store::resolved_canonical;
 use crate::gnmi::value::Rendered;
@@ -200,17 +200,8 @@ pub fn validate_request(
         let pointer = pointer_of(&combined);
         let pointer_for_error = pointer.clone();
         let resolved = resolve(schema, &combined, true).map_err(|error| {
-            let class = match &error {
-                ResolveError::NotFound { .. } => "path_not_found",
-                ResolveError::Ambiguous { .. } => "ambiguous_node",
-                ResolveError::UnknownKey { .. } => "path_unknown_key",
-                ResolveError::KeyRequired { .. } => "path_key_required",
-                ResolveError::KeysNotAllowed { .. } => "path_unknown_key",
-                ResolveError::NotData { .. } => "path_not_data",
-                ResolveError::Wildcard { .. } => "path_wildcard",
-            };
             SubscribeError {
-                class,
+                class: error.class(),
                 path: combined.canonical(),
                 pointer: pointer_for_error,
                 message: error.to_string(),

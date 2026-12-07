@@ -41,7 +41,7 @@ pub(crate) fn resolve(program: &mut Program<'_>, schema: &mut Schema, arena: &Ar
             && let Some(type_def) = schema
                 .types
                 .get(usize::try_from(type_id).unwrap_or(usize::MAX))
-            && let Some(reason) = type_def.is_unverifiable().map(str::to_string)
+            && let Some(reason) = type_def.is_unverifiable().map(|item| item.reason.clone())
         {
             if let Some(node_data) = schema.nodes.get_mut(index) {
                 node_data.flags |= flags::UNVERIFIABLE;

@@ -8,7 +8,7 @@ use crate::error::Severity;
 use crate::instance::value::FieldValue;
 use crate::schema::node::{NodeKind, flags};
 use crate::schema::pattern::{Match, Pattern};
-use crate::schema::types::{BaseType, TypeDef, TypeError};
+use crate::schema::types::{BaseType, TypeDef, TypeError, UnsupportedKind};
 use crate::schema::xpath;
 use crate::schema::xpath::XPathSupport;
 use crate::schema::{Constraint, Schema};
@@ -346,11 +346,11 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
         return;
     };
     let unsupported = type_def.is_unverifiable();
-    if let Some(reason) = unsupported
+    if let Some(unsupported) = unsupported
         && type_def.leafref_path.is_none()
-        && !(reason.contains("leafref") && site.reference_covered)
+        && !(unsupported.kind == UnsupportedKind::Leafref && site.reference_covered)
     {
-        let class = if reason.contains("leafref") {
+        let class = if unsupported.kind == UnsupportedKind::Leafref {
             FindingClass::LeafrefUnverifiable
         } else {
             FindingClass::PatternUnsupported
@@ -367,7 +367,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
                 schema_path: Some(site.schema.display_path(site.node)),
                 module: site.module.map(str::to_string),
                 span: site.span,
-                message: reason.to_string(),
+                message: unsupported.reason.clone(),
                 source: None,
             }
             .build(site.text),
@@ -377,7 +377,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
     if unsupported.is_none()
         && let Err(error) = type_def.parse(site.value, &site.schema.types)
     {
-        type_class = Some(push_type_error(findings, site, &error, type_def));
+        type_class = Some(push_type_error(findings, site, &error));
     }
     if let Some(constraint) = site.constraint {
         check_constraint(findings, site, constraint, type_def, type_class);
@@ -636,7 +636,6 @@ fn push_type_error(
     findings: &mut Findings,
     site: &ValueSite<'_>,
     error: &TypeError,
-    type_def: &TypeDef,
 ) -> FindingClass {
     let (class, message) = match error {
         TypeError::InvalidLexical { expected } => {
@@ -673,17 +672,14 @@ fn push_type_error(
                 offset.map_or_else(String::new, |offset| format!(" at offset {offset}"))
             ),
         ),
-        TypeError::Unsupported { reason } => (FindingClass::PatternUnsupported, reason.clone()),
-    };
-    let class = if class == FindingClass::PatternUnsupported
-        && type_def
-            .unsupported
-            .iter()
-            .any(|reason| reason.contains("leafref"))
-    {
-        FindingClass::LeafrefUnverifiable
-    } else {
-        class
+        TypeError::Unsupported { kind, reason } => {
+            let class = if *kind == UnsupportedKind::Leafref {
+                FindingClass::LeafrefUnverifiable
+            } else {
+                FindingClass::PatternUnsupported
+            };
+            (class, reason.clone())
+        }
     };
     findings.push(
         FindingBuilder {
@@ -987,7 +983,7 @@ fn check_reference(
             || type_def
                 .unsupported
                 .iter()
-                .any(|reason| reason.contains("leafref"))
+                .any(|unsupported| unsupported.kind == UnsupportedKind::Leafref)
     });
     let single_leafref = type_def.is_some_and(|type_def| type_def.leafref_path.is_some());
     if single_leafref {

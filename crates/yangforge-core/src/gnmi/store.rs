@@ -683,17 +683,8 @@ fn list_entry_prefix(schema: &Schema, resolved: &ResolvedPath) -> Option<String>
 }
 
 fn resolve_error(error: &ResolveError, pointer: &str) -> GetError {
-    let class = match error {
-        ResolveError::NotFound { .. } => "path_not_found",
-        ResolveError::Ambiguous { .. } => "ambiguous_node",
-        ResolveError::UnknownKey { .. } => "path_unknown_key",
-        ResolveError::KeyRequired { .. } => "path_key_required",
-        ResolveError::KeysNotAllowed { .. } => "path_unknown_key",
-        ResolveError::NotData { .. } => "path_not_data",
-        ResolveError::Wildcard { .. } => "path_wildcard",
-    };
     GetError {
-        class,
+        class: error.class(),
         pointer: pointer.to_string(),
         message: error.to_string(),
     }

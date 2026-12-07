@@ -152,12 +152,14 @@ async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             "value": change.value.as_ref().map(store_value_json),
         })).collect::<Vec<_>>(),
         "unverifiable": outcome.unverifiable,
+        // The candidate check is type/key/mandatory only; the full rule engine
+        // remains `POST /api/config/validate`.
         "checks": {
-            "types": outcome.types_checked,
-            "keys": outcome.keys_checked,
-            "mandatory": outcome.mandatory_checked,
-            "references": outcome.references_checked,
-            "must_when": outcome.constraints_checked,
+            "types": true,
+            "keys": true,
+            "mandatory": true,
+            "references": false,
+            "must_when": false,
         },
         "timestamp_ns": state.now_ns(),
     }))

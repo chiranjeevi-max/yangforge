@@ -133,7 +133,7 @@ fn build_node(
     let unsupported_type = schema
         .types
         .get(usize::try_from(type_id).unwrap_or(usize::MAX))
-        .and_then(|type_def| type_def.is_unverifiable().map(str::to_string));
+        .and_then(|type_def| type_def.is_unverifiable().map(|item| item.reason.clone()));
     if unsupported_type.is_some() {
         flags_value |= flags::UNVERIFIABLE;
     }

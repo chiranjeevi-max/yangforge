@@ -132,8 +132,11 @@ pub fn support(text: &str) -> XPathSupport {
 
 /// Parses an expression.
 pub fn parse(text: &str) -> Result<Expr, XPathUnsupported> {
+    let (tokens, offsets) = tokenize(text)?;
     let mut parser = Parser {
-        tokens: tokenize(text)?,
+        tokens,
+        offsets,
+        text_len: text.len(),
         index: 0,
     };
     let expression = parser.parse_or(0)?;
@@ -165,8 +168,21 @@ enum Token {
     Ge,
 }
 
-fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
-    let mut tokens = Vec::new();
+#[derive(Default)]
+struct TokenBuf {
+    tokens: Vec<Token>,
+    offsets: Vec<usize>,
+}
+
+impl TokenBuf {
+    fn push(&mut self, offset: usize, token: Token) {
+        self.tokens.push(token);
+        self.offsets.push(offset);
+    }
+}
+
+fn tokenize(text: &str) -> Result<(Vec<Token>, Vec<usize>), XPathUnsupported> {
+    let mut tokens = TokenBuf::default();
     let mut chars = text.char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         match ch {
@@ -174,29 +190,29 @@ fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
             '/' => {
                 if chars.peek().map(|(_, next)| *next) == Some('/') {
                     chars.next();
-                    tokens.push(Token::DoubleSlash);
+                    tokens.push(offset, Token::DoubleSlash);
                 } else {
-                    tokens.push(Token::Slash);
+                    tokens.push(offset, Token::Slash);
                 }
             }
             '.' => {
                 if chars.peek().map(|(_, next)| *next) == Some('.') {
                     chars.next();
-                    tokens.push(Token::DoubleDot);
+                    tokens.push(offset, Token::DoubleDot);
                 } else {
-                    tokens.push(Token::Dot);
+                    tokens.push(offset, Token::Dot);
                 }
             }
-            '(' => tokens.push(Token::LParen),
-            ')' => tokens.push(Token::RParen),
-            '[' => tokens.push(Token::LBracket),
-            ']' => tokens.push(Token::RBracket),
-            ',' => tokens.push(Token::Comma),
-            '=' => tokens.push(Token::Eq),
+            '(' => tokens.push(offset, Token::LParen),
+            ')' => tokens.push(offset, Token::RParen),
+            '[' => tokens.push(offset, Token::LBracket),
+            ']' => tokens.push(offset, Token::RBracket),
+            ',' => tokens.push(offset, Token::Comma),
+            '=' => tokens.push(offset, Token::Eq),
             '!' => {
                 if chars.peek().map(|(_, next)| *next) == Some('=') {
                     chars.next();
-                    tokens.push(Token::Ne);
+                    tokens.push(offset, Token::Ne);
                 } else {
                     return Err(XPathUnsupported {
                         offset,
@@ -207,17 +223,17 @@ fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
             '<' => {
                 if chars.peek().map(|(_, next)| *next) == Some('=') {
                     chars.next();
-                    tokens.push(Token::Le);
+                    tokens.push(offset, Token::Le);
                 } else {
-                    tokens.push(Token::Lt);
+                    tokens.push(offset, Token::Lt);
                 }
             }
             '>' => {
                 if chars.peek().map(|(_, next)| *next) == Some('=') {
                     chars.next();
-                    tokens.push(Token::Ge);
+                    tokens.push(offset, Token::Ge);
                 } else {
-                    tokens.push(Token::Gt);
+                    tokens.push(offset, Token::Gt);
                 }
             }
             '\'' | '"' => {
@@ -236,7 +252,7 @@ fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
                         reason: "unterminated string literal".to_string(),
                     });
                 }
-                tokens.push(Token::String(value));
+                tokens.push(offset, Token::String(value));
             }
             '-' | '0'..='9' => {
                 let mut value = String::new();
@@ -255,7 +271,7 @@ fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
                         reason: "invalid number".to_string(),
                     });
                 };
-                tokens.push(Token::Number(number));
+                tokens.push(offset, Token::Number(number));
             }
             _ if is_name_start(ch) => {
                 let mut value = String::new();
@@ -268,7 +284,7 @@ fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
                         break;
                     }
                 }
-                tokens.push(Token::Ident(value));
+                tokens.push(offset, Token::Ident(value));
             }
             _ => {
                 return Err(XPathUnsupported {
@@ -278,7 +294,7 @@ fn tokenize(text: &str) -> Result<Vec<Token>, XPathUnsupported> {
             }
         }
     }
-    Ok(tokens)
+    Ok((tokens.tokens, tokens.offsets))
 }
 
 fn is_name_start(ch: char) -> bool {
@@ -291,6 +307,8 @@ fn is_name_char(ch: char) -> bool {
 
 struct Parser {
     tokens: Vec<Token>,
+    offsets: Vec<usize>,
+    text_len: usize,
     index: usize,
 }
 
@@ -307,7 +325,11 @@ impl Parser {
 
     fn unsupported(&self, reason: &str) -> XPathUnsupported {
         XPathUnsupported {
-            offset: self.index,
+            offset: self
+                .offsets
+                .get(self.index)
+                .copied()
+                .unwrap_or(self.text_len),
             reason: reason.to_string(),
         }
     }
@@ -912,6 +934,16 @@ mod tests {
                 "{expression}"
             );
         }
+    }
+
+    #[test]
+    fn an_unsupported_token_reports_its_byte_offset() {
+        let support = support("../a & ../b");
+        assert!(matches!(&support, XPathSupport::Unsupported(_)));
+        let XPathSupport::Unsupported(error) = support else {
+            return;
+        };
+        assert_eq!(error.offset, 5);
     }
 
     #[test]

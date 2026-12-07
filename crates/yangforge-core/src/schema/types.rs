@@ -180,6 +180,24 @@ pub struct BitItem {
     pub span: Span,
 }
 
+/// Why a type or one of its members is outside the modelled subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedKind {
+    /// A leafref cannot be checked against its target.
+    Leafref,
+    /// A pattern or another restriction is outside the subset.
+    Pattern,
+}
+
+/// One unsupported type reason with its stable class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeUnsupported {
+    /// Stable class of the limitation.
+    pub kind: UnsupportedKind,
+    /// Human-readable reason.
+    pub reason: String,
+}
+
 /// Why a value is not in a type's value space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeError {
@@ -211,6 +229,8 @@ pub enum TypeError {
     },
     /// The type or one of its members is outside the documented subset.
     Unsupported {
+        /// Stable class of the limitation.
+        kind: UnsupportedKind,
         /// Why the value cannot be decided.
         reason: String,
     },
@@ -224,9 +244,47 @@ impl TypeError {
             Self::Range { .. } => "range_violation",
             Self::Length { .. } => "range_violation",
             Self::Pattern { .. } => "pattern_mismatch",
+            Self::Unsupported {
+                kind: UnsupportedKind::Leafref,
+                ..
+            } => "leafref_unverifiable",
             Self::Unsupported { .. } => "pattern_unsupported",
         }
     }
+}
+
+impl std::fmt::Display for TypeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidLexical { expected } => write!(formatter, "expected {expected}"),
+            Self::Range { intervals } => {
+                write!(formatter, "value is outside {}", render_intervals(intervals))
+            }
+            Self::Length { intervals, length } => write!(
+                formatter,
+                "length {length} is outside {}",
+                render_intervals(intervals)
+            ),
+            Self::Pattern {
+                expression, offset, ..
+            } => {
+                write!(formatter, "value does not match `{expression}`")?;
+                if let Some(offset) = offset {
+                    write!(formatter, " at offset {offset}")?;
+                }
+                Ok(())
+            }
+            Self::Unsupported { reason, .. } => formatter.write_str(reason),
+        }
+    }
+}
+
+fn render_intervals(intervals: &[Interval]) -> String {
+    intervals
+        .iter()
+        .map(|interval| format!("{}..{}", interval.min, interval.max))
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// A parsed value.
@@ -291,7 +349,7 @@ pub struct TypeDef {
     /// Default value inherited from a typedef.
     pub default: Option<String>,
     /// Reasons this type is outside the documented subset.
-    pub unsupported: Vec<String>,
+    pub unsupported: Vec<TypeUnsupported>,
     /// Span of the defining `type` statement.
     pub span: Span,
 }
@@ -347,16 +405,17 @@ impl TypeDef {
         }
     }
 
-    /// Whether a value can be decided at all.
-    pub fn is_unverifiable(&self) -> Option<&str> {
-        self.unsupported.first().map(String::as_str)
+    /// The first reason a value cannot be decided at all.
+    pub fn is_unverifiable(&self) -> Option<&TypeUnsupported> {
+        self.unsupported.first()
     }
 
     /// Parses and checks one lexical value.
     pub fn parse(&self, text: &str, types: &[TypeDef]) -> Result<Value, TypeError> {
-        if let Some(reason) = self.is_unverifiable() {
+        if let Some(unsupported) = self.is_unverifiable() {
             return Err(TypeError::Unsupported {
-                reason: reason.to_string(),
+                kind: unsupported.kind,
+                reason: unsupported.reason.clone(),
             });
         }
         match self.base {
@@ -461,6 +520,7 @@ impl TypeDef {
                 }
             }
             BaseType::Leafref => Err(TypeError::Unsupported {
+                kind: UnsupportedKind::Leafref,
                 reason: "a leafref is checked against its target type".to_string(),
             }),
             BaseType::Union => {
@@ -477,14 +537,17 @@ impl TypeDef {
                                 value: Box::new(value),
                             });
                         }
-                        Err(TypeError::Unsupported { reason }) => {
-                            unsupported.get_or_insert(reason);
+                        Err(TypeError::Unsupported { kind, reason }) => {
+                            unsupported.get_or_insert(TypeUnsupported { kind, reason });
                         }
                         Err(_) => {}
                     }
                 }
                 match unsupported {
-                    Some(reason) => Err(TypeError::Unsupported { reason }),
+                    Some(unsupported) => Err(TypeError::Unsupported {
+                        kind: unsupported.kind,
+                        reason: unsupported.reason,
+                    }),
                     None => Err(TypeError::InvalidLexical {
                         expected: "a value accepted by one union member",
                     }),
@@ -525,6 +588,7 @@ impl TypeDef {
                 }
                 Match::Exceeded => {
                     return Err(TypeError::Unsupported {
+                        kind: UnsupportedKind::Pattern,
                         reason: "pattern evaluation budget exhausted".to_string(),
                     });
                 }

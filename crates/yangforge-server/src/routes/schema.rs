@@ -505,7 +505,7 @@ fn type_json(
                 .get(usize::try_from(*member).unwrap_or(usize::MAX))
                 .map(|member_type| member_type.name.clone())
         }).collect::<Vec<_>>(),
-        "unsupported": type_def.unsupported,
+        "unsupported": type_def.unsupported.iter().map(|item| item.reason.clone()).collect::<Vec<_>>(),
     })
 }
 
