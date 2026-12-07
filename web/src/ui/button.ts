@@ -4,58 +4,18 @@ import { el } from "../util/dom.ts";
 import type { IconName } from "./icon";
 import { icon } from "./icon.ts";
 
-export type ButtonVariant = "default" | "primary" | "ghost";
-
 export interface ButtonOptions {
-  variant?: ButtonVariant;
   className?: string;
   disabled?: boolean;
   title?: string;
   ariaPressed?: boolean;
-  iconName?: IconName;
-}
-
-function variantClass(variant: ButtonVariant): string {
-  if (variant === "primary") {
-    return "btn btn-primary";
-  }
-  if (variant === "ghost") {
-    return "btn btn-ghost";
-  }
-  return "btn";
-}
-
-export function button(
-  label: string,
-  onClick: () => void,
-  options: ButtonOptions = {},
-): HTMLButtonElement {
-  const classes = options.className === undefined
-    ? variantClass(options.variant ?? "default")
-    : `${variantClass(options.variant ?? "default")} ${options.className}`;
-  const element = el("button", {
-    class: classes,
-    type: "button",
-    text: label,
-    ...(options.disabled === undefined ? {} : { disabled: options.disabled }),
-    ...(options.title === undefined ? {} : { title: options.title }),
-    ...(options.ariaPressed === undefined ? {} : { ariaPressed: options.ariaPressed }),
-  });
-  if (options.iconName !== undefined) {
-    element.prepend(icon(options.iconName));
-  }
-  element.addEventListener("click", (event) => {
-    event.preventDefault();
-    onClick();
-  });
-  return element;
 }
 
 export function iconButton(
   iconName: IconName,
   label: string,
   onClick: () => void,
-  options: Omit<ButtonOptions, "iconName"> = {},
+  options: ButtonOptions = {},
 ): HTMLButtonElement {
   const classes = options.className === undefined
     ? "btn btn-icon"
