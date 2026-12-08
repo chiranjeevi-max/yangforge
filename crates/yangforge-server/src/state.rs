@@ -430,7 +430,7 @@ impl AppState {
     ///
     /// The caller holds `set_lock`, so the generation cannot change between
     /// the read that produced `datastore` and this publication.
-    pub fn install_datastore(&self, datastore: Datastore) {
+    pub(crate) fn install_datastore(&self, datastore: Datastore) {
         let current = self.snapshot();
         self.publish(LiveSnapshot {
             generation: current.generation,
