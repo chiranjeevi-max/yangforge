@@ -260,7 +260,7 @@ kbd {
 }
 
 .tone-info {
-  color: var(--muted-foreground);
+  color: var(--ink-2);
 }
 
 /* Epistemic honesty: unverifiable is never folded into pass or error. */

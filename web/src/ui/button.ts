@@ -40,8 +40,13 @@ export function segmented<T extends string>(
   items: readonly { value: T; label: string }[],
   active: T,
   onPick: (value: T) => void,
+  label?: string,
 ): { element: HTMLElement; setActive(value: T): void } {
-  const element = el("div", { class: "segmented", role: "group" });
+  const element = el("div", {
+    class: "segmented",
+    role: "group",
+    ...(label === undefined ? {} : { ariaLabel: label }),
+  });
   const buttons = new Map<T, HTMLButtonElement>();
   for (const item of items) {
     const itemButton = el("button", {

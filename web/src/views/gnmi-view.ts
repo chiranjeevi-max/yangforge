@@ -191,7 +191,7 @@ export function createGnmiView(ctx: ViewContext): View {
     return { element, input };
   }
 
-function field(label: string, control: HTMLElement, forId?: string): HTMLElement {
+  function field(label: string, control: HTMLElement, forId?: string): HTMLElement {
     const wrap = el("div", { class: "field" });
     wrap.append(el("label", { text: label, ...(forId === undefined ? {} : { attrs: { for: forId } }) }), control);
     return wrap;
@@ -351,6 +351,7 @@ function field(label: string, control: HTMLElement, forId?: string): HTMLElement
       getPanel.hidden = rpc !== "get";
       setPanel.hidden = rpc !== "set";
     },
+    "gNMI RPC",
   );
   rpcSeg.element.classList.add("gnmi-rpc-seg");
   rpcBlock.append(rpcSeg.element, subscribePanel, getPanel, setPanel);
@@ -420,6 +421,7 @@ function field(label: string, control: HTMLElement, forId?: string): HTMLElement
     (value) => {
       getType = value;
     },
+    "Get data type",
   );
   const getButton = el("button", { class: "btn btn-primary", type: "button", text: "Execute Get" });
   const getReadout = el("pre", {
@@ -477,6 +479,7 @@ function field(label: string, control: HTMLElement, forId?: string): HTMLElement
       setOp = value;
       setValueField.hidden = value === "delete";
     },
+    "Set operation",
   );
   const setButton = el("button", { class: "btn btn-primary", type: "button", text: "Apply Set" });
   const setNotice = el("p", { class: "gnmi-notice", text: SET_NOTICE });
