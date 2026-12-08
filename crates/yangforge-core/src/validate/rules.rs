@@ -20,6 +20,7 @@ use crate::validate::findings::{
 use crate::validate::mac::parse_mac;
 use crate::validate::report::ValidationReport;
 use crate::validate::xpath_context::ValidationXPath;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Validates one projected snapshot.
@@ -161,17 +162,10 @@ fn validate_binding(
     let module = schema.module(list).map(|module| module.name.clone());
     let containers = constrained_containers(schema, list);
     for row in table.rows.values() {
-        for_each_row_value(
-            schema,
-            text,
-            binding,
-            row,
-            list,
-            module.as_deref(),
-            |site| {
-                check_value(&site, &context.xpath, findings);
-            },
-        );
+        let sites = row_values(schema, text, binding, row, list, module.as_deref());
+        for site in &sites {
+            check_value(site, &context.xpath, findings);
+        }
         for (config_field, schema_leaf) in &binding.fields {
             if row.fields.contains_key(config_field) {
                 continue;
@@ -218,9 +212,9 @@ fn validate_binding(
             check.run();
         }
         for reference in &binding.refs {
-            check_reference(context, binding, list, row, reference, findings);
+            check_reference(context, &sites, reference, findings);
         }
-        check_leafrefs(context, binding, list, row, findings);
+        check_leafrefs(context, &sites, findings);
     }
     if let Some(row) = table.rows.values().next() {
         let mut check = XPathCheck {
@@ -249,7 +243,7 @@ struct ValueSite<'a> {
     key: &'a str,
     field: &'a str,
     value: &'a str,
-    pointer: String,
+    pointer: Cow<'a, str>,
     span: Span,
     node: u32,
     module: Option<&'a str>,
@@ -270,26 +264,15 @@ impl<'a> ValueSite<'a> {
         message: impl Into<String>,
         source: Option<ConstraintSource>,
     ) -> Finding {
-        self.finding_at(self.node, class, message, source)
-    }
-
-    /// A finding at another schema node, reusing this site's value evidence.
-    fn finding_at(
-        &self,
-        node: u32,
-        class: FindingClass,
-        message: impl Into<String>,
-        source: Option<ConstraintSource>,
-    ) -> Finding {
         FindingBuilder {
             class,
             severity: None,
-            pointer: self.pointer.clone(),
+            pointer: self.pointer.to_string(),
             table: self.table,
             key: self.key,
             field: Some(self.field),
             value: Some(self.value.to_string()),
-            schema_path: Some(self.schema.display_path(node)),
+            schema_path: Some(self.schema.display_path(self.node)),
             module: self.module.map(str::to_string),
             span: self.span,
             message: message.into(),
@@ -299,21 +282,20 @@ impl<'a> ValueSite<'a> {
     }
 }
 
-/// Visits every key, mapped scalar field, and array element in one row.
+/// Every key, mapped scalar field, and array element in one row.
 ///
 /// A key comes from `normalized`, a field from `fields`, and an array element
-/// points at its own RFC 6901 member. Keeping this walk in one place means the
-/// validator, the reference check, and the leafref check cannot disagree about
-/// which values a row carries.
-fn for_each_row_value<'a>(
+/// points at its own RFC 6901 member. Building the list once lets the value
+/// check, every reference check, and the leafref check share one traversal.
+fn row_values<'a>(
     schema: &'a Schema,
     text: &'a str,
     binding: &'a Binding,
     row: &'a crate::instance::tree::Row,
     list: u32,
     module: Option<&'a str>,
-    mut visit: impl FnMut(ValueSite<'a>),
-) {
+) -> Vec<ValueSite<'a>> {
+    let mut sites = Vec::with_capacity(binding.key.leaves.len() + row.fields.len());
     for key_leaf in &binding.key.leaves {
         let Some(value) = row.normalized.get(key_leaf) else {
             continue;
@@ -321,14 +303,14 @@ fn for_each_row_value<'a>(
         let Some(node) = schema.child(list, key_leaf) else {
             continue;
         };
-        visit(ValueSite {
+        sites.push(ValueSite {
             schema,
             text,
             table: &binding.table,
             key: &row.key_text,
             field: key_leaf,
             value,
-            pointer: row.pointer.clone(),
+            pointer: Cow::Borrowed(&row.pointer),
             span: row.span,
             node,
             module,
@@ -348,22 +330,24 @@ fn for_each_row_value<'a>(
             .get(config_field)
             .copied()
             .unwrap_or(row.span);
-        let pointer =
-            crate::configdb::import::field_pointer(&binding.table, &row.key_text, config_field);
         let constraint = binding.constraints.get(config_field);
         let reference_covered = binding
             .refs
             .iter()
             .any(|reference| reference.leaf == *config_field);
         match row.fields.get(config_field) {
-            Some(FieldValue::Scalar(value)) => visit(ValueSite {
+            Some(FieldValue::Scalar(value)) => sites.push(ValueSite {
                 schema,
                 text,
                 table: &binding.table,
                 key: &row.key_text,
                 field: config_field,
                 value,
-                pointer,
+                pointer: Cow::Owned(crate::configdb::import::field_pointer(
+                    &binding.table,
+                    &row.key_text,
+                    config_field,
+                )),
                 span,
                 node,
                 module,
@@ -371,15 +355,20 @@ fn for_each_row_value<'a>(
                 reference_covered,
             }),
             Some(FieldValue::Array(values)) => {
+                let base = crate::configdb::import::field_pointer(
+                    &binding.table,
+                    &row.key_text,
+                    config_field,
+                );
                 for (index, value) in values.iter().enumerate() {
-                    visit(ValueSite {
+                    sites.push(ValueSite {
                         schema,
                         text,
                         table: &binding.table,
                         key: &row.key_text,
                         field: config_field,
                         value,
-                        pointer: format!("{pointer}/{index}"),
+                        pointer: Cow::Owned(format!("{base}/{index}")),
                         span,
                         node,
                         module,
@@ -391,6 +380,7 @@ fn for_each_row_value<'a>(
             None => {}
         }
     }
+    sites
 }
 
 fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut Findings) {
@@ -426,7 +416,7 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
             text: site.text,
             table: site.table,
             key: site.key,
-            pointer: &site.pointer,
+            pointer: site.pointer.as_ref(),
             span: site.span,
             node: site.node,
             module: site.module,
@@ -802,24 +792,20 @@ fn check_constraint(
 
 fn check_reference(
     context: &ValidationContext<'_>,
-    binding: &Binding,
-    list: u32,
-    row: &crate::instance::tree::Row,
+    sites: &[ValueSite<'_>],
     reference: &RefSpec,
     findings: &mut Findings,
 ) {
     let schema = context.schema;
     let projected = context.projected;
-    let text = projected.doc.text.as_str();
-    let module = schema.module(list).map(|module| module.name.as_str());
-    for_each_row_value(schema, text, binding, row, list, module, |site| {
-        if site.field != reference.leaf.as_str() {
-            return;
-        }
+    for site in sites
+        .iter()
+        .filter(|site| site.field == reference.leaf.as_str())
+    {
         let type_def = schema.type_of(site.node);
         if type_def.is_some_and(|type_def| type_def.leafref_path.is_some()) {
             // The YANG leafref check reports this reference with its target path.
-            return;
+            continue;
         }
         let is_leafref = type_def.is_some_and(|type_def| {
             type_def
@@ -854,7 +840,7 @@ fn check_reference(
                 ),
             )
         } else {
-            return;
+            continue;
         };
         let source = if is_leafref {
             ConstraintSource::Yang
@@ -862,43 +848,39 @@ fn check_reference(
             ConstraintSource::Binding
         };
         findings.push(site.finding_with(class, message, Some(source)));
-    });
+    }
 }
 
 fn check_leafrefs(
     context: &ValidationContext<'_>,
-    binding: &Binding,
-    list: u32,
-    row: &crate::instance::tree::Row,
+    sites: &[ValueSite<'_>],
     findings: &mut Findings,
 ) {
     let schema = context.schema;
     let projected = context.projected;
-    let text = projected.doc.text.as_str();
-    let module = schema.module(list).map(|module| module.name.as_str());
-    for_each_row_value(schema, text, binding, row, list, module, |site| {
+    for site in sites {
         let Some(type_def) = schema.type_of(site.node) else {
-            return;
+            continue;
         };
         let Some(path) = type_def.leafref_path.as_deref() else {
-            return;
+            continue;
         };
         if !type_def.require_instance {
-            return;
+            continue;
         }
         let Some(target) = type_def.leafref_target else {
             findings.push(site.finding(
                 FindingClass::LeafrefUnverifiable,
                 format!("leafref target `{path}` is not a bound table"),
             ));
-            return;
+            continue;
         };
         let Some(target_table) = binding_table(schema, target, &context.list_bindings) else {
             findings.push(site.finding(
                 FindingClass::LeafrefUnverifiable,
                 format!("leafref target `{path}` is not a bound table"),
             ));
-            return;
+            continue;
         };
         if projected.instance.row(target_table, site.value).is_none() {
             findings.push(site.finding(
@@ -906,7 +888,7 @@ fn check_leafrefs(
                 format!("leafref `{path}` has no instance in `{target_table}`"),
             ));
         }
-    });
+    }
 }
 
 /// The binding table whose list contains a resolved leafref target.
