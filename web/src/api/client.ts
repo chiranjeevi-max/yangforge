@@ -526,7 +526,7 @@ function isStreamEvent(value: unknown): value is StreamEvent {
 export function openEventStream(id: string, callbacks: StreamCallbacks): StreamHandle {
   let stopped = false;
   let attempt = 0;
-  let lastSeq: number | null = null;
+  let lastReceivedSeq: number | null = null;
   let controller: AbortController | null = null;
   let reconnectTimer: number | null = null;
   let flushTimer: number | null = null;
@@ -542,10 +542,6 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
       const batch = queue.splice(0, FLUSH_BATCH);
       if (batch.length > 0) {
         callbacks.onEvents(batch);
-        const last = batch[batch.length - 1];
-        if (last !== undefined) {
-          lastSeq = last.seq;
-        }
       }
       if (queue.length > 0) {
         scheduleFlush();
@@ -554,12 +550,19 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
   };
 
   const enqueue = (event: StreamEvent): void => {
-    if (queue.length >= QUEUE_CAP) {
+    if (stopped) {
+      return;
+    }
+    const full = queue.length >= QUEUE_CAP;
+    if (full) {
       queue.shift();
       dropped += 1;
-      callbacks.onOverflow(dropped);
     }
     queue.push(event);
+    lastReceivedSeq = event.seq;
+    if (full) {
+      callbacks.onOverflow(dropped);
+    }
     scheduleFlush();
   };
 
@@ -576,6 +579,8 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
       window.cancelAnimationFrame(flushTimer);
       flushTimer = null;
     }
+    controller?.abort();
+    queue.length = 0;
     callbacks.onStatus("closed");
     callbacks.onClose(close);
   };
@@ -664,8 +669,8 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     callbacks.onStatus(attempt === 0 ? "connecting" : "reconnecting");
     controller = new AbortController();
     const headers: Record<string, string> = { Accept: "text/event-stream" };
-    if (lastSeq !== null) {
-      headers["Last-Event-ID"] = String(lastSeq);
+    if (lastReceivedSeq !== null) {
+      headers["Last-Event-ID"] = String(lastReceivedSeq);
     }
     try {
       const response = await fetch(`/api/gnmi/subscribe/${encodeURIComponent(id)}/events`, {
