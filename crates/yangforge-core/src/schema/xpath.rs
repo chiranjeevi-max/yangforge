@@ -22,6 +22,15 @@ pub struct XPathUnsupported {
     pub reason: String,
 }
 
+impl XPathUnsupported {
+    fn at(offset: usize, reason: impl Into<String>) -> Self {
+        Self {
+            offset,
+            reason: reason.into(),
+        }
+    }
+}
+
 impl std::fmt::Display for XPathUnsupported {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{} at offset {}", self.reason, self.offset)
@@ -132,12 +141,9 @@ pub fn support(text: &str) -> XPathSupport {
 
 /// Parses an expression.
 pub fn parse(text: &str) -> Result<Expr, XPathUnsupported> {
-    let (tokens, offsets) = tokenize(text)?;
     let mut parser = Parser {
-        tokens,
-        offsets,
+        tokens: tokenize(text)?.into_iter(),
         text_len: text.len(),
-        index: 0,
     };
     let expression = parser.parse_or(0)?;
     if parser.peek().is_some() {
@@ -146,7 +152,7 @@ pub fn parse(text: &str) -> Result<Expr, XPathUnsupported> {
     Ok(expression)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Token {
     Ident(String),
     String(String),
@@ -168,72 +174,51 @@ enum Token {
     Ge,
 }
 
-#[derive(Default)]
-struct TokenBuf {
-    tokens: Vec<Token>,
-    offsets: Vec<usize>,
-}
-
-impl TokenBuf {
-    fn push(&mut self, offset: usize, token: Token) {
-        self.tokens.push(token);
-        self.offsets.push(offset);
-    }
-}
-
-fn tokenize(text: &str) -> Result<(Vec<Token>, Vec<usize>), XPathUnsupported> {
-    let mut tokens = TokenBuf::default();
+fn tokenize(text: &str) -> Result<Vec<(usize, Token)>, XPathUnsupported> {
+    let mut tokens = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
-        match ch {
-            ' ' | '\t' | '\n' | '\r' => {}
+        let token = match ch {
+            ' ' | '\t' | '\n' | '\r' => continue,
             '/' => {
-                if chars.peek().map(|(_, next)| *next) == Some('/') {
-                    chars.next();
-                    tokens.push(offset, Token::DoubleSlash);
+                if chars.next_if(|(_, next)| *next == '/').is_some() {
+                    Token::DoubleSlash
                 } else {
-                    tokens.push(offset, Token::Slash);
+                    Token::Slash
                 }
             }
             '.' => {
-                if chars.peek().map(|(_, next)| *next) == Some('.') {
-                    chars.next();
-                    tokens.push(offset, Token::DoubleDot);
+                if chars.next_if(|(_, next)| *next == '.').is_some() {
+                    Token::DoubleDot
                 } else {
-                    tokens.push(offset, Token::Dot);
+                    Token::Dot
                 }
             }
-            '(' => tokens.push(offset, Token::LParen),
-            ')' => tokens.push(offset, Token::RParen),
-            '[' => tokens.push(offset, Token::LBracket),
-            ']' => tokens.push(offset, Token::RBracket),
-            ',' => tokens.push(offset, Token::Comma),
-            '=' => tokens.push(offset, Token::Eq),
+            '(' => Token::LParen,
+            ')' => Token::RParen,
+            '[' => Token::LBracket,
+            ']' => Token::RBracket,
+            ',' => Token::Comma,
+            '=' => Token::Eq,
             '!' => {
-                if chars.peek().map(|(_, next)| *next) == Some('=') {
-                    chars.next();
-                    tokens.push(offset, Token::Ne);
+                if chars.next_if(|(_, next)| *next == '=').is_some() {
+                    Token::Ne
                 } else {
-                    return Err(XPathUnsupported {
-                        offset,
-                        reason: "unexpected `!`".to_string(),
-                    });
+                    return Err(XPathUnsupported::at(offset, "unexpected `!`"));
                 }
             }
             '<' => {
-                if chars.peek().map(|(_, next)| *next) == Some('=') {
-                    chars.next();
-                    tokens.push(offset, Token::Le);
+                if chars.next_if(|(_, next)| *next == '=').is_some() {
+                    Token::Le
                 } else {
-                    tokens.push(offset, Token::Lt);
+                    Token::Lt
                 }
             }
             '>' => {
-                if chars.peek().map(|(_, next)| *next) == Some('=') {
-                    chars.next();
-                    tokens.push(offset, Token::Ge);
+                if chars.next_if(|(_, next)| *next == '=').is_some() {
+                    Token::Ge
                 } else {
-                    tokens.push(offset, Token::Gt);
+                    Token::Gt
                 }
             }
             '\'' | '"' => {
@@ -247,12 +232,9 @@ fn tokenize(text: &str) -> Result<(Vec<Token>, Vec<usize>), XPathUnsupported> {
                     value.push(next);
                 }
                 if !closed {
-                    return Err(XPathUnsupported {
-                        offset,
-                        reason: "unterminated string literal".to_string(),
-                    });
+                    return Err(XPathUnsupported::at(offset, "unterminated string literal"));
                 }
-                tokens.push(offset, Token::String(value));
+                Token::String(value)
             }
             '-' | '0'..='9' => {
                 let mut value = String::new();
@@ -265,13 +247,11 @@ fn tokenize(text: &str) -> Result<(Vec<Token>, Vec<usize>), XPathUnsupported> {
                         break;
                     }
                 }
-                let Ok(number) = value.parse::<i64>() else {
-                    return Err(XPathUnsupported {
-                        offset,
-                        reason: "invalid number".to_string(),
-                    });
-                };
-                tokens.push(offset, Token::Number(number));
+                Token::Number(
+                    value
+                        .parse::<i64>()
+                        .map_err(|_| XPathUnsupported::at(offset, "invalid number"))?,
+                )
             }
             _ if is_name_start(ch) => {
                 let mut value = String::new();
@@ -284,17 +264,18 @@ fn tokenize(text: &str) -> Result<(Vec<Token>, Vec<usize>), XPathUnsupported> {
                         break;
                     }
                 }
-                tokens.push(offset, Token::Ident(value));
+                Token::Ident(value)
             }
             _ => {
-                return Err(XPathUnsupported {
+                return Err(XPathUnsupported::at(
                     offset,
-                    reason: format!("unexpected character `{ch}`"),
-                });
+                    format!("unexpected character `{ch}`"),
+                ));
             }
-        }
+        };
+        tokens.push((offset, token));
     }
-    Ok((tokens.tokens, tokens.offsets))
+    Ok(tokens)
 }
 
 fn is_name_start(ch: char) -> bool {
@@ -306,32 +287,34 @@ fn is_name_char(ch: char) -> bool {
 }
 
 struct Parser {
-    tokens: Vec<Token>,
-    offsets: Vec<usize>,
+    tokens: std::vec::IntoIter<(usize, Token)>,
     text_len: usize,
-    index: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathContext {
+    Location,
+    Predicate,
 }
 
 impl Parser {
     fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.index)
+        self.tokens.as_slice().first().map(|(_, token)| token)
     }
 
     fn bump(&mut self) -> Option<Token> {
-        let token = self.tokens.get(self.index).cloned()?;
-        self.index = self.index.saturating_add(1);
-        Some(token)
+        self.tokens.next().map(|(_, token)| token)
+    }
+
+    fn offset(&self) -> usize {
+        self.tokens
+            .as_slice()
+            .first()
+            .map_or(self.text_len, |(offset, _)| *offset)
     }
 
     fn unsupported(&self, reason: &str) -> XPathUnsupported {
-        XPathUnsupported {
-            offset: self
-                .offsets
-                .get(self.index)
-                .copied()
-                .unwrap_or(self.text_len),
-            reason: reason.to_string(),
-        }
+        XPathUnsupported::at(self.offset(), reason)
     }
 
     fn parse_or(&mut self, depth: u32) -> Result<Expr, XPathUnsupported> {
@@ -379,233 +362,158 @@ impl Parser {
 
     fn parse_primary(&mut self, depth: u32) -> Result<Expr, XPathUnsupported> {
         self.check_depth(depth)?;
+        match self.peek() {
+            Some(Token::Ident(name)) => {
+                return match name.as_str() {
+                    "true" | "false" => {
+                        let value = name == "true";
+                        self.bump();
+                        Ok(Expr::Boolean(value))
+                    }
+                    "not" | "count" => {
+                        let count = name == "count";
+                        self.bump();
+                        self.require_token(Token::LParen)?;
+                        let inner = Box::new(self.parse_or(depth.saturating_add(1))?);
+                        self.require_token(Token::RParen)?;
+                        if count {
+                            Ok(Expr::Count(inner))
+                        } else {
+                            Ok(Expr::Not(inner))
+                        }
+                    }
+                    "current" => {
+                        self.bump();
+                        self.require_token(Token::LParen)?;
+                        self.require_token(Token::RParen)?;
+                        if self.peek() == Some(&Token::Slash) {
+                            self.bump();
+                            self.location_path(false, true)
+                        } else {
+                            Ok(Expr::Path(PathExpr {
+                                absolute: false,
+                                from_current: true,
+                                steps: vec![Step::SelfStep],
+                            }))
+                        }
+                    }
+                    "deref"
+                    | "derived-from"
+                    | "derived-from-or-self"
+                    | "enum-value"
+                    | "bit-is-set" => Err(XPathUnsupported::at(
+                        self.offset(),
+                        format!("`{name}()` is outside the evaluated subset"),
+                    )),
+                    _ => self.location_path(false, false),
+                };
+            }
+            Some(Token::Dot | Token::DoubleDot) => return self.location_path(false, false),
+            _ => {}
+        }
+        let offset = self.offset();
         match self.bump() {
             Some(Token::String(value)) => Ok(Expr::String(value)),
             Some(Token::Number(value)) => Ok(Expr::Number(value)),
-            Some(Token::Ident(name)) if name == "true" => Ok(Expr::Boolean(true)),
-            Some(Token::Ident(name)) if name == "false" => Ok(Expr::Boolean(false)),
-            Some(Token::Ident(name)) if name == "not" => {
-                self.require_token(Token::LParen)?;
-                let inner = self.parse_or(depth.saturating_add(1))?;
-                self.require_token(Token::RParen)?;
-                Ok(Expr::Not(Box::new(inner)))
-            }
-            Some(Token::Ident(name)) if name == "count" => {
-                self.require_token(Token::LParen)?;
-                let inner = self.parse_or(depth.saturating_add(1))?;
-                self.require_token(Token::RParen)?;
-                Ok(Expr::Count(Box::new(inner)))
-            }
-            Some(Token::Ident(name)) if name == "current" => {
-                self.require_token(Token::LParen)?;
-                self.require_token(Token::RParen)?;
-                if self.peek() == Some(&Token::Slash) {
-                    self.bump();
-                    let path = self.parse_path(false, true)?;
-                    Ok(Expr::Path(path))
-                } else {
-                    Ok(Expr::Path(PathExpr {
-                        absolute: false,
-                        from_current: true,
-                        steps: vec![Step::SelfStep],
-                    }))
-                }
-            }
-            Some(Token::Ident(name))
-                if matches!(
-                    name.as_str(),
-                    "deref" | "derived-from" | "derived-from-or-self" | "enum-value" | "bit-is-set"
-                ) =>
-            {
-                Err(self.unsupported(&format!("`{name}()` is outside the evaluated subset")))
-            }
             Some(Token::LParen) => {
                 let inner = self.parse_or(depth.saturating_add(1))?;
                 self.require_token(Token::RParen)?;
                 Ok(inner)
             }
-            Some(Token::Slash) => {
-                let path = self.parse_path(true, false)?;
-                Ok(Expr::Path(path))
+            Some(Token::Slash) => self.location_path(true, false),
+            Some(Token::DoubleSlash) => {
+                Err(XPathUnsupported::at(offset, "`//` is outside the subset"))
             }
-            Some(Token::DoubleSlash) => Err(self.unsupported("`//` is outside the subset")),
-            Some(Token::DoubleDot) => {
-                self.index = self.index.saturating_sub(1);
-                let path = self.parse_path(false, false)?;
-                Ok(Expr::Path(path))
-            }
-            Some(Token::Dot) => {
-                self.index = self.index.saturating_sub(1);
-                let path = self.parse_path(false, false)?;
-                Ok(Expr::Path(path))
-            }
-            Some(Token::Ident(name)) => {
-                let path = self.parse_path_from(name, false)?;
-                Ok(Expr::Path(path))
-            }
-            _ => Err(self.unsupported("expected an expression")),
+            _ => Err(XPathUnsupported::at(offset, "expected an expression")),
         }
     }
 
-    fn parse_path(
+    fn location_path(
         &mut self,
         absolute: bool,
         from_current: bool,
-    ) -> Result<PathExpr, XPathUnsupported> {
+    ) -> Result<Expr, XPathUnsupported> {
+        Ok(Expr::Path(PathExpr {
+            absolute,
+            from_current,
+            steps: self.path_steps(PathContext::Location)?,
+        }))
+    }
+
+    fn path_steps(&mut self, context: PathContext) -> Result<Vec<Step>, XPathUnsupported> {
         let mut steps = Vec::new();
-        let mut parents = 0u32;
+        let mut parents = 0;
         loop {
-            match self.peek() {
+            let offset = self.offset();
+            let step = match self.bump() {
                 Some(Token::DoubleDot) => {
-                    self.bump();
-                    parents = parents.saturating_add(1);
+                    parents += 1;
                     if parents > MAX_PARENT_STEPS {
-                        return Err(self.unsupported("more than four `..` steps"));
+                        return Err(XPathUnsupported::at(offset, "more than four `..` steps"));
                     }
-                    steps.push(Step::Parent);
+                    Step::Parent
                 }
-                Some(Token::Dot) => {
-                    self.bump();
-                    steps.push(Step::SelfStep);
-                }
+                Some(Token::Dot) if context == PathContext::Location => Step::SelfStep,
                 Some(Token::Ident(name)) => {
-                    let name = name.clone();
-                    self.bump();
                     let (prefix, local) = match name.split_once(':') {
                         Some((prefix, local)) => (Some(prefix.to_string()), local.to_string()),
                         None => (None, name),
                     };
-                    let predicate = if self.peek() == Some(&Token::LBracket) {
-                        self.bump();
-                        let Some(Token::Ident(key)) = self.bump() else {
-                            return Err(self.unsupported("predicate key must be a name"));
-                        };
-                        self.require_token(Token::Eq)?;
-                        let value = match self.bump() {
-                            Some(Token::String(value)) => PredicateValue::Literal(value),
-                            Some(Token::Number(value)) => {
-                                PredicateValue::Literal(value.to_string())
-                            }
-                            Some(Token::Ident(name)) if name == "current" => {
-                                self.require_token(Token::LParen)?;
-                                self.require_token(Token::RParen)?;
-                                let path = self.parse_current_predicate()?;
-                                PredicateValue::Current(path)
-                            }
-                            _ => return Err(self.unsupported("unsupported predicate value")),
-                        };
-                        self.require_token(Token::RBracket)?;
-                        Some((key, value))
+                    let predicate = if context == PathContext::Location
+                        && self.peek() == Some(&Token::LBracket)
+                    {
+                        Some(self.parse_predicate()?)
                     } else {
                         None
                     };
-                    steps.push(Step::Child {
+                    Step::Child {
                         prefix,
                         name: local,
                         predicate,
-                    });
+                    }
                 }
-                _ => break,
+                Some(Token::DoubleSlash) => {
+                    return Err(XPathUnsupported::at(offset, "`//` is outside the subset"));
+                }
+                _ => return Err(XPathUnsupported::at(offset, "expected a path step")),
+            };
+            steps.push(step);
+            if self.peek() != Some(&Token::Slash) {
+                return Ok(steps);
             }
-            if self.peek() == Some(&Token::Slash) {
-                self.bump();
-                continue;
-            }
-            break;
+            self.bump();
         }
-        if steps.is_empty() {
-            return Err(self.unsupported("empty location path"));
-        }
-        Ok(PathExpr {
-            absolute,
-            from_current,
-            steps,
-        })
     }
 
-    fn parse_path_from(
-        &mut self,
-        first: String,
-        from_current: bool,
-    ) -> Result<PathExpr, XPathUnsupported> {
-        let mut steps = Vec::new();
-        let (prefix, local) = match first.split_once(':') {
-            Some((prefix, local)) => (Some(prefix.to_string()), local.to_string()),
-            None => (None, first),
+    fn parse_predicate(&mut self) -> Result<(String, PredicateValue), XPathUnsupported> {
+        self.require_token(Token::LBracket)?;
+        let key_offset = self.offset();
+        let Some(Token::Ident(key)) = self.bump() else {
+            return Err(XPathUnsupported::at(
+                key_offset,
+                "predicate key must be a name",
+            ));
         };
-        let predicate = if self.peek() == Some(&Token::LBracket) {
-            self.bump();
-            let Some(Token::Ident(key)) = self.bump() else {
-                return Err(self.unsupported("predicate key must be a name"));
-            };
-            self.require_token(Token::Eq)?;
-            let value = match self.bump() {
-                Some(Token::String(value)) => PredicateValue::Literal(value),
-                Some(Token::Number(value)) => PredicateValue::Literal(value.to_string()),
-                _ => return Err(self.unsupported("unsupported predicate value")),
-            };
-            self.require_token(Token::RBracket)?;
-            Some((key, value))
-        } else {
-            None
+        self.require_token(Token::Eq)?;
+        let value_offset = self.offset();
+        let value = match self.bump() {
+            Some(Token::String(value)) => PredicateValue::Literal(value),
+            Some(Token::Number(value)) => PredicateValue::Literal(value.to_string()),
+            Some(Token::Ident(name)) if name == "current" => {
+                self.require_token(Token::LParen)?;
+                self.require_token(Token::RParen)?;
+                self.require_token(Token::Slash)?;
+                PredicateValue::Current(self.path_steps(PathContext::Predicate)?)
+            }
+            _ => {
+                return Err(XPathUnsupported::at(
+                    value_offset,
+                    "unsupported predicate value",
+                ));
+            }
         };
-        steps.push(Step::Child {
-            prefix,
-            name: local,
-            predicate,
-        });
-        while self.peek() == Some(&Token::Slash) {
-            self.bump();
-            match self.bump() {
-                Some(Token::DoubleDot) => steps.push(Step::Parent),
-                Some(Token::Dot) => steps.push(Step::SelfStep),
-                Some(Token::Ident(name)) => {
-                    let (prefix, local) = match name.split_once(':') {
-                        Some((prefix, local)) => (Some(prefix.to_string()), local.to_string()),
-                        None => (None, name),
-                    };
-                    steps.push(Step::Child {
-                        prefix,
-                        name: local,
-                        predicate: None,
-                    });
-                }
-                _ => return Err(self.unsupported("expected a path step")),
-            }
-        }
-        Ok(PathExpr {
-            absolute: false,
-            from_current,
-            steps,
-        })
-    }
-
-    fn parse_current_predicate(&mut self) -> Result<Vec<Step>, XPathUnsupported> {
-        self.require_token(Token::Slash)?;
-        let mut steps = Vec::new();
-        loop {
-            match self.bump() {
-                Some(Token::DoubleDot) => steps.push(Step::Parent),
-                Some(Token::Ident(name)) => {
-                    let (prefix, local) = match name.split_once(':') {
-                        Some((prefix, local)) => (Some(prefix.to_string()), local.to_string()),
-                        None => (None, name),
-                    };
-                    steps.push(Step::Child {
-                        prefix,
-                        name: local,
-                        predicate: None,
-                    });
-                }
-                _ => return Err(self.unsupported("expected a predicate path step")),
-            }
-            if self.peek() == Some(&Token::Slash) {
-                self.bump();
-                continue;
-            }
-            break;
-        }
-        Ok(steps)
+        self.require_token(Token::RBracket)?;
+        Ok((key, value))
     }
 
     fn keyword(&self, keyword: &str) -> bool {
@@ -904,7 +812,7 @@ fn compare_bools(op: CompareOp, left: bool, right: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{XPathSupport, support};
+    use super::{XPathSupport, parse, support};
 
     #[test]
     fn location_paths_and_boolean_operators_are_supported() {
@@ -944,6 +852,45 @@ mod tests {
             return;
         };
         assert_eq!(error.offset, 5);
+    }
+
+    #[test]
+    fn parser_errors_point_to_the_rejected_token() {
+        for (expression, expected) in [
+            ("  deref(../name)", 2),
+            ("  //name", 2),
+            ("../a[12='x']", 5),
+            ("a[leaf=unexpected]", 7),
+            ("../../../../../name", 12),
+        ] {
+            assert_eq!(
+                parse(expression).err().map(|error| error.offset),
+                Some(expected),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_steps_accept_predicates_after_a_named_step() {
+        for expression in [
+            "names/pool[id = 'x']/name",
+            "names/pool[id = current()/../id]/name",
+        ] {
+            assert_eq!(support(expression), XPathSupport::Supported, "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_path_requires_a_step_after_a_trailing_slash() {
+        for expression in [
+            "../names/",
+            "/names/",
+            "names/",
+            "../names[id=current()/../id/]",
+        ] {
+            assert!(parse(expression).is_err(), "{expression}");
+        }
     }
 
     #[test]
