@@ -17,6 +17,29 @@ async function stop(page: Page): Promise<void> {
   await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
 }
 
+test("gNMI controls highlight the selected RPC and options", async ({ page }) => {
+  await gotoView(page, "gnmi");
+  const rpc = page.getByRole("group", { name: "gNMI RPC" });
+  const activeRpc = rpc.getByRole("button", { pressed: true });
+  await expect(activeRpc).toHaveText("Subscribe");
+
+  await rpc.getByRole("button", { name: "Get", exact: true }).click();
+  await expect(activeRpc).toHaveText("Get");
+  const dataType = page.getByRole("group", { name: "Get data type" });
+  await dataType.getByRole("button", { name: "STATE", exact: true }).click();
+  await expect(dataType.getByRole("button", { pressed: true })).toHaveText("STATE");
+
+  await rpc.getByRole("button", { name: "Set", exact: true }).click();
+  await expect(activeRpc).toHaveText("Set");
+  const operation = page.getByRole("group", { name: "Set operation" });
+  await operation.getByRole("button", { name: "delete", exact: true }).click();
+  await expect(operation.getByRole("button", { pressed: true })).toHaveText("delete");
+  await expect(page.locator("#gnmi-set-value")).toBeHidden();
+
+  await rpc.getByRole("button", { name: "Subscribe", exact: true }).click();
+  await expect(activeRpc).toHaveText("Subscribe");
+});
+
 test("SAMPLE emits clock-driven events, shows the stream in the status bar, stops, and restarts", async ({
   page,
 }) => {

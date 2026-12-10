@@ -161,13 +161,10 @@ export function createSchemaView(ctx: ViewContext): View {
     kindSelect.append(el("option", { text: kind, value: kind }));
   }
   let mode: Mode = readStored(STORAGE_KEYS.schemaMode, "spec", isMode);
-  const modeControl = segmented(MODES, mode, (value) => {
-    setMode(value);
-  });
-  modeControl.element.setAttribute("aria-label", "Schema view mode");
-  modeControl.element.classList.add("schema-mode");
+  const modeControl = segmented(MODES, mode, setMode, "Schema view mode");
+  modeControl.classList.add("schema-mode");
 
-  root.append(wsHead("Schema search and view controls", [combo], [moduleSelect, kindSelect, modeControl.element]));
+  root.append(wsHead("Schema search and view controls", [combo], [moduleSelect, kindSelect, modeControl]));
 
   // ---- body -----------------------------------------------------------------
   const split = createSplit({
@@ -271,7 +268,6 @@ export function createSchemaView(ctx: ViewContext): View {
   function setMode(next: Mode): void {
     mode = next;
     writeStored(STORAGE_KEYS.schemaMode, next);
-    modeControl.setActive(next);
     stage.dataset["mode"] = next;
     centredFor = null;
     if (graphShown()) {

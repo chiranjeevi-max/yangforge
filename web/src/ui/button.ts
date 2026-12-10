@@ -41,32 +41,33 @@ export function segmented<T extends string>(
   active: T,
   onPick: (value: T) => void,
   label?: string,
-): { element: HTMLElement; setActive(value: T): void } {
+): HTMLElement {
   const element = el("div", {
     class: "segmented",
     role: "group",
     ...(label === undefined ? {} : { ariaLabel: label }),
   });
-  const buttons = new Map<T, HTMLButtonElement>();
+  let activeButton: HTMLButtonElement | undefined;
   for (const item of items) {
+    const pressed = item.value === active;
     const itemButton = el("button", {
       class: "seg-item",
       type: "button",
       text: item.label,
-      ariaPressed: item.value === active,
+      ariaPressed: pressed,
     });
+    if (pressed) {
+      activeButton = itemButton;
+    }
     itemButton.addEventListener("click", () => {
+      if (activeButton !== itemButton) {
+        activeButton?.setAttribute("aria-pressed", "false");
+        itemButton.setAttribute("aria-pressed", "true");
+        activeButton = itemButton;
+      }
       onPick(item.value);
     });
-    buttons.set(item.value, itemButton);
     element.append(itemButton);
   }
-  return {
-    element,
-    setActive(value) {
-      for (const [key, itemButton] of buttons) {
-        itemButton.setAttribute("aria-pressed", String(key === value));
-      }
-    },
-  };
+  return element;
 }

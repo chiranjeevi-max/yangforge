@@ -353,8 +353,8 @@ export function createGnmiView(ctx: ViewContext): View {
     },
     "gNMI RPC",
   );
-  rpcSeg.element.classList.add("gnmi-rpc-seg");
-  rpcBlock.append(rpcSeg.element, subscribePanel, getPanel, setPanel);
+  rpcSeg.classList.add("gnmi-rpc-seg");
+  rpcBlock.append(rpcSeg, subscribePanel, getPanel, setPanel);
 
   const subCombo = pathCombo("gnmi-path", "Subscription path", "sonic-port:/sonic-port/PORT/…");
   const subMode = el("select", { class: "select", id: "gnmi-sub-mode" });
@@ -431,7 +431,7 @@ export function createGnmiView(ctx: ViewContext): View {
     text: "No Get yet.",
   });
   const getRow = el("div", { class: "gnmi-inline" });
-  getRow.append(getSeg.element, getButton);
+  getRow.append(getSeg, getButton);
   getPanel.append(field("Path", getCombo.element, getCombo.input.id), getRow, getReadout);
   getButton.addEventListener("click", () => {
     const path = getCombo.input.value.trim();
@@ -484,7 +484,7 @@ export function createGnmiView(ctx: ViewContext): View {
   const setButton = el("button", { class: "btn btn-primary", type: "button", text: "Apply Set" });
   const setNotice = el("p", { class: "gnmi-notice", text: SET_NOTICE });
   const setResult = el("div", { class: "gnmi-set-result", role: "status" });
-  setPanel.append(setSeg.element, field("Path", setCombo.element, setCombo.input.id), setValueField, setButton, setNotice, setResult);
+  setPanel.append(setSeg, field("Path", setCombo.element, setCombo.input.id), setValueField, setButton, setNotice, setResult);
   setButton.addEventListener("click", () => {
     const path = setCombo.input.value.trim();
     if (path.length === 0) {
