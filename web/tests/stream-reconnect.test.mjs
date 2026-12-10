@@ -3,7 +3,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { openEventStream } from "../src/api/client.ts";
 
-test("a reconnect resumes after events already queued for the next frame", async (context) => {
+function mockScheduler(context) {
   const frames = new Map();
   const timers = new Map();
   let nextId = 0;
@@ -26,11 +26,17 @@ test("a reconnect resumes after events already queued for the next frame", async
     clearTimeout: (id) => timers.delete(id),
   };
   context.after(() => { delete globalThis.window; });
+  return { frames, timers, runNext };
+}
 
-  const encoder = new TextEncoder();
-  const frame = (seq) => encoder.encode(
-    `id: ${seq}\nevent: update\ndata: ${JSON.stringify({ seq, op: "update", path: "/value" })}\n\n`,
-  );
+const encoder = new TextEncoder();
+const updateFrame = (seq) =>
+  `id: ${seq}\nevent: update\ndata: ${JSON.stringify({ seq, op: "update", path: "/value" })}\n\n`;
+
+test("a reconnect resumes after events already queued for the next frame", async (context) => {
+  const { frames, timers, runNext } = mockScheduler(context);
+  const frame = (seq) => encoder.encode(updateFrame(seq));
+
   let firstConnection;
   let reconnectCursor;
   context.mock.method(globalThis, "fetch", async (_url, request) => {
@@ -74,6 +80,30 @@ test("a reconnect resumes after events already queued for the next frame", async
 
     assert.deepEqual(delivered, [1, 2, 3, 4]);
     assert.equal(reconnectCursor, "3");
+  } finally {
+    stream.close();
+  }
+});
+
+test("a terminal frame delivers pending updates before closing", async (context) => {
+  const { frames, timers } = mockScheduler(context);
+  const terminal = 'event: stream_event_limit\ndata: {"code":"stream_event_limit","message":"done"}\n\n';
+  context.mock.method(globalThis, "fetch", async () =>
+    new Response(encoder.encode(updateFrame(1) + updateFrame(2) + terminal)),
+  );
+
+  const delivered = [];
+  const stream = openEventStream("sample", {
+    onEvents: (events) => delivered.push(...events.map((event) => event.seq)),
+    onClose: (close) => delivered.push(close.code),
+    onStatus: (status) => { if (status === "closed") delivered.push(status); },
+    onOverflow() {},
+  });
+  try {
+    await setImmediate();
+    assert.deepEqual(delivered, [1, 2, "closed", "stream_event_limit"]);
+    assert.equal(frames.size, 0);
+    assert.equal(timers.size, 0);
   } finally {
     stream.close();
   }

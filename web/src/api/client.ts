@@ -533,16 +533,20 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
   const queue: StreamEvent[] = [];
   let dropped = 0;
 
+  const deliver = (limit: number): void => {
+    const batch = queue.splice(0, limit);
+    if (batch.length > 0) {
+      callbacks.onEvents(batch);
+    }
+  };
+
   const scheduleFlush = (): void => {
     if (flushTimer !== null || stopped) {
       return;
     }
     flushTimer = window.requestAnimationFrame(() => {
       flushTimer = null;
-      const batch = queue.splice(0, FLUSH_BATCH);
-      if (batch.length > 0) {
-        callbacks.onEvents(batch);
-      }
+      deliver(FLUSH_BATCH);
       if (queue.length > 0) {
         scheduleFlush();
       }
@@ -566,9 +570,9 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     scheduleFlush();
   };
 
-  const finish = (close: StreamClose): void => {
+  const stopReading = (): boolean => {
     if (stopped) {
-      return;
+      return false;
     }
     stopped = true;
     if (reconnectTimer !== null) {
@@ -580,7 +584,14 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
       flushTimer = null;
     }
     controller?.abort();
-    queue.length = 0;
+    return true;
+  };
+
+  const finish = (close: StreamClose): void => {
+    if (!stopReading()) {
+      return;
+    }
+    deliver(queue.length);
     callbacks.onStatus("closed");
     callbacks.onClose(close);
   };
@@ -620,26 +631,26 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (stopped) {
-        await reader.cancel();
-        return;
-      }
-      if (done) {
-        return;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      let split = buffer.indexOf("\n\n");
-      while (split >= 0) {
-        const block = buffer.slice(0, split);
-        buffer = buffer.slice(split + 2);
-        const frame = parseSseBlock(block);
-        if (frame !== null) {
-          handleFrame(frame);
+    try {
+      while (!stopped) {
+        const { value, done } = await reader.read();
+        if (done) {
+          return;
         }
-        split = buffer.indexOf("\n\n");
+        buffer += decoder.decode(value, { stream: true });
+        let split = buffer.indexOf("\n\n");
+        while (split >= 0 && !stopped) {
+          const block = buffer.slice(0, split);
+          buffer = buffer.slice(split + 2);
+          const frame = parseSseBlock(block);
+          if (frame !== null) {
+            handleFrame(frame);
+          }
+          split = buffer.indexOf("\n\n");
+        }
       }
+    } finally {
+      reader.releaseLock();
     }
   };
 
@@ -701,19 +712,9 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
 
   return {
     close() {
-      if (stopped) {
+      if (!stopReading()) {
         return;
       }
-      stopped = true;
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (flushTimer !== null) {
-        window.cancelAnimationFrame(flushTimer);
-        flushTimer = null;
-      }
-      controller?.abort();
       queue.length = 0;
       callbacks.onStatus("closed");
     },
