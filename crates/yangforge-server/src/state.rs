@@ -10,10 +10,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{Mutex, Semaphore, broadcast};
 use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project;
-use yangforge_core::gnmi::{Clock, Datastore, StoreValue, Telemetry, TelemetryKind, from_instance};
+use yangforge_core::gnmi::{
+    Clock, Datastore, SetOutcome, SetRequest, StoreValue, Telemetry, TelemetryKind, apply,
+    from_instance,
+};
 use yangforge_core::{CompileOptions, Compiled, LoadUnit, Plan, ValidationReport, compile};
 
 /// Provenance for one vendored module, parsed from `fixtures/yang/manifest.json`.
@@ -213,7 +216,7 @@ pub struct Inner {
     /// Provenance declared by the vendored-module manifest, keyed by module name.
     pub module_manifest: Arc<BTreeMap<String, ModuleProvenance>>,
     /// The active generation and both stores, published as one value.
-    pub snapshot: std::sync::RwLock<Arc<LiveSnapshot>>,
+    snapshot: std::sync::RwLock<LiveSnapshot>,
     /// Telemetry points by canonical path.
     pub telemetry: Arc<BTreeMap<String, Telemetry>>,
     /// The simulated clock.
@@ -224,8 +227,8 @@ pub struct Inner {
     pub compile_pool: Arc<Semaphore>,
     /// Four validate-or-diff permits.
     pub work_pool: Arc<Semaphore>,
-    /// The single Set writer.
-    pub set_lock: tokio::sync::Mutex<()>,
+    /// The writer shared by Set and schema installs.
+    writer: Arc<Mutex<()>>,
     /// Retained validation runs.
     pub validations: std::sync::Mutex<RunStore<Arc<ValidationRun>>>,
     /// Retained diff runs.
@@ -318,17 +321,17 @@ impl AppState {
             started: Instant::now(),
             bindings,
             module_manifest,
-            snapshot: std::sync::RwLock::new(Arc::new(LiveSnapshot {
+            snapshot: std::sync::RwLock::new(LiveSnapshot {
                 generation,
                 datastore: Arc::new(datastore),
                 state_store: Arc::new(state_store),
-            })),
+            }),
             telemetry: Arc::new(telemetry),
             clock: std::sync::Mutex::new(Clock::new()),
             clock_notify,
             compile_pool: Arc::new(Semaphore::new(2)),
             work_pool: Arc::new(Semaphore::new(4)),
-            set_lock: tokio::sync::Mutex::new(()),
+            writer: Arc::new(Mutex::new(())),
             validations: std::sync::Mutex::new(RunStore::new(validations_capacity.max(1))),
             diffs: std::sync::Mutex::new(RunStore::new(diffs_capacity.max(1))),
             subscriptions: std::sync::Mutex::new(BTreeMap::new()),
@@ -346,8 +349,8 @@ impl AppState {
     /// The active generation and both stores.
     pub fn snapshot(&self) -> LiveSnapshot {
         match self.inner.snapshot.read() {
-            Ok(lock) => (**lock).clone(),
-            Err(poisoned) => (**poisoned.into_inner()).clone(),
+            Ok(lock) => lock.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
 
@@ -413,7 +416,7 @@ impl AppState {
     /// either the old generation with its stores or the new one with its
     /// stores, never a mixture.
     pub async fn install_generation(&self, generation: Arc<Generation>) {
-        let _writer = self.inner.set_lock.lock().await;
+        let _writer = self.inner.writer.lock().await;
         let current = self.snapshot();
         let mut datastore = (*current.datastore).clone();
         datastore.rebase(&generation.compiled.schema);
@@ -426,24 +429,41 @@ impl AppState {
         });
     }
 
-    /// Replaces the configuration datastore while keeping its generation.
-    ///
-    /// The caller holds `set_lock`, so the generation cannot change between
-    /// the read that produced `datastore` and this publication.
-    pub(crate) fn install_datastore(&self, datastore: Datastore) {
-        let current = self.snapshot();
-        self.publish(LiveSnapshot {
-            generation: current.generation,
-            datastore: Arc::new(datastore),
-            state_store: current.state_store,
-        });
+    pub(crate) async fn apply_set(
+        &self,
+        request: SetRequest,
+    ) -> Result<(u64, SetOutcome), ApiError> {
+        let writer = Arc::clone(&self.inner.writer)
+            .try_lock_owned()
+            .map_err(|_| Self::set_busy())?;
+        let snapshot = self.snapshot();
+        // A dropped HTTP future leaves the blocking job running. The guard
+        // travels with that job and the candidate stays unpublished.
+        let (mut snapshot, writer, candidate) = tokio::task::spawn_blocking(move || {
+            let candidate = apply(
+                &snapshot.generation.compiled.schema,
+                &snapshot.datastore,
+                &request,
+            );
+            (snapshot, writer, candidate)
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("Set task failed: {error}")))?;
+        let (datastore, outcome) = candidate?;
+        let generation = snapshot.generation.id;
+        snapshot.datastore = Arc::new(datastore);
+        self.publish(snapshot);
+        crate::routes::stream::notify_change(self, &outcome.changes);
+        drop(writer);
+        Ok((generation, outcome))
     }
 
     fn publish(&self, snapshot: LiveSnapshot) {
-        match self.inner.snapshot.write() {
-            Ok(mut lock) => *lock = Arc::new(snapshot),
-            Err(poisoned) => *poisoned.into_inner() = Arc::new(snapshot),
-        }
+        let previous = match self.inner.snapshot.write() {
+            Ok(mut lock) => std::mem::replace(&mut *lock, snapshot),
+            Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), snapshot),
+        };
+        drop(previous);
     }
 
     /// Resolves a fixture-relative path and refuses escapes.
@@ -533,7 +553,7 @@ impl AppState {
     }
 
     /// Builds a typed `BUSY` error for a contended Set.
-    pub fn set_busy() -> ApiError {
+    fn set_busy() -> ApiError {
         ApiError::new(
             StatusCode::CONFLICT,
             "BUSY",

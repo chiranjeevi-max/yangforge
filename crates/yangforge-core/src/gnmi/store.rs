@@ -7,7 +7,8 @@
 
 use crate::binding::BindingSet;
 use crate::gnmi::path::{
-    GnmiPath, KeyValue, PathError, ResolveError, ResolvedPath, parse_path, pointer_of, resolve,
+    GnmiPath, KeyValue, PathError, ResolveError, ResolvedElem, ResolvedPath, parse_path,
+    pointer_of, resolve,
 };
 use crate::gnmi::value::{Rendered, StoreValue, render_scalar, render_store_value};
 use crate::instance::tree::Instance;
@@ -346,30 +347,27 @@ pub fn resolved_canonical(schema: &Schema, path: &ResolvedPath) -> String {
         out.push(':');
     }
     for elem in &path.elems {
-        if matches!(
-            schema.kind(elem.node),
-            Some(NodeKind::Choice | NodeKind::Case)
-        ) {
-            continue;
-        }
-        let name = schema.name(elem.node).unwrap_or("");
-        out.push('/');
-        out.push_str(name);
-        for key in &elem.keys {
-            out.push('[');
-            out.push_str(&key.key);
-            out.push('=');
-            out.push_str(&crate::gnmi::path::escape_key_value(&key.value));
-            out.push(']');
-        }
-    }
-    if out.is_empty()
-        && let Some(origin) = &path.origin
-    {
-        out.push_str(origin);
-        out.push(':');
+        append_resolved_elem(&mut out, schema, elem);
     }
     out
+}
+
+pub(super) fn append_resolved_elem(out: &mut String, schema: &Schema, elem: &ResolvedElem) {
+    if matches!(
+        schema.kind(elem.node),
+        Some(NodeKind::Choice | NodeKind::Case)
+    ) {
+        return;
+    }
+    out.push('/');
+    out.push_str(schema.name(elem.node).unwrap_or(""));
+    for key in &elem.keys {
+        out.push('[');
+        out.push_str(&key.key);
+        out.push('=');
+        out.push_str(&crate::gnmi::path::escape_key_value(&key.value));
+        out.push(']');
+    }
 }
 
 /// Whether an entry key is the prefix itself or lies below it.

@@ -458,6 +458,52 @@ async fn gnmi_get_set_and_clock_are_atomic() {
     assert_eq!(body["tick"], json!(176722560010u64));
 }
 
+#[test]
+fn a_canceled_set_holds_the_writer_until_candidate_work_finishes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            let _ = blocked.blocking_recv();
+        });
+        running.await.expect("blocking worker started");
+
+        let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+        let set = || json!({"update": [{"path": path, "value": 9200}]});
+        let mut canceled = Box::pin(post(&test.app, "/api/gnmi/set", set()));
+        assert!(futures_util::poll!(&mut canceled).is_pending());
+        drop(canceled);
+
+        let mut competing = Box::pin(post(&test.app, "/api/gnmi/set", set()));
+        let response = futures_util::poll!(&mut competing);
+        drop(competing);
+        release.send(()).expect("unblock worker");
+        blocker.await.expect("blocking worker finished");
+        let std::task::Poll::Ready((status, _, body)) = response else {
+            panic!("a canceled Set released the writer while its work was pending");
+        };
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], json!("BUSY"));
+
+        // A job submitted to the single blocking worker after the Set waits
+        // for the canceled candidate to finish and release its guard.
+        tokio::task::spawn_blocking(|| {})
+            .await
+            .expect("drain worker");
+        let (_, _, body) = post(&test.app, "/api/gnmi/get", json!({"path": path})).await;
+        assert_eq!(body["notification"][0]["update"][0]["value"], json!(9100));
+        let (status, _, body) = post(&test.app, "/api/gnmi/set", set()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    });
+}
+
 #[tokio::test]
 async fn a_union_leafref_key_set_is_accepted_and_reported_unverifiable() {
     let test = test_app();

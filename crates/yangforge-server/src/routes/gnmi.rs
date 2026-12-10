@@ -7,10 +7,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use std::sync::Arc;
-use yangforge_core::gnmi::{
-    Encoding, ReadType, Rendered, SetError, StoreValue, apply as gnmi_apply, get as gnmi_get,
-};
+use yangforge_core::gnmi::{Encoding, ReadType, Rendered, StoreValue, get as gnmi_get};
 
 /// `POST /api/gnmi/get`.
 pub async fn get(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
@@ -102,31 +99,10 @@ fn get_error(error: yangforge_core::gnmi::GetError) -> ApiError {
 
 /// `POST /api/gnmi/set`.
 pub async fn set(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
-    set_inner(state, body.0).await.map(Json)
-}
-
-async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let request = crate::gnmi_request::parse_set_request(&body)?;
-    let guard = state
-        .inner
-        .set_lock
-        .try_lock()
-        .map_err(|_| AppState::set_busy())?;
-    let snapshot = state.snapshot();
-    let schema_id = snapshot.generation.id;
-    let generation = Arc::clone(&snapshot.generation);
-    let datastore = Arc::clone(&snapshot.datastore);
-    let request_for_apply = request.clone();
-    let applied = tokio::task::spawn_blocking(move || {
-        gnmi_apply(&generation.compiled.schema, &datastore, &request_for_apply)
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Set task failed: {error}")))?;
-    let (candidate, outcome) = applied.map_err(set_error)?;
-    state.install_datastore(candidate);
-    crate::routes::stream::notify_change(&state, &outcome.changes);
-    drop(guard);
-    Ok(json!({
+    let request = crate::gnmi_request::parse_set_request(&body.0)?;
+    drop(body);
+    let (schema_id, outcome) = state.apply_set(request).await?;
+    Ok(Json(json!({
         "transport": "sse-sim",
         "schema_id": schema_id,
         "applied": true,
@@ -148,7 +124,7 @@ async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             "must_when": false,
         },
         "timestamp_ns": state.now_ns(),
-    }))
+    })))
 }
 
 fn store_value_json(value: &StoreValue) -> Value {
@@ -156,26 +132,6 @@ fn store_value_json(value: &StoreValue) -> Value {
         StoreValue::Scalar(text) => json!(text),
         StoreValue::List(values) => json!(values),
     }
-}
-
-fn set_error(error: SetError) -> ApiError {
-    let (status, code) = match error.class {
-        "ambiguous_node" => (StatusCode::CONFLICT, "AMBIGUOUS_NODE"),
-        "read_only" | "key_delete" | "key_conflict" => (StatusCode::FORBIDDEN, "FORBIDDEN"),
-        "path_not_found" | "path_unknown_key" | "path_key_required" | "path_not_data"
-        | "path_wildcard" => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
-        "range_violation"
-        | "pattern_mismatch"
-        | "invalid_type"
-        | "length_violation"
-        | "pattern_unsupported" => (StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED"),
-        _ => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
-    };
-    ApiError::new(status, code, error.message).with_details(json!({
-        "class": error.class,
-        "path": error.path,
-        "pointer": error.pointer,
-    }))
 }
 
 /// `POST /api/gnmi/clock`.
