@@ -1,4 +1,4 @@
-//! The 48-byte schema node and its slab indices.
+//! The 36-byte schema node and its slab indices.
 
 /// Sentinel for an absent slab index.
 pub const NO_NODE: u32 = u32::MAX;
@@ -125,7 +125,7 @@ pub mod flags {
     pub const CONSTRAINED: u8 = 1 << 7;
 }
 
-/// A schema node, pinned at 48 bytes by a compile-time assertion.
+/// A schema node, pinned at 36 bytes by a compile-time assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Node {
     /// Index into the schema name table.
@@ -152,11 +152,9 @@ pub struct Node {
     pub column: u16,
     /// Number of key leaves.
     pub key_count: u8,
-    /// FNV-1a-64 of the display path.
-    pub path_hash: u64,
 }
 
-const _: () = assert!(std::mem::size_of::<Node>() == 48);
+const _: () = assert!(std::mem::size_of::<Node>() == 36);
 
 impl Node {
     /// A node with no links yet.
@@ -174,7 +172,6 @@ impl Node {
             line: 0,
             column: 0,
             key_count: 0,
-            path_hash: 0,
         }
     }
 

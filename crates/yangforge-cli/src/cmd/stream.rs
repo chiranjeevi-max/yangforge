@@ -3,9 +3,7 @@
 use crate::cmd::{Failure, bindings, load_datastore, load_schema_many};
 use crate::output::{Table, duration_ms};
 use std::path::{Path, PathBuf};
-use yangforge_core::gnmi::{
-    Clock, Datastore, ReadType, SetRequest, SetUpdate, SetValue, apply, get, parse_path,
-};
+use yangforge_core::gnmi::{Clock, Datastore, ReadType, SetRequest, apply, get, parse_path};
 
 /// The offline mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +143,11 @@ pub fn run(
                 let request = SetRequest {
                     delete: Vec::new(),
                     replace: Vec::new(),
-                    update: parse_updates(&body)?,
+                    update: yangforge_server::gnmi_request::parse_updates(
+                        body.get("update"),
+                        "update",
+                    )
+                    .map_err(|error| Failure::input(error.message))?,
                 };
                 clock.advance_ms(clock_ms);
                 let (_candidate, outcome) = apply(&schema, &store, &request)
@@ -198,41 +200,6 @@ pub fn run(
         print!("{}", table.render());
     }
     Ok(())
-}
-
-fn parse_updates(body: &serde_json::Value) -> Result<Vec<SetUpdate>, Failure> {
-    let Some(items) = body.get("update").and_then(|value| value.as_array()) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let Some(path) = item.get("path").and_then(|value| value.as_str()) else {
-            return Err(Failure::input(format!("update {index} has no path")));
-        };
-        let Some(value) = item.get("value") else {
-            return Err(Failure::input(format!("update {index} has no value")));
-        };
-        out.push(SetUpdate {
-            path: parse_path(path).map_err(|error| Failure::input(error.to_string()))?,
-            value: set_value(value),
-        });
-    }
-    Ok(out)
-}
-
-fn set_value(value: &serde_json::Value) -> SetValue {
-    match value {
-        serde_json::Value::Null => SetValue::Null,
-        serde_json::Value::Bool(flag) => SetValue::Boolean(*flag),
-        serde_json::Value::Number(number) => SetValue::Number(number.to_string()),
-        serde_json::Value::String(text) => SetValue::String(text.clone()),
-        serde_json::Value::Array(items) => SetValue::Array(items.iter().map(set_value).collect()),
-        serde_json::Value::Object(map) => SetValue::Object(
-            map.iter()
-                .map(|(name, value)| (name.clone(), set_value(value)))
-                .collect(),
-        ),
-    }
 }
 
 // One event row plus the sequence and limit cursor; every field is caller-owned.

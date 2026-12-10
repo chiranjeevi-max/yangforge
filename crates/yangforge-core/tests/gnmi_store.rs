@@ -444,6 +444,59 @@ fn a_set_error_pointer_addresses_the_request_operand() {
 }
 
 #[test]
+fn set_checks_other_entries_before_reporting_missing_mandatory() {
+    let unit = LoadUnit {
+        filename: "candidate.yang".to_string(),
+        text: r#"
+module candidate {
+  yang-version 1.1;
+  namespace "urn:candidate";
+  prefix c;
+  container root {
+    list outer {
+      key "name";
+      leaf name { type string; }
+      list inner {
+        key "name";
+        leaf name { type string; }
+        leaf required { type string; mandatory true; }
+      }
+    }
+    leaf z-number { type uint8; }
+  }
+}
+"#
+        .to_string(),
+    };
+    let schema = compile(&[unit], &CompileOptions::default())
+        .expect("schema")
+        .schema;
+    let mut store = Datastore::new();
+    let outer = "candidate:/root/outer[name=a%2Fb]";
+    let inner = format!("{outer}/inner[name=x%5Dy]");
+    for (path, value) in [
+        (format!("{outer}/name"), "a/b"),
+        (format!("{inner}/name"), "x]y"),
+        ("candidate:/root/z-number".to_string(), "300"),
+    ] {
+        store
+            .insert_path(&schema, &path, StoreValue::Scalar(value.to_string()), false)
+            .expect("datastore entry");
+    }
+
+    let request = SetRequest::default();
+    let bad_value = apply(&schema, &store, &request).expect_err("late value error");
+    assert_eq!(bad_value.class, "range_violation");
+    assert_eq!(bad_value.path, "candidate:/root/z-number");
+    store.entries.remove("candidate:/root/z-number");
+
+    let missing = apply(&schema, &store, &request).expect_err("nested mandatory leaf");
+    assert_eq!(missing.class, "missing_mandatory");
+    assert_eq!(missing.path, inner);
+    assert_eq!(missing.pointer, "");
+}
+
+#[test]
 fn deleting_a_leaf_materialises_its_default_on_read() {
     let schema = sonic_schema();
     let before = store();

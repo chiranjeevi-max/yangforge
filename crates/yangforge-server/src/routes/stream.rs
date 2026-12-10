@@ -33,11 +33,11 @@ const VALUE_LIMIT: usize = 8 * 1024;
 const EXPIRY_TICKS: u64 = 3_600_000;
 
 /// `POST /api/gnmi/subscribe`.
-pub async fn subscribe(State(state): State<AppState>, body: JsonBody) -> Response {
-    match subscribe_inner(state, body.0) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn subscribe(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    subscribe_inner(state, body.0).map(Json)
 }
 
 fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -97,7 +97,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         subscriptions,
         encoding,
     };
-    let snapshot = state.snapshot()?;
+    let snapshot = state.snapshot();
     let counters: BTreeSet<String> = state.inner.telemetry.keys().cloned().collect();
     let validated = validate_request(&snapshot.generation.compiled.schema, &request, &counters)
         .map_err(|error| {
@@ -358,7 +358,7 @@ fn current_bytes(
         schema,
         datastore,
         state_store,
-        std::slice::from_ref(&path.path_parsed()),
+        std::slice::from_ref(&parsed_path(path)),
         ReadType::All,
         now,
     ) else {
@@ -395,7 +395,7 @@ fn current_events(
         };
         return vec![(path.canonical.clone(), Some(vec![rendered]))];
     }
-    let parsed = path.path_parsed();
+    let parsed = parsed_path(path);
     match get(
         schema,
         datastore,
@@ -420,18 +420,12 @@ fn current_events(
     }
 }
 
-trait ParsedPath {
-    fn path_parsed(&self) -> GnmiPath;
-}
-
-impl ParsedPath for ValidatedPath {
-    fn path_parsed(&self) -> GnmiPath {
-        // The canonical instance path is not the request path, but the
-        // validated request keeps the resolved schema nodes. Reconstructing a
-        // request path from the canonical form is exact because every key is
-        // present and keys render in canonical order.
-        parse_path(&self.canonical).unwrap_or_default()
-    }
+fn parsed_path(path: &ValidatedPath) -> GnmiPath {
+    // The canonical instance path is not the request path, but the validated
+    // request keeps the resolved schema nodes. Reconstructing a request path
+    // from the canonical form is exact because every key is present and keys
+    // render in canonical order.
+    parse_path(&path.canonical).unwrap_or_default()
 }
 
 struct Emit {
@@ -439,6 +433,19 @@ struct Emit {
     mode: &'static str,
     reason: &'static str,
     ts_ns: u64,
+}
+
+fn close_rate_limited(subscription: &mut Subscription, pending: u64, window_ms: u64) {
+    close_subscription(
+        subscription,
+        "stream_rate_limit",
+        "the process-wide sample rate is exhausted".to_string(),
+        json!({
+            "limit": STREAM_EVENTS_PER_SECOND,
+            "pending": pending,
+            "window_ms": window_ms,
+        }),
+    );
 }
 
 fn push_event(
@@ -514,9 +521,7 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
     if changes.is_empty() {
         return;
     }
-    let Ok(snapshot) = state.snapshot() else {
-        return;
-    };
+    let snapshot = state.snapshot();
     let now = state.now_ns();
     let map = lock_subscriptions(state);
     for subscription in map.values() {
@@ -593,9 +598,7 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
 /// subscriptions are closed with `stream_rate_limit` before any of their
 /// samples are produced, so the bound is global rather than per subscription.
 pub fn on_clock_advance(state: &AppState, now: u64) {
-    let Ok(snapshot) = state.snapshot() else {
-        return;
-    };
+    let snapshot = state.snapshot();
     let elapsed = elapsed_ms(now);
     let mut map = lock_subscriptions(state);
     reap_subscriptions(&mut map, state.tick(), false);
@@ -652,16 +655,7 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                 continue;
             };
             let mut sub = lock_subscription(subscription);
-            close_subscription(
-                &mut sub,
-                "stream_rate_limit",
-                "the process-wide sample rate is exhausted".to_string(),
-                json!({
-                    "limit": STREAM_EVENTS_PER_SECOND,
-                    "pending": demand,
-                    "window_ms": elapsed,
-                }),
-            );
+            close_rate_limited(&mut sub, *demand, elapsed);
             excess = excess.saturating_sub(*demand);
         }
     }
@@ -691,15 +685,10 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                     let mut ordinal = last.saturating_add(1);
                     while ordinal <= due {
                         if available == 0 {
-                            close_subscription(
+                            close_rate_limited(
                                 &mut sub,
-                                "stream_rate_limit",
-                                "the process-wide sample rate is exhausted".to_string(),
-                                json!({
-                                    "limit": STREAM_EVENTS_PER_SECOND,
-                                    "pending": due.saturating_sub(ordinal).saturating_add(1),
-                                    "window_ms": elapsed,
-                                }),
+                                due.saturating_sub(ordinal).saturating_add(1),
+                                elapsed,
                             );
                             break;
                         }
@@ -717,15 +706,10 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                         let mut closed = false;
                         for (event_path, values) in events {
                             if available == 0 {
-                                close_subscription(
+                                close_rate_limited(
                                     &mut sub,
-                                    "stream_rate_limit",
-                                    "the process-wide sample rate is exhausted".to_string(),
-                                    json!({
-                                        "limit": STREAM_EVENTS_PER_SECOND,
-                                        "pending": due.saturating_sub(ordinal).saturating_add(1),
-                                        "window_ms": elapsed,
-                                    }),
+                                    due.saturating_sub(ordinal).saturating_add(1),
+                                    elapsed,
                                 );
                                 closed = true;
                                 break;

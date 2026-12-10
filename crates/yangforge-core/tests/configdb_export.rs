@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 use yangforge_core::Span;
+use yangforge_core::binding::{BindingSet, RefKind};
 use yangforge_core::configdb::export;
+use yangforge_core::configdb::import::{bound_tables, is_member_reference};
 use yangforge_core::instance::{FieldValue, Instance, Row, Table};
 
 fn row(fields: &[(&str, &str)]) -> Row {
@@ -25,6 +27,13 @@ fn row(fields: &[(&str, &str)]) -> Row {
         field_spans: BTreeMap::new(),
         span: Span::new(0, 0, 1, 1),
     }
+}
+
+#[test]
+fn import_helpers_remain_public() {
+    assert!(bound_tables(&BindingSet::default()).is_empty());
+    assert!(is_member_reference(RefKind::Member));
+    assert!(!is_member_reference(RefKind::Identity));
 }
 
 #[test]

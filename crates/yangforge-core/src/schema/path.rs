@@ -1,5 +1,7 @@
 //! Schema node identifiers and leafref paths.
 
+use crate::syntax::statement::{is_identifier, is_identifier_ref};
+
 /// One `prefix:name` segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -50,6 +52,29 @@ pub struct LeafrefPath {
     pub absolute: bool,
     /// Steps in order.
     pub steps: Vec<LeafrefStep>,
+}
+
+/// The instance context that constrains a resolved leafref path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeafrefScope {
+    Global,
+    WithinList(u32),
+    Contextual,
+}
+
+/// The immediate schema target, independent of the inherited value type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedLeafref {
+    pub target: u32,
+    pub scope: LeafrefScope,
+    pub required: bool,
+}
+
+/// A direct reference or dependency targets from unresolved union alternatives.
+#[derive(Debug, Clone)]
+pub(crate) enum Leafrefs {
+    Direct(ResolvedLeafref),
+    Union(Box<[ResolvedLeafref]>),
 }
 
 /// Why a path did not parse.
@@ -270,30 +295,6 @@ fn parse_predicate(text: &str, offset: usize) -> Result<Predicate, PathError> {
         key: key.to_string(),
         current: segments,
     })
-}
-
-fn is_identifier_ref(text: &str) -> bool {
-    let mut parts = text.split(':');
-    let Some(first) = parts.next() else {
-        return false;
-    };
-    let Some(second) = parts.next() else {
-        return is_identifier(first);
-    };
-    parts.next().is_none() && is_identifier(first) && is_identifier(second)
-}
-
-fn is_identifier(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let Some(first) = bytes.first() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || *first == b'_') {
-        return false;
-    }
-    bytes
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
 }
 
 #[cfg(test)]

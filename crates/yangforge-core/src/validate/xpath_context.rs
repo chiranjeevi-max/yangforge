@@ -7,6 +7,7 @@
 //! reported unverifiable rather than evaluated against a partial tree.
 
 use crate::binding::BindingSet;
+use crate::binding::references::BoundLists;
 use crate::instance::tree::Instance;
 use crate::instance::value::FieldValue;
 use crate::schema::Schema;
@@ -30,7 +31,12 @@ struct InstanceNode {
 }
 
 impl<'a> ValidationXPath<'a> {
-    pub(crate) fn new(schema: &'a Schema, bindings: &BindingSet, instance: &Instance) -> Self {
+    pub(crate) fn new(
+        schema: &'a Schema,
+        bindings: &BindingSet,
+        instance: &Instance,
+        lists: &BoundLists<'_>,
+    ) -> Self {
         let mut tree = Self {
             schema,
             nodes: vec![InstanceNode {
@@ -43,11 +49,11 @@ impl<'a> ValidationXPath<'a> {
             values: BTreeMap::new(),
             covered: covered_nodes(schema, bindings),
         };
-        tree.build(bindings, instance);
+        tree.build(bindings, instance, lists);
         tree
     }
 
-    fn build(&mut self, bindings: &BindingSet, instance: &Instance) {
+    fn build(&mut self, bindings: &BindingSet, instance: &Instance, lists: &BoundLists<'_>) {
         for binding in bindings.iter() {
             let Ok(list) = self.schema.find_display(&binding.schema_path) else {
                 continue;
@@ -80,10 +86,8 @@ impl<'a> ValidationXPath<'a> {
                     let node = self.push(entry, leaf, Some(value.clone()));
                     self.record(&binding.table, &row.key_text, leaf, node);
                 }
-                for (field, schema_leaf) in &binding.fields {
-                    let Some(leaf) =
-                        crate::binding::find_leaf_under(self.schema, list, schema_leaf)
-                    else {
+                for field in binding.fields.keys() {
+                    let Some(leaf) = lists.field(&binding.table, field) else {
                         continue;
                     };
                     let Some(chain) = chain_under(self.schema, leaf, list) else {

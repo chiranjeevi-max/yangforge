@@ -7,6 +7,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::Duration;
 use yangforge_core::diff::Plan;
 use yangforge_core::schema::node::NodeKind;
 use yangforge_core::validate::Finding;
@@ -18,7 +19,24 @@ pub async fn export(
     State(state): State<AppState>,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
-    match build(state, query) {
+    let permit = match state.acquire_work() {
+        Ok(permit) => permit,
+        Err(error) => return error.into_response(),
+    };
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        build(state, query)
+    });
+    let result = match tokio::time::timeout(Duration::from_secs(10), task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            return ApiError::internal(format!("export task failed: {error}")).into_response();
+        }
+        Err(_) => {
+            return ApiError::busy("export exceeded its 10 s budget").into_response();
+        }
+    };
+    match result {
         Ok((body, filename, markdown)) => {
             let mut response = if markdown {
                 (

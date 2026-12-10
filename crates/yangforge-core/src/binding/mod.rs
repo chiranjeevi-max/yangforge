@@ -2,6 +2,7 @@
 //! list, its key shape, field names, constraint overlays, and references.
 
 pub mod manifest;
+pub(crate) mod references;
 pub mod sonic;
 
 pub use manifest::{

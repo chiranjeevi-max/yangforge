@@ -103,11 +103,6 @@ pub fn render_store_value(schema: &Schema, node: u32, value: &StoreValue) -> Vec
         .collect()
 }
 
-/// Maps a type failure to its finding class.
-pub fn type_error_class(error: &TypeError) -> &'static str {
-    error.class()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Rendered, render_scalar};

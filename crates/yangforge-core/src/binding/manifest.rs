@@ -295,24 +295,19 @@ impl BindingSet {
 
 /// Finds a leaf by local name anywhere below a list, through choice and case.
 pub fn find_leaf_under(schema: &Schema, root: u32, name: &str) -> Option<u32> {
+    leaves_under(schema, root).find(|&node| schema.name(node) == Some(name))
+}
+
+pub(super) fn leaves_under(schema: &Schema, root: u32) -> impl Iterator<Item = u32> + '_ {
     let mut stack = vec![root];
-    let mut guard = 0usize;
-    while let Some(node) = stack.pop() {
-        guard = guard.saturating_add(1);
-        if guard > 200_000 {
-            return None;
-        }
-        if node != root
-            && schema.name(node) == Some(name)
-            && matches!(schema.kind(node), Some(NodeKind::Leaf | NodeKind::LeafList))
-        {
-            return Some(node);
-        }
-        for child in schema.children(node) {
-            stack.push(child);
-        }
-    }
-    None
+    std::iter::from_fn(move || {
+        let node = stack.pop()?;
+        stack.extend(schema.children(node));
+        Some(node)
+    })
+    .take(crate::limits::MAX_SCHEMA_NODES)
+    .skip(1)
+    .filter(|&node| matches!(schema.kind(node), Some(NodeKind::Leaf | NodeKind::LeafList)))
 }
 
 /// Parses one manifest.

@@ -115,11 +115,11 @@ pub async fn summary(State(state): State<AppState>, headers: HeaderMap) -> Respo
 }
 
 /// `POST /api/schema/compile`.
-pub async fn compile(State(state): State<AppState>, body: JsonBody) -> Response {
-    match compile_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn compile(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    compile_inner(state, body.0).await.map(Json)
 }
 
 async fn compile_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -295,11 +295,8 @@ fn schema_diagnostics(generation: &crate::state::Generation) -> Vec<Value> {
 pub async fn tree(
     State(state): State<AppState>,
     Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    match tree_inner(state, query) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+) -> Result<Json<Value>, ApiError> {
+    tree_inner(state, query).map(Json)
 }
 
 fn tree_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value, ApiError> {
@@ -377,11 +374,8 @@ fn node_row(schema: &yangforge_core::Schema, id: u32) -> Option<Value> {
 pub async fn node(
     State(state): State<AppState>,
     Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    match node_inner(state, query) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+) -> Result<Json<Value>, ApiError> {
+    node_inner(state, query).map(Json)
 }
 
 fn node_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value, ApiError> {
@@ -505,7 +499,7 @@ fn type_json(
                 .get(usize::try_from(*member).unwrap_or(usize::MAX))
                 .map(|member_type| member_type.name.clone())
         }).collect::<Vec<_>>(),
-        "unsupported": type_def.unsupported,
+        "unsupported": type_def.unsupported.iter().map(|item| item.reason.clone()).collect::<Vec<_>>(),
     })
 }
 
@@ -513,11 +507,8 @@ fn type_json(
 pub async fn search(
     State(state): State<AppState>,
     Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    match search_inner(state, query) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+) -> Result<Json<Value>, ApiError> {
+    search_inner(state, query).map(Json)
 }
 
 fn search_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value, ApiError> {

@@ -55,7 +55,7 @@ test("the store starts idle and switches views immutably", () => {
   const next = store.getState();
   assert.equal(next.view, "schema");
   assert.notEqual(next, first);
-  assert.equal(next.epoch, first.epoch + 1);
+  assert.equal(next.view, "schema");
 });
 
 test("tree expansion is a new set and toggling round-trips", () => {

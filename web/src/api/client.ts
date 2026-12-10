@@ -474,7 +474,7 @@ const CLOSE_CODES: ReadonlySet<string> = new Set([
 export type StreamStatus = "connecting" | "open" | "reconnecting" | "closed";
 
 export interface StreamCallbacks {
-  onEvent(event: StreamEvent): void;
+  onEvents(events: readonly StreamEvent[]): void;
   onClose(close: StreamClose): void;
   onStatus(status: StreamStatus): void;
   onOverflow(dropped: number): void;
@@ -526,12 +526,19 @@ function isStreamEvent(value: unknown): value is StreamEvent {
 export function openEventStream(id: string, callbacks: StreamCallbacks): StreamHandle {
   let stopped = false;
   let attempt = 0;
-  let lastSeq: number | null = null;
+  let lastReceivedSeq: number | null = null;
   let controller: AbortController | null = null;
   let reconnectTimer: number | null = null;
   let flushTimer: number | null = null;
   const queue: StreamEvent[] = [];
   let dropped = 0;
+
+  const deliver = (limit: number): void => {
+    const batch = queue.splice(0, limit);
+    if (batch.length > 0) {
+      callbacks.onEvents(batch);
+    }
+  };
 
   const scheduleFlush = (): void => {
     if (flushTimer !== null || stopped) {
@@ -539,14 +546,7 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     }
     flushTimer = window.requestAnimationFrame(() => {
       flushTimer = null;
-      let delivered = 0;
-      while (queue.length > 0 && delivered < FLUSH_BATCH) {
-        const event = queue.shift();
-        if (event !== undefined) {
-          callbacks.onEvent(event);
-          delivered += 1;
-        }
-      }
+      deliver(FLUSH_BATCH);
       if (queue.length > 0) {
         scheduleFlush();
       }
@@ -554,19 +554,25 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
   };
 
   const enqueue = (event: StreamEvent): void => {
-    lastSeq = event.seq;
-    if (queue.length >= QUEUE_CAP) {
+    if (stopped) {
+      return;
+    }
+    const full = queue.length >= QUEUE_CAP;
+    if (full) {
       queue.shift();
       dropped += 1;
-      callbacks.onOverflow(dropped);
     }
     queue.push(event);
+    lastReceivedSeq = event.seq;
+    if (full) {
+      callbacks.onOverflow(dropped);
+    }
     scheduleFlush();
   };
 
-  const finish = (close: StreamClose): void => {
+  const stopReading = (): boolean => {
     if (stopped) {
-      return;
+      return false;
     }
     stopped = true;
     if (reconnectTimer !== null) {
@@ -577,6 +583,15 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
       window.cancelAnimationFrame(flushTimer);
       flushTimer = null;
     }
+    controller?.abort();
+    return true;
+  };
+
+  const finish = (close: StreamClose): void => {
+    if (!stopReading()) {
+      return;
+    }
+    deliver(queue.length);
     callbacks.onStatus("closed");
     callbacks.onClose(close);
   };
@@ -616,26 +631,26 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (stopped) {
-        await reader.cancel();
-        return;
-      }
-      if (done) {
-        return;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      let split = buffer.indexOf("\n\n");
-      while (split >= 0) {
-        const block = buffer.slice(0, split);
-        buffer = buffer.slice(split + 2);
-        const frame = parseSseBlock(block);
-        if (frame !== null) {
-          handleFrame(frame);
+    try {
+      while (!stopped) {
+        const { value, done } = await reader.read();
+        if (done) {
+          return;
         }
-        split = buffer.indexOf("\n\n");
+        buffer += decoder.decode(value, { stream: true });
+        let split = buffer.indexOf("\n\n");
+        while (split >= 0 && !stopped) {
+          const block = buffer.slice(0, split);
+          buffer = buffer.slice(split + 2);
+          const frame = parseSseBlock(block);
+          if (frame !== null) {
+            handleFrame(frame);
+          }
+          split = buffer.indexOf("\n\n");
+        }
       }
+    } finally {
+      reader.releaseLock();
     }
   };
 
@@ -665,8 +680,8 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
     callbacks.onStatus(attempt === 0 ? "connecting" : "reconnecting");
     controller = new AbortController();
     const headers: Record<string, string> = { Accept: "text/event-stream" };
-    if (lastSeq !== null) {
-      headers["Last-Event-ID"] = String(lastSeq);
+    if (lastReceivedSeq !== null) {
+      headers["Last-Event-ID"] = String(lastReceivedSeq);
     }
     try {
       const response = await fetch(`/api/gnmi/subscribe/${encodeURIComponent(id)}/events`, {
@@ -697,19 +712,9 @@ export function openEventStream(id: string, callbacks: StreamCallbacks): StreamH
 
   return {
     close() {
-      if (stopped) {
+      if (!stopReading()) {
         return;
       }
-      stopped = true;
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (flushTimer !== null) {
-        window.cancelAnimationFrame(flushTimer);
-        flushTimer = null;
-      }
-      controller?.abort();
       queue.length = 0;
       callbacks.onStatus("closed");
     },

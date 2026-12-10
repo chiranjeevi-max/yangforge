@@ -14,6 +14,20 @@ const DETACH_AFTER = "diff/detach-after.json";
 const BLOCKED_BEFORE = "diff/blocked-delete-before.json";
 const BLOCKED_AFTER = "diff/blocked-delete-after.json";
 
+test("the paste dialog reveals Plan when focus wraps from the header", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 500 });
+  await gotoView(page, "diff");
+  await page.getByRole("button", { name: "Paste / Drop", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Paste or drop snapshots" });
+  const close = dialog.getByRole("button", { name: "close dialog" });
+  const plan = dialog.getByRole("button", { name: "Plan", exact: true });
+  await close.focus();
+  await expect(plan).not.toBeInViewport();
+  await page.keyboard.press("Shift+Tab");
+  await expect(plan).toBeFocused();
+  await expect(plan).toBeInViewport({ ratio: 1 });
+});
+
 async function choosePair(page: Page, before: string, after: string): Promise<void> {
   await page.getByLabel("before snapshot").selectOption(before);
   await page.getByLabel("after snapshot").selectOption(after);

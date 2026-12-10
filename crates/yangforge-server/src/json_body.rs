@@ -48,56 +48,12 @@ where
     }
 }
 
-/// Reads a JSON object body or fails with `INVALID_REQUEST`.
-pub fn object(value: &Value) -> Result<&serde_json::Map<String, Value>, ApiError> {
-    value
-        .as_object()
-        .ok_or_else(|| ApiError::invalid("request body must be a JSON object"))
-}
-
-/// Reads an optional string field.
-pub fn optional_string(value: &Value, name: &str) -> Result<Option<String>, ApiError> {
-    match value.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(ApiError::invalid(format!("`{name}` must be a string"))),
-    }
-}
-
-/// Reads a string field.
-pub fn required_string(value: &Value, name: &str) -> Result<String, ApiError> {
-    optional_string(value, name)?.ok_or_else(|| ApiError::invalid(format!("`{name}` is required")))
-}
-
 /// Reads a boolean field with a default.
 pub fn boolean(value: &Value, name: &str, default: bool) -> Result<bool, ApiError> {
     match value.get(name) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(flag)) => Ok(*flag),
         Some(_) => Err(ApiError::invalid(format!("`{name}` must be a boolean"))),
-    }
-}
-
-/// Reads a string array.
-pub fn string_array(value: &Value, name: &str) -> Result<Vec<String>, ApiError> {
-    match value.get(name) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => {
-            let mut out = Vec::new();
-            for item in items {
-                let Some(text) = item.as_str() else {
-                    return Err(ApiError::invalid(format!(
-                        "`{name}` must contain only strings"
-                    )));
-                };
-                out.push(text.to_string());
-            }
-            Ok(out)
-        }
-        Some(Value::String(text)) => Ok(vec![text.clone()]),
-        Some(_) => Err(ApiError::invalid(format!(
-            "`{name}` must be a string or an array of strings"
-        ))),
     }
 }
 
