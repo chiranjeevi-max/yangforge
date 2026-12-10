@@ -8,7 +8,6 @@ use crate::configdb::Projected;
 use crate::configdb::import::row_field_pointer;
 use crate::instance::tree::{Instance, Row};
 use crate::schema::Schema;
-use crate::schema::node::NodeKind;
 use crate::schema::path::{LeafrefScope, Leafrefs, ResolvedLeafref};
 use crate::schema::types::{TypeError, UnsupportedKind, Value};
 use crate::validate::findings::{ConstraintSource, FindingBuilder, FindingClass, Findings};
@@ -173,13 +172,8 @@ impl<'a> ReferenceChecks<'a> {
                 && let Some(direct) = self.direct(node)
                 && let Some(table) = self
                     .target(binding, node, direct)
-                    .filter(|target| target.comparison == ValueComparison::Text)
                     .and_then(BoundLeaf::global_row_key)
                 && reference.tables.as_slice() == [table]
-                && match reference.kind {
-                    RefKind::Identity => self.schema.kind(node) == Some(NodeKind::Leaf),
-                    RefKind::Member => self.schema.kind(node) == Some(NodeKind::LeafList),
-                }
             {
                 // The required YANG reference covers the same projected values.
                 continue;

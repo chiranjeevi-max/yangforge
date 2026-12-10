@@ -6,7 +6,7 @@
 //! Diff edges declared by YANG leafrefs, in addition to manifest references.
 
 use std::sync::OnceLock;
-use yangforge_core::binding::manifest::{FORMAT, KeySpec};
+use yangforge_core::binding::manifest::{FORMAT, KeySpec, RefKind, RefSpec};
 use yangforge_core::binding::{Binding, BindingSet, builtin};
 use yangforge_core::diff::{OpKind, PlanError, diff};
 use yangforge_core::{CompileOptions, LoadUnit, Schema, compile};
@@ -225,6 +225,14 @@ fn an_optional_leafref_allows_deleting_its_target() {
 }
 
 fn graph_plan(before: &str, after: &str) -> Result<yangforge_core::Plan, PlanError> {
+    graph_plan_with_refs(before, after, Vec::new())
+}
+
+fn graph_plan_with_refs(
+    before: &str,
+    after: &str,
+    refs: Vec<RefSpec>,
+) -> Result<yangforge_core::Plan, PlanError> {
     let schema = compile(
         &[LoadUnit {
             filename: "graph.yang".to_string(),
@@ -241,11 +249,16 @@ module graph {
     }
     list other { key "name"; leaf name { type string; } }
     list rates { key "name"; leaf name { type decimal64 { fraction-digits 2; } } }
+    list tags {
+      key "name";
+      leaf name { type bits { bit a; bit b; } }
+    }
     list sources {
       key "name";
       leaf name { type string; }
       leaf text-ref { type leafref { path "/g:graph/g:nodes/g:name"; } }
       leaf direct { type leafref { path "/g:graph/g:rates/g:name"; } }
+      leaf tags-ref { type leafref { path "/g:graph/g:tags/g:name"; } }
       leaf member {
         type union {
           type leafref { path "/g:graph/g:rates/g:name"; }
@@ -280,11 +293,18 @@ module graph {
         refs: Vec::new(),
         rank: 0,
     };
+    let mut sources = binding(
+        "SOURCES",
+        "sources",
+        &["direct", "member", "tags-ref", "text-ref"],
+    );
+    sources.refs = refs;
     let bindings = BindingSet::new(vec![
         binding("NODES", "nodes", &["peers"]),
         binding("NODES:scope", "other", &[]),
         binding("RATES", "rates", &[]),
-        binding("SOURCES", "sources", &["direct", "member", "text-ref"]),
+        binding("TAGS", "tags", &[]),
+        sources,
     ])
     .expect("bindings");
     diff(before.as_bytes(), after.as_bytes(), &bindings, &schema)
@@ -314,6 +334,72 @@ fn a_decimal_union_leafref_blocks_deleting_its_typed_target() {
         matches!(graph_plan(before, after), Err(PlanError::DeleteWhileReferenced { target, referrers })
         if target == "delete:RATES:1.00" && referrers == ["/SOURCES/s"])
     );
+}
+
+#[test]
+fn equal_decimal_keys_are_ambiguous_in_either_snapshot() {
+    let duplicate = r#"{"RATES":{"1.0":{},"1.00":{}},"SOURCES":{"s":{"direct":"1"}}}"#;
+    let unique = r#"{"RATES":{"1.0":{}},"SOURCES":{"s":{"direct":"1"}}}"#;
+    for (before, after) in [(unique, duplicate), (duplicate, unique)] {
+        let result = graph_plan(before, after);
+        assert!(
+            matches!(&result, Err(PlanError::Ambiguous { at, message })
+                if at == "/RATES/1.00" && message == "two rows normalise to one key"),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn bits_key_order_does_not_distinguish_rows() {
+    let after = r#"{"TAGS":{"a b":{},"b a":{}},"SOURCES":{"s":{"tags-ref":"a b"}}}"#;
+    let result = graph_plan("{}", after);
+    assert!(
+        matches!(&result, Err(PlanError::Ambiguous { at, .. }) if at == "/TAGS/b a"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn update_trimmed_edges_identify_each_target_table() {
+    let before = r#"{"NODES":{"1":{}},"RATES":{"1":{}},"SOURCES":{"s":{}}}"#;
+    let after =
+        r#"{"NODES":{"1":{}},"RATES":{"1":{}},"SOURCES":{"s":{"direct":"1","text-ref":"1"}}}"#;
+    let plan = graph_plan(before, after).expect("update plan");
+    assert!(plan.edges.is_empty());
+    assert_eq!(
+        plan.trimmed
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str(), edge.reason.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "existing:NODES:1",
+                "update:SOURCES:s",
+                "1 already exists in NODES"
+            ),
+            (
+                "existing:RATES:1",
+                "update:SOURCES:s",
+                "1 already exists in RATES"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn overlapping_direct_and_manifest_references_share_typed_key_matching() {
+    let before = r#"{"RATES":{"1.00":{}},"SOURCES":{"s":{}}}"#;
+    let after = r#"{"RATES":{"1.00":{}},"SOURCES":{"s":{"direct":"1"}}}"#;
+    let refs = vec![RefSpec {
+        leaf: "direct".to_string(),
+        tables: vec!["RATES".to_string()],
+        kind: RefKind::Member,
+    }];
+    let plan = graph_plan_with_refs(before, after, refs).expect("typed reference plan");
+    assert!(plan.edges.is_empty());
+    assert_eq!(plan.trimmed.len(), 1);
+    assert_eq!(plan.trimmed[0].from, "existing:RATES:1.00");
 }
 
 #[test]

@@ -39,8 +39,13 @@ module projection {
       leaf name { type string; }
       leaf target { type leafref { path "/p:config/p:parents/p:name"; } }
       leaf label-ref { type leafref { path "/p:config/p:parents/p:label"; } }
+      leaf rate-ref { type leafref { path "/p:config/p:rate-keys/p:name"; } }
       leaf scalar { type string; }
       leaf-list members { type string; }
+    }
+    list rate-keys {
+      key "name";
+      leaf name { type decimal64 { fraction-digits 2; } }
     }
   }
 }
@@ -255,6 +260,43 @@ fn a_malformed_row_name_does_not_supply_a_target_key_leaf() {
         vec![
             (FindingClass::KeyShape, "/PARENTS/bad|key"),
             (FindingClass::BrokenLeafref, "/SOURCES/scope|row/ref"),
+        ]
+    );
+}
+
+#[test]
+fn overlapping_manifest_references_share_the_required_leafref_check() {
+    let mut source = binding(
+        "SOURCES",
+        "sources",
+        &["scope", "name"],
+        &[
+            ("rate", "rate-ref"),
+            ("text", "target"),
+            ("other", "rate-ref"),
+        ],
+    );
+    source.refs = [
+        ("rate", "RATES", RefKind::Identity),
+        ("text", "PARENTS", RefKind::Member),
+        ("other", "PARENTS", RefKind::Identity),
+    ]
+    .into_iter()
+    .map(|(leaf, table, kind)| RefSpec {
+        leaf: leaf.to_string(),
+        tables: vec![table.to_string()],
+        kind,
+    })
+    .collect();
+    let report = report(
+        vec![binding("PARENTS", "parents", &["name"], &[]), binding("RATES", "rate-keys", &["name"], &[]), source],
+        br#"{"PARENTS":{"p":{}},"RATES":{"1.00":{}},"SOURCES":{"s|row":{"rate":"1","text":"missing","other":"1"}}}"#,
+    );
+    assert_eq!(
+        findings(&report),
+        vec![
+            (FindingClass::UnreferencedBinding, "/SOURCES/s|row/other"),
+            (FindingClass::BrokenLeafref, "/SOURCES/s|row/text"),
         ]
     );
 }

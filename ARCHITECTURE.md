@@ -251,7 +251,7 @@ itself. The following rules apply to a reference `r.f -> t`.
 | `update(r, −f=t)` and `delete(t)` | `update(r) → delete(t)` | remove the last reference first |
 | `delete(t)` where `t` still referenced in A | none; plan is `blocked` | `delete_while_referenced` with the referrers |
 
-A `member` reference expands to one edge per array element. An `identity` reference with several target tables expands to one edge per table that actually holds the key. A new reference whose required target is absent from A blocks the plan with `dangling_after`.
+A `member` reference expands to one edge per array element. An `identity` reference with several target tables expands to one edge per table that actually holds the key. A trimmed edge identifies the existing row by table and key. A new reference whose required target is absent from A blocks the plan with `dangling_after`.
 
 ### 7.3 Order and determinism
 
@@ -259,7 +259,7 @@ The graph is condensed with Tarjan's algorithm. Before condensation, every edge 
 
 ### 7.4 Ambiguity and convergence
 
-`plan_ambiguous` is reported when one identity has both a delete and a create (impossible after normalisation, retained as an internal check), when a reference with several target tables matches two rows, or when two rows in one table normalise to one key. After ordering, the engine applies the plan to a clone of B and compares the semantic result with A; any difference is `plan_not_convergent` with the first divergent pointer, and the plan is `applicable: false`. A plan is capped at 10,000 operations; beyond it the response is `plan_too_large` with the exact count and **no partial plan**, because a truncated plan is the one artifact that must never be applied.
+`plan_ambiguous` is reported when a reference matches more than one target table or two rows in one table share a key. The planner rejects duplicate normalised row keys and equal typed keys in indexed target tables in either snapshot before it builds edges. After ordering, the engine applies the plan to a clone of B and compares the semantic result with A; any difference is `plan_not_convergent` with the first divergent pointer, and the plan is `applicable: false`. A plan is capped at 10,000 operations; beyond it the response is `plan_too_large` with the exact count and **no partial plan**, because a truncated plan is the one artifact that must never be applied.
 
 ## 8. gNMI simulation
 

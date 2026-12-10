@@ -6,11 +6,13 @@
 
 use crate::binding::references::{BoundLeaf, BoundLists, ValueComparison};
 use crate::binding::{BindingSet, RefKind};
+use crate::diff::model::PlanError;
 use crate::instance::tree::Instance;
 use crate::schema::Schema;
 use crate::schema::node::NodeKind;
 use crate::schema::path::{LeafrefScope, Leafrefs};
 use crate::schema::types::Value;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 /// Which model declared a reference.
@@ -58,7 +60,7 @@ impl<'a> References<'a> {
         let lists = BoundLists::new(schema, bindings);
         let mut by_table = BTreeMap::new();
         for binding in bindings.iter() {
-            let mut references: Vec<Reference> = binding
+            let mut manifest: Vec<Reference> = binding
                 .refs
                 .iter()
                 .map(|reference| Reference {
@@ -72,6 +74,7 @@ impl<'a> References<'a> {
                     source: RefSource::Manifest,
                 })
                 .collect();
+            let mut inferred = Vec::new();
             let fields = binding
                 .fields
                 .keys()
@@ -93,11 +96,11 @@ impl<'a> References<'a> {
                     Leafrefs::Union(targets) => (targets.as_ref(), RefSource::UnionMember),
                 };
                 let mut targets: Vec<Target<'_>> = Vec::new();
-                for &target in resolved {
-                    if !target.required || target.scope != LeafrefScope::Global {
+                for &leafref in resolved {
+                    if !leafref.required || leafref.scope != LeafrefScope::Global {
                         continue;
                     }
-                    let Some(bound) = lists.target(schema, target, None) else {
+                    let Some(bound) = lists.target(schema, leafref, None) else {
                         continue;
                     };
                     let Some(table) = bound.global_row_key() else {
@@ -105,31 +108,34 @@ impl<'a> References<'a> {
                     };
                     if bound.comparison == ValueComparison::Typed
                         && schema
-                            .type_of(target.target)
+                            .type_of(leafref.target)
                             .is_some_and(|ty| ty.is_unverifiable().is_some())
                     {
                         continue;
                     }
-                    let covered_by_manifest = bound.comparison == ValueComparison::Text
-                        && binding.refs.iter().any(|reference| {
-                            reference.leaf == *leaf
-                                && reference.kind == kind
-                                && (reference.tables.as_slice() == [table]
-                                    || source == RefSource::UnionMember
-                                        && reference.tables.iter().any(|name| name == table))
-                        });
+                    let target = Target {
+                        table,
+                        key: Some(BoundKey {
+                            node: leafref.target,
+                            leaf: bound,
+                        }),
+                    };
+                    let covered_by_manifest = if source == RefSource::Leafref {
+                        merge_manifest_target(&mut manifest, leaf, kind, target)
+                    } else {
+                        bound.comparison == ValueComparison::Text
+                            && binding.refs.iter().any(|reference| {
+                                reference.leaf == *leaf
+                                    && reference.kind == kind
+                                    && reference.tables.iter().any(|name| name == table)
+                            })
+                    };
                     if !covered_by_manifest && !targets.iter().any(|target| target.table == table) {
-                        targets.push(Target {
-                            table,
-                            key: Some(BoundKey {
-                                node: target.target,
-                                leaf: bound,
-                            }),
-                        });
+                        targets.push(target);
                     }
                 }
                 if !targets.is_empty() {
-                    references.push(Reference {
+                    inferred.push(Reference {
                         leaf,
                         targets,
                         kind,
@@ -137,7 +143,8 @@ impl<'a> References<'a> {
                     });
                 }
             }
-            by_table.insert(binding.table.as_str(), references);
+            manifest.extend(inferred);
+            by_table.insert(binding.table.as_str(), manifest);
         }
         Self { by_table }
     }
@@ -147,7 +154,29 @@ impl<'a> References<'a> {
     }
 }
 
-type TypedKeys<'a> = HashMap<Value, Vec<&'a str>>;
+fn merge_manifest_target<'a>(
+    manifest: &mut [Reference<'a>],
+    leaf: &str,
+    kind: RefKind,
+    target: Target<'a>,
+) -> bool {
+    let mut covered = false;
+    for reference in manifest
+        .iter_mut()
+        .filter(|reference| reference.leaf == leaf)
+    {
+        if let [existing] = reference.targets.as_mut_slice()
+            && existing.table == target.table
+        {
+            *existing = target;
+            // A member reference reads both scalar and array values.
+            covered |= reference.kind == kind || reference.kind == RefKind::Member;
+        }
+    }
+    covered
+}
+
+type TypedKeys<'a> = HashMap<Value, &'a str>;
 
 pub(crate) struct TargetRows<'a> {
     instance: &'a Instance,
@@ -160,7 +189,7 @@ impl<'a> TargetRows<'a> {
         schema: &'a Schema,
         instance: &'a Instance,
         references: &References<'_>,
-    ) -> Self {
+    ) -> Result<Self, PlanError> {
         let mut typed_keys = BTreeMap::new();
         for reference in references.by_table.values().flatten() {
             for target in &reference.targets {
@@ -170,61 +199,54 @@ impl<'a> TargetRows<'a> {
                 else {
                     continue;
                 };
-                typed_keys.entry(key.node).or_insert_with(|| {
-                    let mut values: TypedKeys<'a> = HashMap::new();
+                if let Entry::Vacant(entry) = typed_keys.entry(key.node) {
+                    let mut values = HashMap::new();
                     if let Some(ty) = schema.type_of(key.node)
                         && let Some(table) = instance.table(target.table)
                     {
                         for (row_key, row) in &table.rows {
-                            for text in key.leaf.values(row) {
-                                if let Ok(value) = ty.parse(text, &schema.types) {
-                                    values.entry(value).or_default().push(row_key);
-                                }
+                            if let [text] = key.leaf.values(row)
+                                && let Ok(value) = ty.parse(text, &schema.types)
+                                && values.insert(value, row_key.as_str()).is_some()
+                            {
+                                return Err(PlanError::Ambiguous {
+                                    at: row.pointer.clone(),
+                                    message: "two rows normalise to one key".to_string(),
+                                });
                             }
                         }
                     }
-                    values
-                });
+                    entry.insert(values);
+                }
             }
         }
-        Self {
+        Ok(Self {
             instance,
             schema,
             typed_keys,
-        }
+        })
     }
 
-    pub(crate) fn keys(
-        &self,
-        target: Target<'_>,
-        value: &str,
-    ) -> impl Iterator<Item = &'a str> + '_ {
-        let (text, typed) = if let Some(key) = target
+    pub(crate) fn row_key(&self, target: Target<'_>, value: &str) -> Option<&'a str> {
+        if let Some(key) = target
             .key
             .filter(|key| key.leaf.comparison == ValueComparison::Typed)
         {
-            let keys = self
-                .schema
-                .type_of(key.node)
-                .and_then(|ty| ty.parse(value, &self.schema.types).ok())
-                .and_then(|value| self.typed_keys.get(&key.node)?.get(&value));
-            (None, keys.map_or(&[][..], Vec::as_slice))
-        } else {
-            let key = self
-                .instance
-                .table(target.table)
-                .and_then(|table| table.rows.get_key_value(value))
-                .filter(|(_, row)| {
-                    target.key.is_none_or(|key| {
-                        key.leaf
-                            .values(row)
-                            .iter()
-                            .any(|candidate| candidate == value)
-                    })
+            let ty = self.schema.type_of(key.node)?;
+            let value = ty.parse(value, &self.schema.types).ok()?;
+            return self.typed_keys.get(&key.node)?.get(&value).copied();
+        }
+        self.instance
+            .table(target.table)
+            .and_then(|table| table.rows.get_key_value(value))
+            .filter(|(_, row)| {
+                target.key.is_none_or(|key| {
+                    key.leaf
+                        .values(row)
+                        .iter()
+                        .any(|candidate| candidate == value)
                 })
-                .map(|(key, _)| key.as_str());
-            (key, &[][..])
-        };
-        text.into_iter().chain(typed.iter().copied())
+            })
+            .map(|(key, _)| key.as_str())
     }
 }

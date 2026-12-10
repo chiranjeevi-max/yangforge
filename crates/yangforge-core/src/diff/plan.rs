@@ -59,8 +59,8 @@ pub fn diff(
     }
     operations.sort_by_key(Operation::sort_key);
     let references = References::new(schema, bindings);
-    let before_targets = TargetRows::new(schema, &before.instance, &references);
-    let after_targets = TargetRows::new(schema, &after.instance, &references);
+    let before_targets = TargetRows::new(schema, &before.instance, &references)?;
+    let after_targets = TargetRows::new(schema, &after.instance, &references)?;
     check_safety(
         &before_targets,
         &after_targets,
@@ -277,9 +277,8 @@ fn check_safety(
                                 target.table == operation.table
                                     && reference_values_for(binding, row, reference).iter().any(
                                         |value| {
-                                            before
-                                                .keys(*target, value)
-                                                .any(|key| key == operation.key)
+                                            before.row_key(*target, value)
+                                                == Some(operation.key.as_str())
                                         },
                                     )
                             }) {
@@ -316,14 +315,14 @@ fn check_safety(
                         let matches = reference
                             .targets
                             .iter()
-                            .filter(|target| after.keys(**target, value).next().is_some())
+                            .filter(|target| after.row_key(**target, value).is_some())
                             .count();
                         if matches == 0
                             && reference.source == RefSource::UnionMember
                             && !reference
                                 .targets
                                 .iter()
-                                .any(|target| before.keys(*target, value).next().is_some())
+                                .any(|target| before.row_key(*target, value).is_some())
                         {
                             continue;
                         }
@@ -440,35 +439,29 @@ impl EdgeBuilder<'_> {
             for value in reference_values_for(binding, row, reference) {
                 for target in &reference.targets {
                     let table = target.table;
-                    for key in self.after.keys(*target, value) {
-                        if let Some(target_op) = self.by_row.get(&(table, key)) {
-                            if target_op.id == operation.id
-                                && reference.source != RefSource::Manifest
-                            {
-                                continue;
-                            }
-                            let reason = match target_op.kind {
-                                OpKind::Create => {
-                                    format!("{} references {value} in {table}", operation.table)
-                                }
-                                OpKind::Update => format!(
-                                    "{} references updated {value} in {table}",
-                                    operation.table
-                                ),
-                                OpKind::Delete => continue,
-                            };
-                            self.edges.push(Edge {
-                                from: target_op.id.clone(),
-                                to: operation.id.clone(),
-                                reason,
-                            });
-                        } else {
-                            self.trimmed.push(Edge {
-                                from: operation_id("existing", table, key),
-                                to: operation.id.clone(),
-                                reason: format!("{value} already exists in {table}"),
-                            });
+                    let Some(key) = self.after.row_key(*target, value) else {
+                        continue;
+                    };
+                    if let Some(target_op) = self.by_row.get(&(table, key)) {
+                        if target_op.id == operation.id && reference.source != RefSource::Manifest {
+                            continue;
                         }
+                        let reason = match target_op.kind {
+                            OpKind::Create => {
+                                format!("{} references {value} in {table}", operation.table)
+                            }
+                            OpKind::Update => {
+                                format!("{} references updated {value} in {table}", operation.table)
+                            }
+                            OpKind::Delete => continue,
+                        };
+                        self.edges.push(Edge {
+                            from: target_op.id.clone(),
+                            to: operation.id.clone(),
+                            reason,
+                        });
+                    } else {
+                        self.trim_existing(operation, table, key, value);
                     }
                 }
             }
@@ -507,22 +500,19 @@ impl EdgeBuilder<'_> {
                 .filter(|value| !before_values.contains(value))
             {
                 for target in &reference.targets {
-                    for key in self.after.keys(*target, value) {
-                        if let Some(target_op) = self.by_row.get(&(target.table, key))
-                            && target_op.kind == OpKind::Create
-                        {
-                            self.edges.push(Edge {
-                                from: target_op.id.clone(),
-                                to: operation.id.clone(),
-                                reason: format!("update adds reference {value}"),
-                            });
-                        } else {
-                            self.trimmed.push(Edge {
-                                from: format!("existing:{key}"),
-                                to: operation.id.clone(),
-                                reason: format!("{value} already exists"),
-                            });
-                        }
+                    let Some(key) = self.after.row_key(*target, value) else {
+                        continue;
+                    };
+                    if let Some(target_op) = self.by_row.get(&(target.table, key))
+                        && target_op.kind == OpKind::Create
+                    {
+                        self.edges.push(Edge {
+                            from: target_op.id.clone(),
+                            to: operation.id.clone(),
+                            reason: format!("update adds reference {value}"),
+                        });
+                    } else {
+                        self.trim_existing(operation, target.table, key, value);
                     }
                 }
             }
@@ -537,6 +527,14 @@ impl EdgeBuilder<'_> {
         }
     }
 
+    fn trim_existing(&mut self, operation: &Operation, table: &str, key: &str, value: &str) {
+        self.trimmed.push(Edge {
+            from: operation_id("existing", table, key),
+            to: operation.id.clone(),
+            reason: format!("{value} already exists in {table}"),
+        });
+    }
+
     fn before_delete(
         &mut self,
         operation: &Operation,
@@ -545,17 +543,16 @@ impl EdgeBuilder<'_> {
         reason: impl Fn() -> String,
     ) {
         for target in &reference.targets {
-            for key in self.before.keys(*target, value) {
-                if let Some(target_op) = self.by_row.get(&(target.table, key))
-                    && target_op.kind == OpKind::Delete
-                    && (target_op.id != operation.id || reference.source == RefSource::Manifest)
-                {
-                    self.edges.push(Edge {
-                        from: operation.id.clone(),
-                        to: target_op.id.clone(),
-                        reason: reason(),
-                    });
-                }
+            if let Some(key) = self.before.row_key(*target, value)
+                && let Some(target_op) = self.by_row.get(&(target.table, key))
+                && target_op.kind == OpKind::Delete
+                && (target_op.id != operation.id || reference.source == RefSource::Manifest)
+            {
+                self.edges.push(Edge {
+                    from: operation.id.clone(),
+                    to: target_op.id.clone(),
+                    reason: reason(),
+                });
             }
         }
     }
