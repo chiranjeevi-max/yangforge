@@ -1,40 +1,53 @@
 //! Reference checks against the projected snapshot.
 
 use crate::binding::references::{
-    BoundLeaf, BoundLists, ReferenceValues, ValueComparison, reference_values, source_leaf,
+    BoundLeaf, BoundLists, ReferenceValues, ValueComparison, reference_values,
 };
-use crate::binding::{Binding, BindingSet, RefKind};
+use crate::binding::{Binding, RefKind};
 use crate::configdb::Projected;
-use crate::configdb::import::field_pointer;
+use crate::configdb::import::row_field_pointer;
 use crate::instance::tree::{Instance, Row};
 use crate::schema::Schema;
 use crate::schema::node::NodeKind;
 use crate::schema::path::{LeafrefScope, Leafrefs, ResolvedLeafref};
 use crate::schema::types::{TypeError, UnsupportedKind, Value};
 use crate::validate::findings::{ConstraintSource, FindingBuilder, FindingClass, Findings};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::Hash;
 
 pub(super) struct ReferenceChecks<'a> {
     schema: &'a Schema,
     instance: &'a Instance,
     text: &'a str,
-    lists: BoundLists<'a>,
-    targets: BTreeMap<u32, Option<BoundLeaf<'a>>>,
-    text_values: BTreeMap<u32, BTreeSet<&'a str>>,
-    typed_values: BTreeMap<u32, HashSet<Value>>,
+    pub(super) lists: &'a BoundLists<'a>,
+    targets: BTreeMap<(Option<&'a str>, u32), Option<BoundLeaf<'a>>>,
+    text_values: BTreeMap<u32, TargetIndex<&'a str>>,
+    typed_values: BTreeMap<u32, TargetIndex<Value>>,
+}
+
+#[derive(Default)]
+pub(super) struct RowTargets<'a> {
+    text: BTreeMap<u32, HashSet<&'a str>>,
+    typed: BTreeMap<u32, HashSet<Value>>,
+}
+
+struct TargetIndex<T> {
+    values: HashSet<T>,
+    omitted_default: bool,
 }
 
 impl<'a> ReferenceChecks<'a> {
     pub(super) fn new(
         schema: &'a Schema,
-        bindings: &'a BindingSet,
+        lists: &'a BoundLists<'a>,
         projected: &'a Projected,
     ) -> Self {
         Self {
             schema,
             instance: &projected.instance,
             text: &projected.doc.text,
-            lists: BoundLists::new(schema, bindings),
+            lists,
             targets: BTreeMap::new(),
             text_values: BTreeMap::new(),
             typed_values: BTreeMap::new(),
@@ -48,18 +61,27 @@ impl<'a> ReferenceChecks<'a> {
         }
     }
 
-    fn target(&mut self, source: u32, reference: ResolvedLeafref) -> Option<BoundLeaf<'a>> {
+    fn target(
+        &mut self,
+        binding: &'a Binding,
+        source: u32,
+        reference: ResolvedLeafref,
+    ) -> Option<BoundLeaf<'a>> {
+        let source_table = matches!(reference.scope, LeafrefScope::WithinList(_))
+            .then_some(binding.table.as_str());
         *self
             .targets
-            .entry(source)
-            .or_insert_with(|| self.lists.target(self.schema, reference))
+            .entry((source_table, source))
+            .or_insert_with(|| self.lists.target(self.schema, reference, source_table))
     }
 
     pub(super) fn leafref(
         &mut self,
+        binding: &'a Binding,
         source: u32,
-        row: &Row,
+        row: &'a Row,
         value: &str,
+        row_targets: &mut RowTargets<'a>,
     ) -> Option<(FindingClass, String)> {
         let reference = self.direct(source)?;
         let type_def = self.schema.type_of(source)?;
@@ -70,57 +92,73 @@ impl<'a> ReferenceChecks<'a> {
                 format!("leafref target `{path}` cannot be checked in the projected snapshot"),
             )
         };
-        let Some(target) = self.target(source, reference) else {
+        let Some(target) = self.target(binding, source, reference) else {
             return Some(unverifiable());
         };
         let same_row = matches!(target.scope, LeafrefScope::WithinList(_));
-        let matches = if target.comparison == ValueComparison::Typed {
-            let parse = |candidate: &str| type_def.parse(candidate, &self.schema.types);
+        let (matches, omitted_default) = if target.comparison == ValueComparison::Typed {
+            let target_type = self.schema.type_of(reference.target)?;
+            let parse = |candidate: &str| target_type.parse(candidate, &self.schema.types);
             let value = match parse(value) {
                 Ok(value) => value,
                 Err(TypeError::Unsupported { .. }) => return Some(unverifiable()),
                 Err(_) => return None,
             };
             if same_row {
+                let matched = contains_in_row(
+                    &mut row_targets.typed,
+                    reference.target,
+                    target.values(row),
+                    &value,
+                    |candidate| parse(candidate).ok(),
+                );
+                (matched, target.omitted_default(row))
+            } else {
+                let index = self
+                    .typed_values
+                    .entry(reference.target)
+                    .or_insert_with(|| {
+                        index_target(self.instance, target, |candidate| parse(candidate).ok())
+                    });
+                (index.values.contains(&value), index.omitted_default)
+            }
+        } else if same_row {
+            let matched = contains_in_row(
+                &mut row_targets.text,
+                reference.target,
+                target.values(row),
+                value,
+                Some,
+            );
+            (matched, target.omitted_default(row))
+        } else if let Some(table) = target.global_row_key() {
+            let matched = self.instance.row(table, value).is_some_and(|row| {
                 target
                     .values(row)
                     .iter()
-                    .filter_map(|candidate| parse(candidate).ok())
                     .any(|candidate| candidate == value)
-            } else {
-                self.typed_values
-                    .entry(reference.target)
-                    .or_insert_with(|| {
-                        projected_values(self.instance, target)
-                            .filter_map(|candidate| parse(candidate).ok())
-                            .collect()
-                    })
-                    .contains(&value)
-            }
-        } else if same_row {
-            target
-                .values(row)
-                .iter()
-                .any(|candidate| candidate == value)
-        } else if let Some(table) = target.global_row_key() {
-            self.instance.row(table, value).is_some()
+            });
+            (matched, false)
         } else {
-            self.text_values
+            let index = self
+                .text_values
                 .entry(reference.target)
-                .or_insert_with(|| projected_values(self.instance, target).collect())
-                .contains(value)
+                .or_insert_with(|| index_target(self.instance, target, Some));
+            (index.values.contains(value), index.omitted_default)
         };
-        (!matches).then(|| {
-            (
+        match (matches, omitted_default) {
+            (true, _) => None,
+            (false, true) => Some(unverifiable()),
+            (false, false) => Some((
                 FindingClass::BrokenLeafref,
                 format!("leafref `{path}` has no instance in `{}`", target.table),
-            )
-        })
+            )),
+        }
     }
 
     pub(super) fn manifest(
         &mut self,
-        binding: &Binding,
+        binding: &'a Binding,
         list: Option<u32>,
         row: &Row,
         findings: &mut Findings,
@@ -130,11 +168,12 @@ impl<'a> ReferenceChecks<'a> {
             let Some(values) = reference_values(binding, row, leaf, reference.kind) else {
                 continue;
             };
-            let node = list.and_then(|list| source_leaf(self.schema, list, binding, leaf));
+            let node = self.lists.source_leaf(self.schema, binding, leaf);
             if let Some(node) = node
                 && let Some(direct) = self.direct(node)
                 && let Some(table) = self
-                    .target(node, direct)
+                    .target(binding, node, direct)
+                    .filter(|target| target.comparison == ValueComparison::Text)
                     .and_then(BoundLeaf::global_row_key)
                 && reference.tables.as_slice() == [table]
                 && match reference.kind {
@@ -180,13 +219,10 @@ impl<'a> ReferenceChecks<'a> {
                 };
                 let pointer = match values {
                     ReferenceValues::Key(_) => row.pointer.clone(),
-                    ReferenceValues::Scalar(_) => {
-                        field_pointer(&binding.table, &row.key_text, leaf)
+                    ReferenceValues::Scalar(_) => row_field_pointer(row, leaf),
+                    ReferenceValues::Members(_) => {
+                        format!("{}/{index}", row_field_pointer(row, leaf))
                     }
-                    ReferenceValues::Members(_) => format!(
-                        "{}/{index}",
-                        field_pointer(&binding.table, &row.key_text, leaf)
-                    ),
                 };
                 findings.push(
                     FindingBuilder {
@@ -216,14 +252,45 @@ impl<'a> ReferenceChecks<'a> {
     }
 }
 
-fn projected_values<'a>(
+fn index_target<'a, T: Eq + Hash>(
     instance: &'a Instance,
     target: BoundLeaf<'_>,
-) -> impl Iterator<Item = &'a str> {
-    instance
+    parse: impl Fn(&'a str) -> Option<T>,
+) -> TargetIndex<T> {
+    let mut index = TargetIndex {
+        values: HashSet::new(),
+        omitted_default: false,
+    };
+    for row in instance
         .table(target.table)
         .into_iter()
         .flat_map(|table| table.rows.values())
-        .flat_map(move |row| target.values(row))
-        .map(String::as_str)
+    {
+        index.omitted_default |= target.omitted_default(row);
+        index
+            .values
+            .extend(target.values(row).iter().filter_map(|value| parse(value)));
+    }
+    index
+}
+
+fn contains_in_row<'a, T, Q>(
+    cache: &mut BTreeMap<u32, HashSet<T>>,
+    target: u32,
+    values: &'a [String],
+    expected: &Q,
+    parse: impl Fn(&'a str) -> Option<T>,
+) -> bool
+where
+    T: Borrow<Q> + Eq + Hash,
+    Q: Eq + Hash + ?Sized,
+{
+    match values {
+        [] => false,
+        [value] => parse(value).is_some_and(|value| value.borrow() == expected),
+        _ => cache
+            .entry(target)
+            .or_insert_with(|| values.iter().filter_map(|value| parse(value)).collect())
+            .contains(expected),
+    }
 }

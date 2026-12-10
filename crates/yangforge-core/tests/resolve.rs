@@ -7,6 +7,7 @@
 //! typedefs, identities, features, leafrefs, and cycles.
 
 use yangforge_core::resolve::{CompileOptions, LoadUnit};
+use yangforge_core::schema::types::BaseType;
 use yangforge_core::{DiagCode, compile};
 
 fn unit(filename: &str, text: &str) -> LoadUnit {
@@ -198,10 +199,17 @@ module consumer {
   namespace "urn:consumer";
   prefix c;
   import library { prefix shared; }
+  typedef flag { type boolean; }
   container root {
+    typedef local-t { type uint16; }
+    grouping local-g { leaf from-group { type local-t; } }
     uses shared:settings {
       refine "c:inner/c:label" { mandatory true; }
-      augment "c:inner" { leaf added { type string; } }
+      augment "c:inner" {
+        leaf added { type local-t; }
+        leaf qualified { type c:flag; }
+        uses local-g;
+      }
     }
   }
 }
@@ -214,7 +222,37 @@ module consumer {
         .find_display("/consumer:root/inner/label")
         .expect("label");
     assert!(schema.mandatory_effective.contains(&label));
-    assert!(schema.find_display("/consumer:root/inner/added").is_ok());
+    for (name, base) in [
+        ("added", BaseType::Uint16),
+        ("from-group", BaseType::Uint16),
+        ("qualified", BaseType::Boolean),
+    ] {
+        let leaf = schema
+            .find_display(&format!("/consumer:root/inner/{name}"))
+            .expect("augmented leaf");
+        assert_eq!(schema.type_of(leaf).expect("augmented type").base, base);
+    }
+    for (from, to, expected) in [
+        (
+            "c:inner/c:label",
+            "shared:inner/c:label",
+            DiagCode::RefineTargetMissing,
+        ),
+        (
+            "augment \"c:inner\"",
+            "augment \"shared:inner\"",
+            DiagCode::AugmentTargetMissing,
+        ),
+    ] {
+        let wrong_prefix = consumer.replace(from, to);
+        assert_eq!(
+            compile_err(&[
+                unit("library.yang", library),
+                unit("consumer.yang", &wrong_prefix)
+            ]),
+            expected
+        );
+    }
 }
 
 #[test]

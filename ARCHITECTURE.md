@@ -150,7 +150,7 @@ The display form prints the prefix at the root and whenever the defining module 
 
 ### 5.2 Node model
 
-`Node` is 48 bytes, pinned by a compile-time assertion: `{name: u32, module: u16, kind: u8, flags: u8, parent: u32, first_child: u32, next_sibling: u32, type_id: u32, first_key: u32, line: u32, column: u16, key_count: u8, path_hash: u64}`. Children are a sibling list, not a `Vec` per node; a parent's children are contiguous in creation order, which is also the display order. `path_hash` is FNV-1a-64 for cheap inequality; equality still walks the parent chain, because a hash collision must not merge two nodes. A module is `{namespace: u32, prefix: u32, revision: u32, source: u32}` with the source bytes retained for finding excerpts.
+A compile-time assertion pins each `Node` at 36 bytes. The fields are `{name: u32, module: u16, kind: u8, flags: u8, parent: u32, first_child: u32, next_sibling: u32, type_id: u32, first_key: u32, line: u32, column: u16, key_count: u8}`. Sibling links keep the children in display order. A module is `{namespace: u32, prefix: u32, revision: u32, source: u32}` with the source bytes retained for finding excerpts.
 
 ### 5.3 Type system
 
@@ -177,7 +177,7 @@ The compiler resolves prefixes through the path's declaring unit and records the
 
 ### 5.4 Memory bounds
 
-The slab holds at most 200,000 nodes (9.6 MB) and retained source is at most 64 MiB across modules. Type definitions, restriction tables, and interned names are bounded by the source and statement caps rather than by a separate byte budget. A compile that would exceed the node bound is refused `SCHEMA_TOO_LARGE` with the exact node count; a statement or source bound is refused `LIMIT_EXCEEDED` with the exact count or byte total, and the previous generation stays active. A live subscription holds an `Arc` that keeps its generation alive; the server publishes one active generation and both stores as a single snapshot.
+The slab holds at most 200,000 nodes (7.2 MB for node records). Retained source is at most 64 MiB across modules. Type definitions, restriction tables, and interned names are bounded by the source and statement caps rather than by a separate byte budget. A compile that would exceed the node bound is refused `SCHEMA_TOO_LARGE` with the exact node count; a statement or source bound is refused `LIMIT_EXCEEDED` with the exact count or byte total, and the previous generation stays active. A live subscription holds an `Arc` that keeps its generation alive; the server publishes one active generation and both stores as a single snapshot.
 
 ## 6. Validation
 
@@ -191,11 +191,16 @@ Keys split on the manifest separator and right-align to the declared leaves, so 
 
 ### 6.3 Diagnostic classes
 
-`broken_leafref(P) :=` a YANG leafref at `P` has `require-instance true`, its immediate target can be checked in the projection, and no instance of the target leaf has the referenced value. `unreferenced_binding(R,F) :=` row `R`'s manifest reference field `F` names no row in any of its declared target tables, including a key-borne reference. Manifest references use projected values even when the active schema excludes the source leaf. `range_violation(P) :=` the value parses as the leaf's base type and lies outside every declared interval, or a string/binary length is outside `length`. `pattern_mismatch(P) :=` the pattern is in the supported subset and the whole value does not match. `invalid_cidr(P) :=` a field typed as an address or prefix by its YANG leaf or by a manifest constraint fails its parser. `invalid_mac(P) :=` a field declared `mac` by its YANG leaf or by a manifest constraint is not six colon- or hyphen-separated hex octets, or a manifest with `unicast: true` carries the group bit. Every constraint carries `source: yang|binding`, so the report never attributes a binding rule to the module.
+`broken_leafref(P) :=` a YANG leafref at `P` has `require-instance true`, its immediate target can be checked in the projection, and no instance of the target leaf has the referenced value. `unreferenced_binding(R,F) :=` row `R`'s manifest reference field `F` names no row in any of its declared target tables, including a key-borne reference. Manifest references use projected values even when the active schema excludes the source leaf. `range_violation(P) :=` the value parses as the leaf's base type and lies outside every declared interval, or a string/binary length is outside `length`. `pattern_mismatch(P) :=` the pattern is in the supported subset and the whole value does not match. `invalid_cidr(P) :=` a field typed as an address or prefix by its YANG leaf or by a manifest constraint fails its parser. `invalid_mac(P) :=` a field declared `mac` by its YANG leaf or by a manifest constraint is not six colon- or hyphen-separated hex octets, or a manifest with `unicast: true` carries the group bit. Findings identify their constraint source as `yang` or `binding`.
+
+For a leafref union backed by an identity manifest reference, the validator
+checks the manifest tables and can report `broken_leafref` with `source: yang`.
+Member references backed by a leafref union retain the manifest finding class
+and use `source: yang`. Other manifest references use `source: binding`.
 
 | Class | Severity | Extra predicate or detail |
 | --- | --- | --- |
-| `broken_leafref` | error | `confidence: unverifiable` when the target is feature-disabled or deviated |
+| `broken_leafref` | error | no target value after a required leafref check or its identity-manifest fallback |
 | `unreferenced_binding` | error | the named row is absent from every declared target table |
 | `ref_ambiguous` | error | a reference with several target tables matches a row in more than one |
 | `range_violation` | error | interval list and the failing bound |
@@ -218,7 +223,7 @@ Every finding carries the RFC 6901 pointer into the submitted document, with `~`
 
 ### 6.5 Unverifiable, precisely
 
-A check is `unverifiable` when the pattern or XPath is outside the subset (including the unsupported functions `deref()`, `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`, and `text()`), when the target module carries an unapplied deviation, when the projection cannot evaluate a leafref target, or when the type is `anydata`/`anyxml`. The report counts these checks separately in `summary`. The UI shows all four counts and reports how many findings the active filter hides.
+A check is `unverifiable` when the pattern or XPath is outside the subset (including the unsupported functions `deref()`, `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`, and `text()`), when the target module carries an unapplied deviation, when the projection cannot evaluate a leafref target, or when the type is `anydata`/`anyxml`. The API summary counts errors, warnings, informational findings, and unverifiable checks separately. The validation workspace shows error, warning, and unverifiable counts and reports how many findings the active filter hides.
 
 ### 6.6 Findings bounds
 
@@ -232,7 +237,11 @@ The unit is an instance: a config_db row `(table, key)` or a YANG list entry `(s
 
 ### 7.2 Dependency edges
 
-The planner uses manifest references and compiler-resolved YANG leafrefs to global, single-field row keys. A union alternative contributes an edge when its value names a target row. For each of these references `r.f -> t`:
+The planner uses manifest references and required YANG leafrefs to global,
+single-field row keys. It compares supported typed keys, such as decimal64, by
+value. For union alternatives, it checks values that identify a target row in B
+or A. A reference inferred from YANG adds no edge between a row operation and
+itself. The following rules apply to a reference `r.f -> t`.
 
 | Condition | Edge | Meaning |
 | --- | --- | --- |
@@ -242,7 +251,7 @@ The planner uses manifest references and compiler-resolved YANG leafrefs to glob
 | `update(r, −f=t)` and `delete(t)` | `update(r) → delete(t)` | remove the last reference first |
 | `delete(t)` where `t` still referenced in A | none; plan is `blocked` | `delete_while_referenced` with the referrers |
 
-A `member` reference expands to one edge per array element. An `identity` reference with several target tables expands to one edge per table that actually holds the key. A create whose reference target exists in neither snapshot and is not created by the plan is `dangling_after`; the plan is emitted blocked, because applying it would manufacture the defect the validator exists to find.
+A `member` reference expands to one edge per array element. An `identity` reference with several target tables expands to one edge per table that actually holds the key. A new reference whose required target is absent from A blocks the plan with `dangling_after`.
 
 ### 7.3 Order and determinism
 
@@ -273,11 +282,15 @@ Resolution walks the schema from the root, matching each element name against th
 
 `Get {path[], type: ALL|CONFIG|STATE|OPERATIONAL, encoding: JSON|JSON_IETF}` returns one notification per path with the longest common prefix, `update[]`, and the simulated timestamp. Defaults are materialised at read time, not stored, so deleting a leaf restores its default. `STATE` reads `fixtures/state/<name>.json`, an overlay keyed by canonical schema path; `OPERATIONAL` is declared equal to `STATE` here. An `ALL` read reports the configuration value when the configuration datastore and the overlay both hold a path, so a written leaf is never masked by an overlay; the overlay value remains visible under `STATE` and `OPERATIONAL`.
 
-`Set {delete[], replace[], update[]}` is a single transaction: decode every value by schema type, apply to a candidate copy, then swap. The candidate check covers leaf types, list keys, direct mandatory leaves of a list entry, `config false`, and key conflicts. It does **not** evaluate choice, the manifest reference graph, or `must`/`when`; the response's `checks` object reports `references: false` and `must_when: false`. A Set verdict is therefore a type/key/mandatory verdict, not the full report `POST /api/config/validate` produces. A failure applies nothing and returns the first finding with its path and pointer. The `pointer` is an RFC 6901 pointer into the Set request body: `/delete/{i}`, `/{replace|update}/{i}/path`, or `/{replace|update}/{i}/value` followed by the offending payload member (for example `/replace/0/value/VLAN_LIST/0/vlanid`). A whole-candidate check points at the operand that wrote the failing entry, or at the whole document (`""`) when no operand did. `delete` of an absent path is a successful no-op and the result says `noop: true`; deleting a key leaf is `key_delete`; a write to a `config false` node is `read_only`. `update` merges leaves; `replace` replaces the addressed subtree and creates containers on the way, but a list ancestor must exist or be created in the same transaction with all its keys. A key supplied in the path and a different key value in the payload is `key_conflict`. The datastore is immutable: a Set builds a new value arena and swaps it inside the one published `LiveSnapshot`, so a concurrent Get sees one complete generation. A schema install rebases both stores and publishes the new generation and both stores as one value; a reader never observes one generation with another generation's stores.
+`Set {delete[], replace[], update[]}` is a single transaction: decode every value by schema type, apply to a candidate copy, then swap. The candidate check covers leaf types, list keys, direct mandatory leaves of a list entry, `config false`, and key conflicts. It does **not** evaluate choice, the manifest reference graph, or `must`/`when`; the response's `checks` object reports `references: false` and `must_when: false`. A Set verdict is therefore a type/key/mandatory verdict, not the full report `POST /api/config/validate` produces. A failure applies nothing and returns the first finding with its path and pointer. The `pointer` is an RFC 6901 pointer into the Set request body: `/delete/{i}`, `/{replace|update}/{i}/path`, or `/{replace|update}/{i}/value` followed by the offending payload member (for example `/replace/0/value/VLAN_LIST/0/vlanid`). A whole-candidate check points at the operand that wrote the failing entry, or at the whole document (`""`) when no operand did. `delete` of an absent path is a successful no-op and the result says `noop: true`; deleting a key leaf is `key_delete`; a write to a `config false` node is `read_only`. `update` merges leaves; `replace` replaces the addressed subtree and creates containers on the way, but a list ancestor must exist or be created in the same transaction with all its keys. A key supplied in the path and a different key value in the payload is `key_conflict`. The datastore is immutable: a Set builds a new value arena and swaps it inside the one published `LiveSnapshot`, so a concurrent Get sees one complete generation. A schema install rebases both stores and publishes them with the new generation. The generation and stores agree for Get and other readers that take all three from one snapshot.
 
 ### 8.4 Subscribe
 
 `SubscribeRequest {prefix, subscription[{path, mode, sample_interval, heartbeat_interval, suppress_redundant, updates_only}], encoding}` creates a subscription; `GET /api/gnmi/subscribe/{id}/events` is the SSE stream; `DELETE` cancels it. Modes are `ON_CHANGE`, `SAMPLE`, and `TARGET_DEFINED`, which maps to `ON_CHANGE` for config leaves and 1,000 ms `SAMPLE` for telemetry counters. `SAMPLE` requires an explicit 100 ms..3,600 s interval; `0` is refused `sample_interval_required` rather than silently choosing a rate, and the target-defined default is reachable only through `TARGET_DEFINED`. `heartbeat_interval` is 1 s..3,600 s and is accepted only with `ON_CHANGE`; `suppress_redundant` only with `SAMPLE`. The first event is `sync` unless `updates_only`; then only `update`/`delete` events. Every event carries `{seq, subscription, path, op, value, previous, ts_ns, mode, reason}` and seq is monotonic per subscription. A counter path refuses `ON_CHANGE` (`on_change_unsupported`) because the simulated counter changes only when sampled, and pretending otherwise would fabricate events.
+
+Existing subscriptions retain their original generation. Datastore-backed
+samples use that schema with the stores from the current snapshot after an
+install.
 
 ### 8.5 Clock and telemetry
 
@@ -441,4 +454,4 @@ Amendments are appended here by the arbiter, each with the reason it was needed.
 - **2026-11-30, §3.2, `error-app-tag` spelling.** RFC 7950 §7.5.4.1 spells the substatement `error-app-tag`; the S1 keyword table had `error-appender`. The table now accepts the RFC spelling under `must`, `range`, `length`, and `pattern`.
 - **2026-11-30, §8.3 and §12, the Set candidate check is narrower than the validation report.** The implementation validates leaf types, list keys, direct mandatory leaves, `config false`, and key conflicts on the candidate copy. It does not run the manifest reference graph, choice analysis, or `must`/`when`; the JSON response exposes `checks.references: false` and `checks.must_when: false` rather than implying a full pass. The full rule engine remains `POST /api/config/validate`, and README states the same boundary. This is recorded rather than hidden because a Set that returns `applied: true` must not be read as a complete config_db validation.
 - **2026-12-01, §5.4/§11, only implemented memory bounds are documented.** The compiler enforces the node, statement, diagnostic, and source caps. It has no separate symbol, type, or restriction byte budget: the interned local-name table is bounded by the node cap, and the type and restriction slabs by the statement and source caps. The earlier 500,000-symbol, 16 MB type, and 32 MB symbol-table rows described budgets that do not exist. Those rows are removed; the remaining bounds are the ones the code refuses with a typed error.
-- **2026-12-08, §8.3, the server publishes one atomic snapshot.** The generation, configuration datastore, and state overlay live in one `LiveSnapshot`; an install or Set swaps the whole value under the single-writer lock. The version-marker retry and the four-generation cache were removed because nothing read old generations.
+- **2026-12-08, §8.3, the server publishes one atomic snapshot.** The generation, configuration datastore, and state overlay live in one `LiveSnapshot`; an install or Set swaps the whole value under the single-writer lock. The version-marker retry and the four-generation cache were removed. Each subscription still retains its generation directly.

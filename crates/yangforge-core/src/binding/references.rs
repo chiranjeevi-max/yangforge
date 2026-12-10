@@ -1,6 +1,7 @@
 //! Reference values projected through binding manifests.
 
-use super::{Binding, BindingSet, RefKind, find_leaf_under};
+use super::manifest::leaves_under;
+use super::{Binding, BindingSet, RefKind};
 use crate::instance::tree::Row;
 use crate::instance::value::FieldValue;
 use crate::schema::Schema;
@@ -41,57 +42,106 @@ pub(crate) fn reference_values<'a>(
     }
 }
 
-pub(crate) fn source_leaf(
-    schema: &Schema,
-    list: u32,
-    binding: &Binding,
-    field: &str,
-) -> Option<u32> {
-    if binding.key.leaves.iter().any(|key| key == field) {
-        schema.child(list, field)
-    } else {
-        find_leaf_under(schema, list, binding.fields.get(field)?)
-    }
+pub(crate) struct BoundLists<'a> {
+    unique_tables: BTreeMap<u32, &'a str>,
+    tables: BTreeMap<&'a str, BoundList<'a>>,
 }
 
-pub(crate) struct BoundLists<'a>(BTreeMap<u32, Option<&'a Binding>>);
+struct BoundList<'a> {
+    node: u32,
+    table: &'a str,
+    fields: BTreeMap<&'a str, u32>,
+    targets: BTreeMap<u32, Option<BoundValue<'a>>>,
+}
 
 impl<'a> BoundLists<'a> {
     pub(crate) fn new(schema: &Schema, bindings: &'a BindingSet) -> Self {
-        let mut lists = BTreeMap::new();
+        let mut lists: BTreeMap<u32, Vec<&Binding>> = BTreeMap::new();
         for binding in bindings.iter() {
-            if let Ok(list) = schema.find_display(&binding.schema_path)
-                && schema.kind(list) == Some(NodeKind::List)
-            {
-                // Two tables mapped onto one list supply no unique row identity.
-                lists
-                    .entry(list)
-                    .and_modify(|slot| *slot = None)
-                    .or_insert(Some(binding));
+            if let Ok(list) = schema.find_display(&binding.schema_path) {
+                lists.entry(list).or_default().push(binding);
             }
         }
-        Self(lists)
+        let mut unique_tables = BTreeMap::new();
+        let mut tables = BTreeMap::new();
+        for (node, bindings) in lists {
+            if let [binding] = bindings.as_slice() {
+                unique_tables.insert(node, binding.table.as_str());
+            }
+            let mut leaves: BTreeMap<&str, Option<u32>> = bindings
+                .iter()
+                .flat_map(|binding| binding.fields.values())
+                .map(|name| (name.as_str(), None))
+                .collect();
+            let mut remaining = leaves.len();
+            let mut candidates = leaves_under(schema, node);
+            while remaining > 0
+                && let Some(id) = candidates.next()
+            {
+                if let Some(slot) = schema.name(id).and_then(|name| leaves.get_mut(name))
+                    && slot.is_none()
+                {
+                    *slot = Some(id);
+                    remaining -= 1;
+                }
+            }
+            for binding in bindings {
+                let bound = BoundList::new(schema, node, binding, &leaves);
+                tables.insert(bound.table, bound);
+            }
+        }
+        Self {
+            unique_tables,
+            tables,
+        }
+    }
+
+    pub(crate) fn source_leaf(
+        &self,
+        schema: &Schema,
+        binding: &Binding,
+        field: &str,
+    ) -> Option<u32> {
+        let list = self.tables.get(binding.table.as_str())?;
+        if binding.key.leaves.iter().any(|key| key == field) {
+            schema.child(list.node, field)
+        } else {
+            list.fields.get(field).copied()
+        }
+    }
+
+    pub(crate) fn field(&self, table: &str, field: &str) -> Option<u32> {
+        self.tables.get(table)?.fields.get(field).copied()
     }
 
     pub(crate) fn target(
         &self,
         schema: &Schema,
         reference: ResolvedLeafref,
+        source_table: Option<&str>,
     ) -> Option<BoundLeaf<'a>> {
         let list = schema.enclosing_list(reference.target)?;
-        match reference.scope {
-            LeafrefScope::Global => {}
-            LeafrefScope::WithinList(context) if context == list => {}
+        let binding = match reference.scope {
+            LeafrefScope::Global => {
+                if schema
+                    .data_parent(list)
+                    .and_then(|parent| schema.enclosing_list(parent))
+                    .is_some()
+                {
+                    return None;
+                }
+                self.tables.get(self.unique_tables.get(&list)?)?
+            }
+            LeafrefScope::WithinList(context) if context == list => {
+                let binding = self.tables.get(source_table?)?;
+                if binding.node != list {
+                    return None;
+                }
+                binding
+            }
             _ => return None,
-        }
-        if schema
-            .data_parent(list)
-            .and_then(|parent| schema.enclosing_list(parent))
-            .is_some()
-        {
-            return None;
-        }
-        let binding = (*self.0.get(&list)?)?;
+        };
+        let value = (*binding.targets.get(&reference.target)?)?;
         let comparison = match schema.type_of(reference.target)?.base {
             BaseType::Decimal64
             | BaseType::Bits
@@ -101,41 +151,56 @@ impl<'a> BoundLists<'a> {
             BaseType::Identityref | BaseType::InstanceIdentifier => return None,
             _ => ValueComparison::Text,
         };
-        let key = binding
-            .key
-            .leaves
-            .iter()
-            .find(|name| schema.child(list, name) == Some(reference.target));
-        let value = if let Some(key) = key {
-            BoundValue::Key {
-                name: key,
-                whole_row: binding.key.leaves.len() == 1,
-            }
-        } else {
-            // The flattened snapshot cannot decide whether an omitted default
-            // is active inside its YANG instance context.
-            if schema.defaults.contains_key(&reference.target) {
-                return None;
-            }
-            let mut fields = binding
-                .fields
-                .iter()
-                .filter(|(_, leaf)| find_leaf_under(schema, list, leaf) == Some(reference.target));
-            let (field, _) = fields.next()?;
-            if fields.next().is_some() {
-                return None;
-            }
-            BoundValue::Field {
-                name: field,
-                multiple: schema.kind(reference.target) == Some(NodeKind::LeafList),
-            }
-        };
         Some(BoundLeaf {
-            table: &binding.table,
+            table: binding.table,
             value,
             scope: reference.scope,
             comparison,
         })
+    }
+}
+
+impl<'a> BoundList<'a> {
+    fn new(
+        schema: &Schema,
+        node: u32,
+        binding: &'a Binding,
+        leaves: &BTreeMap<&str, Option<u32>>,
+    ) -> Self {
+        let mut fields = BTreeMap::new();
+        let mut targets = BTreeMap::new();
+        for (field, name) in &binding.fields {
+            let Some(id) = leaves.get(name.as_str()).copied().flatten() else {
+                continue;
+            };
+            fields.insert(field.as_str(), id);
+            // Multiple config fields mapped to one leaf leave its value ambiguous.
+            targets
+                .entry(id)
+                .and_modify(|value| *value = None)
+                .or_insert(Some(BoundValue::Field {
+                    name: field,
+                    multiple: schema.kind(id) == Some(NodeKind::LeafList),
+                    defaulted: schema.defaults.contains_key(&id),
+                }));
+        }
+        for key in &binding.key.leaves {
+            if let Some(id) = schema.child(node, key) {
+                targets.insert(
+                    id,
+                    Some(BoundValue::Key {
+                        name: key,
+                        whole_row: binding.key.leaves.len() == 1,
+                    }),
+                );
+            }
+        }
+        Self {
+            node,
+            table: &binding.table,
+            fields,
+            targets,
+        }
     }
 }
 
@@ -155,14 +220,20 @@ pub(crate) enum ValueComparison {
 
 #[derive(Clone, Copy)]
 enum BoundValue<'a> {
-    Key { name: &'a str, whole_row: bool },
-    Field { name: &'a str, multiple: bool },
+    Key {
+        name: &'a str,
+        whole_row: bool,
+    },
+    Field {
+        name: &'a str,
+        multiple: bool,
+        defaulted: bool,
+    },
 }
 
 impl<'a> BoundLeaf<'a> {
     pub(crate) fn global_row_key(self) -> Option<&'a str> {
         (self.scope == LeafrefScope::Global
-            && self.comparison == ValueComparison::Text
             && matches!(
                 self.value,
                 BoundValue::Key {
@@ -173,12 +244,26 @@ impl<'a> BoundLeaf<'a> {
         .then_some(self.table)
     }
 
+    pub(crate) fn omitted_default(self, row: &Row) -> bool {
+        let BoundValue::Field {
+            name,
+            multiple,
+            defaulted: true,
+        } = self.value
+        else {
+            return false;
+        };
+        row.fields.get(name).is_none_or(
+            |value| matches!(value, FieldValue::Array(values) if multiple && values.is_empty()),
+        )
+    }
+
     pub(crate) fn values(self, row: &Row) -> &[String] {
         match self.value {
             BoundValue::Key { name, .. } => {
                 row.normalized.get(name).map_or(&[], std::slice::from_ref)
             }
-            BoundValue::Field { name, multiple } => match row.fields.get(name) {
+            BoundValue::Field { name, multiple, .. } => match row.fields.get(name) {
                 Some(FieldValue::Scalar(value)) => std::slice::from_ref(value),
                 Some(FieldValue::Array(values)) if multiple => values,
                 _ => &[],

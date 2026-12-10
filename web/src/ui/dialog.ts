@@ -87,7 +87,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
   );
   cleanups.push(
     on(dialog, "keydown", (event) => {
-      trapTab(event, dialog);
+      trapTab(event, dialog, { preventScroll: false });
     }),
   );
   dialog.addEventListener("close", finish);

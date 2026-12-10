@@ -329,7 +329,7 @@ fn expand_uses<'a>(
             unit,
             augment_stmt,
             &nodes,
-            grouping_scope,
+            scope,
             &whens,
             stack,
             depth,
@@ -379,17 +379,20 @@ fn apply_relative_augment<'a>(
         );
         return;
     };
-    let target_scope = arena
-        .nodes
-        .get(usize::try_from(target).unwrap_or(usize::MAX))
-        .map_or(scope, |node| node.scope);
+    let body_scope = program
+        .body_scope_of
+        .get(usize::from(unit))
+        .and_then(|slots| slots.get(usize::try_from(augment.id).unwrap_or(usize::MAX)))
+        .copied()
+        .filter(|scope| *scope != NO_SCOPE)
+        .unwrap_or(scope);
     let children = expand_children(
         program,
         arena,
         module,
         unit,
         augment,
-        target_scope,
+        body_scope,
         whens,
         stack,
         depth.saturating_add(1),

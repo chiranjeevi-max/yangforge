@@ -90,7 +90,11 @@ fn resolve_target(
                     && !path.absolute
                     && let Some(list) = current.and_then(|node| schema.enclosing_list(node))
                 {
-                    scope = LeafrefScope::WithinList(list);
+                    scope = if schema.enclosing_list(source) == Some(list) {
+                        LeafrefScope::WithinList(list)
+                    } else {
+                        LeafrefScope::Contextual
+                    };
                 }
                 first_child = false;
                 let module = match prefix {

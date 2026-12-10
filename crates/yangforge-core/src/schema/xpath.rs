@@ -66,8 +66,10 @@ pub enum CompareOp {
 /// One predicate value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PredicateValue {
-    /// A quoted or numeric literal.
+    /// A quoted string literal.
     Literal(String),
+    /// A numeric literal, compared after XPath string-to-number conversion.
+    Number(i64),
     /// `current()/...`.
     Current(Vec<Step>),
 }
@@ -498,7 +500,7 @@ impl Parser {
         let value_offset = self.offset();
         let value = match self.bump() {
             Some(Token::String(value)) => PredicateValue::Literal(value),
-            Some(Token::Number(value)) => PredicateValue::Literal(value.to_string()),
+            Some(Token::Number(value)) => PredicateValue::Number(value),
             Some(Token::Ident(name)) if name == "current" => {
                 self.require_token(Token::LParen)?;
                 self.require_token(Token::RParen)?;
@@ -688,6 +690,13 @@ fn evaluate_path(
                                             matches = true;
                                         }
                                     }
+                                    PredicateValue::Number(expected) => {
+                                        if xpath_number(actual)
+                                            .is_some_and(|actual| actual == *expected as f64)
+                                        {
+                                            matches = true;
+                                        }
+                                    }
                                     PredicateValue::Current(steps) => {
                                         let target = evaluate_steps(steps, context, outer)?;
                                         for target_node in target {
@@ -710,6 +719,18 @@ fn evaluate_path(
         nodes = next;
     }
     Ok(nodes)
+}
+
+fn xpath_number(text: &str) -> Option<f64> {
+    let text = text.trim_matches([' ', '\t', '\r', '\n']);
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if !digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn evaluate_steps(

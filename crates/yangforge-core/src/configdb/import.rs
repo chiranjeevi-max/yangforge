@@ -1,9 +1,9 @@
 //! Projects config_db JSON into the canonical instance tree.
 
-use crate::binding::{Binding, BindingSet};
+use crate::binding::{Binding, BindingSet, RefKind};
 use crate::instance::tree::{Instance, Row, Table};
 use crate::instance::value::FieldValue;
-use crate::json::{JsonDoc, JsonError, JsonKind, join_pointer, parse};
+use crate::json::{JsonDoc, JsonError, JsonKind, escape_token, join_pointer, parse};
 use crate::limits::MAX_CONFIG_DB_ROWS;
 use crate::span::Span;
 use std::collections::BTreeMap;
@@ -383,6 +383,20 @@ fn snapshot_json_error(error: JsonError) -> SnapshotError {
 /// Builds a pointer for a field below a row.
 pub fn field_pointer(table: &str, key: &str, field: &str) -> String {
     join_pointer(&[table.to_string(), key.to_string(), field.to_string()])
+}
+
+pub(crate) fn row_field_pointer(row: &Row, field: &str) -> String {
+    format!("{}/{}", row.pointer, escape_token(field))
+}
+
+/// Whether a reference is an array.
+pub fn is_member_reference(kind: RefKind) -> bool {
+    kind == RefKind::Member
+}
+
+/// Every table that has a binding.
+pub fn bound_tables(bindings: &BindingSet) -> Vec<&str> {
+    bindings.bindings.keys().map(String::as_str).collect()
 }
 
 #[cfg(test)]

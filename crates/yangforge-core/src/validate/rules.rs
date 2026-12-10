@@ -1,10 +1,10 @@
 //! The validation rule engine.
 
+use crate::binding::BindingSet;
 use crate::binding::manifest::{Binding, ConstraintSpec, FieldKind};
-use crate::binding::references::reference_values;
-use crate::binding::{BindingSet, find_leaf_under};
+use crate::binding::references::{BoundLists, reference_values};
 use crate::configdb::Projected;
-use crate::configdb::import::ProjectionKind;
+use crate::configdb::import::{ProjectionKind, row_field_pointer};
 use crate::error::Severity;
 use crate::instance::tree::Row;
 use crate::instance::value::FieldValue;
@@ -20,7 +20,7 @@ use crate::validate::findings::{
     ConstraintSource, Finding, FindingBuilder, FindingClass, Findings,
 };
 use crate::validate::mac::parse_mac;
-use crate::validate::references::ReferenceChecks;
+use crate::validate::references::{ReferenceChecks, RowTargets};
 use crate::validate::report::ValidationReport;
 use crate::validate::xpath_context::ValidationXPath;
 use std::borrow::Cow;
@@ -81,11 +81,12 @@ pub fn validate(
         );
     }
 
+    let lists = BoundLists::new(schema, bindings);
     let mut context = ValidationContext {
         schema,
         projected,
-        xpath: ValidationXPath::new(schema, bindings, &projected.instance),
-        references: ReferenceChecks::new(schema, bindings, projected),
+        xpath: ValidationXPath::new(schema, bindings, &projected.instance, &lists),
+        references: ReferenceChecks::new(schema, &lists, projected),
     };
     let mut checked_containers = BTreeSet::new();
     for binding in bindings.iter() {
@@ -107,9 +108,9 @@ struct ValidationContext<'a> {
     references: ReferenceChecks<'a>,
 }
 
-fn validate_binding(
-    context: &mut ValidationContext<'_>,
-    binding: &Binding,
+fn validate_binding<'a>(
+    context: &mut ValidationContext<'a>,
+    binding: &'a Binding,
     findings: &mut Findings,
     checked_containers: &mut BTreeSet<u32>,
 ) {
@@ -162,7 +163,7 @@ fn validate_binding(
             if row.fields.contains_key(config_field) {
                 continue;
             }
-            let Some(node) = find_leaf_under(schema, list, schema_leaf) else {
+            let Some(node) = context.references.lists.field(&binding.table, config_field) else {
                 continue;
             };
             if schema.mandatory_effective.contains(&node) && !schema.defaults.contains_key(&node) {
@@ -273,19 +274,25 @@ impl<'a> ValueSite<'a> {
     }
 }
 
-fn check_row_values(
-    context: &mut ValidationContext<'_>,
-    binding: &Binding,
-    row: &Row,
+fn check_row_values<'a>(
+    context: &mut ValidationContext<'a>,
+    binding: &'a Binding,
+    row: &'a Row,
     list: u32,
     module: Option<&str>,
     findings: &mut Findings,
 ) {
     let schema = context.schema;
     let text = context.projected.doc.text.as_str();
+    let lists = context.references.lists;
+    let mut row_targets = RowTargets::default();
     let mut check = |site: ValueSite<'_>| {
         check_value(&site, &context.xpath, findings);
-        if let Some((class, message)) = context.references.leafref(site.node, row, site.value) {
+        if let Some((class, message)) =
+            context
+                .references
+                .leafref(binding, site.node, row, site.value, &mut row_targets)
+        {
             findings.push(site.finding(class, message));
         }
     };
@@ -314,9 +321,8 @@ fn check_row_values(
             reference_covered: reference_covered(key),
         });
     }
-    for (field, leaf) in &binding.fields {
-        let (Some(value), Some(node)) =
-            (row.fields.get(field), find_leaf_under(schema, list, leaf))
+    for field in binding.fields.keys() {
+        let (Some(value), Some(node)) = (row.fields.get(field), lists.field(&binding.table, field))
         else {
             continue;
         };
@@ -324,7 +330,7 @@ fn check_row_values(
             FieldValue::Scalar(value) => (std::slice::from_ref(value), false),
             FieldValue::Array(values) => (values.as_slice(), true),
         };
-        let base = crate::configdb::import::field_pointer(&binding.table, &row.key_text, field);
+        let base = row_field_pointer(row, field);
         let span = row.field_spans.get(field).copied().unwrap_or(row.span);
         let constraint = binding.constraints.get(field);
         let reference_covered = reference_covered(field);
@@ -358,8 +364,8 @@ fn check_value(site: &ValueSite<'_>, xpath: &ValidationXPath<'_>, findings: &mut
     };
     let unsupported = type_def.is_unverifiable();
     if let Some(unsupported) = unsupported
-        && type_def.leafref_path.is_none()
-        && !(unsupported.kind == UnsupportedKind::Leafref && site.reference_covered)
+        && (unsupported.kind != UnsupportedKind::Leafref
+            || (type_def.leafref_path.is_none() && !site.reference_covered))
     {
         let class = if unsupported.kind == UnsupportedKind::Leafref {
             FindingClass::LeafrefUnverifiable

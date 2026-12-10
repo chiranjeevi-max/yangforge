@@ -35,6 +35,11 @@ module probe {
         type string;
       }
       leaf level { type uint8; must "../level <= 10"; }
+      container predicate {
+        container item { leaf k { type string; } }
+      }
+      leaf numeric-test { type string; must "../predicate/item[k = 1]"; }
+      leaf quoted-test { type string; must "../predicate/item[k = '1']"; }
       choice shape {
         case boxed {
           when "boolean(../enabled)";
@@ -76,6 +81,9 @@ fn probe_binding() -> Binding {
             ("enabled".to_string(), "enabled".to_string()),
             ("detail".to_string(), "detail".to_string()),
             ("level".to_string(), "level".to_string()),
+            ("k".to_string(), "k".to_string()),
+            ("numeric-test".to_string(), "numeric-test".to_string()),
+            ("quoted-test".to_string(), "quoted-test".to_string()),
             ("width".to_string(), "width".to_string()),
         ]
         .into_iter()
@@ -84,6 +92,35 @@ fn probe_binding() -> Binding {
         refs: Vec::new(),
         rank: 10,
     }
+}
+
+#[test]
+fn xpath_numeric_predicates_coerce_node_values_and_quoted_predicates_do_not() {
+    let schema = compile_probe();
+    let bindings = BindingSet::new(vec![probe_binding()]).expect("bindings");
+    let text = br#"{"ROWS": {
+        "leading-zero": {"k": "01", "numeric-test": "x", "quoted-test": "x"},
+        "decimal": {"k": " 1.0 ", "numeric-test": "x"},
+        "exponent": {"k": "1e0", "numeric-test": "x"}
+    }}"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (FindingClass::MustViolation, "/ROWS/exponent/numeric-test"),
+            (
+                FindingClass::MustViolation,
+                "/ROWS/leading-zero/quoted-test"
+            ),
+        ],
+        "{}",
+        report.to_json()
+    );
 }
 
 fn compile_leafref_probe() -> yangforge_core::Schema {

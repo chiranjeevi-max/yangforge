@@ -1,7 +1,5 @@
 /** Focus containment shared by dialogs and the Modules sheet. */
 
-import { focusWithoutScroll } from "../util/dom.ts";
-
 const FOCUSABLE =
   "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
@@ -12,7 +10,11 @@ export function focusable(root: ParentNode): HTMLElement[] {
 }
 
 /** Wraps Tab and Shift+Tab inside `root`; other keys are left alone. */
-export function trapTab(event: KeyboardEvent, root: ParentNode): void {
+export function trapTab(
+  event: KeyboardEvent,
+  root: ParentNode,
+  options: FocusOptions = { preventScroll: true },
+): void {
   if (event.key !== "Tab") {
     return;
   }
@@ -25,9 +27,9 @@ export function trapTab(event: KeyboardEvent, root: ParentNode): void {
   }
   if (event.shiftKey && document.activeElement === first) {
     event.preventDefault();
-    focusWithoutScroll(last);
+    last.focus(options);
   } else if (!event.shiftKey && document.activeElement === last) {
     event.preventDefault();
-    focusWithoutScroll(first);
+    first.focus(options);
   }
 }
