@@ -1,16 +1,14 @@
 //! Reference edges for the diff engine.
 //!
 //! A row field can name another row through its binding manifest or through a
-//! YANG `leafref`. Both become the same ordering edge; a YANG reference only
-//! counts when the value actually names a row in one of its target tables, so
-//! a union member such as an address is not mistaken for an interface name.
+//! YANG `leafref`. The planner uses leafrefs to global row keys. A union
+//! alternative contributes an edge when its value names a target row.
 
-use crate::binding::manifest::RefKind;
-use crate::binding::{BindingSet, find_leaf_under};
+use crate::binding::references::{BoundLists, source_leaf};
+use crate::binding::{BindingSet, RefKind};
 use crate::schema::Schema;
 use crate::schema::node::NodeKind;
-use crate::schema::path::{LeafrefStep, parse_leafref_path};
-use crate::schema::types::{BaseType, TypeDef};
+use crate::schema::path::Leafrefs;
 use std::collections::BTreeMap;
 
 /// Which model declared a reference.
@@ -18,8 +16,10 @@ use std::collections::BTreeMap;
 pub(crate) enum RefSource {
     /// A binding manifest.
     Manifest,
-    /// A YANG `leafref`.
-    Yang,
+    /// A required YANG `leafref`.
+    Leafref,
+    /// A leafref alternative in a union.
+    UnionMember,
 }
 
 /// One reference field and its target tables.
@@ -43,12 +43,7 @@ pub(crate) struct References {
 
 impl References {
     pub(crate) fn new(schema: &Schema, bindings: &BindingSet) -> Self {
-        let mut list_tables = BTreeMap::new();
-        for binding in bindings.iter() {
-            if let Ok(list) = schema.find_display(&binding.schema_path) {
-                list_tables.insert(list, binding.table.clone());
-            }
-        }
+        let lists = BoundLists::new(schema, bindings);
         let mut by_table: BTreeMap<String, Vec<Reference>> = BTreeMap::new();
         for binding in bindings.iter() {
             let mut references: Vec<Reference> = binding
@@ -62,28 +57,32 @@ impl References {
                 })
                 .collect();
             if let Ok(list) = schema.find_display(&binding.schema_path) {
-                let mut leaves: Vec<(String, u32)> = Vec::new();
-                for key in &binding.key.leaves {
-                    if let Some(node) = schema.child(list, key) {
-                        leaves.push((key.clone(), node));
-                    }
-                }
-                for (field, schema_leaf) in &binding.fields {
-                    if let Some(node) = find_leaf_under(schema, list, schema_leaf) {
-                        leaves.push((field.clone(), node));
-                    }
-                }
-                for (leaf, node) in leaves {
-                    let Some(type_def) = schema.type_of(node) else {
+                for leaf in binding.key.leaves.iter().chain(binding.fields.keys()) {
+                    let Some(node) = source_leaf(schema, list, binding, leaf) else {
                         continue;
                     };
-                    let mut targets = Vec::new();
-                    collect_leafref_targets(schema, node, type_def, &mut targets, 0);
-                    for target in targets {
-                        let Some(table) = target_table(schema, target, &list_tables) else {
-                            continue;
-                        };
-                        add_yang_reference(&mut references, &leaf, table);
+                    let Some(resolved) = schema.leafrefs.get(&node) else {
+                        continue;
+                    };
+                    let kind = if schema.kind(node) == Some(NodeKind::LeafList) {
+                        RefKind::Member
+                    } else {
+                        RefKind::Identity
+                    };
+                    let (targets, source) = match resolved {
+                        Leafrefs::Direct(target) => {
+                            (std::slice::from_ref(target), RefSource::Leafref)
+                        }
+                        Leafrefs::Union(targets) => (targets.as_ref(), RefSource::UnionMember),
+                    };
+                    for &target in targets {
+                        if target.required
+                            && let Some(table) = lists
+                                .target(schema, target)
+                                .and_then(|target| target.global_row_key())
+                        {
+                            add_yang_reference(&mut references, leaf, table, kind, source);
+                        }
                     }
                 }
             }
@@ -97,98 +96,36 @@ impl References {
     }
 }
 
-fn add_yang_reference(references: &mut Vec<Reference>, leaf: &str, table: String) {
+fn add_yang_reference(
+    references: &mut Vec<Reference>,
+    leaf: &str,
+    table: &str,
+    kind: RefKind,
+    source: RefSource,
+) {
     if references.iter().any(|reference| {
         reference.source == RefSource::Manifest
             && reference.leaf == leaf
-            && reference.tables.iter().any(|target| target == &table)
+            && reference.kind == kind
+            && (reference.tables.as_slice() == [table]
+                || source == RefSource::UnionMember
+                    && reference.tables.iter().any(|name| name == table))
     }) {
         return;
     }
     if let Some(reference) = references
         .iter_mut()
-        .find(|reference| reference.source == RefSource::Yang && reference.leaf == leaf)
+        .find(|reference| reference.source == source && reference.leaf == leaf)
     {
-        if !reference.tables.iter().any(|target| target == &table) {
-            reference.tables.push(table);
+        if !reference.tables.iter().any(|name| name == table) {
+            reference.tables.push(table.to_string());
         }
         return;
     }
     references.push(Reference {
         leaf: leaf.to_string(),
-        tables: vec![table],
-        kind: RefKind::Identity,
-        source: RefSource::Yang,
+        tables: vec![table.to_string()],
+        kind,
+        source,
     });
-}
-
-fn collect_leafref_targets(
-    schema: &Schema,
-    leaf: u32,
-    type_def: &TypeDef,
-    targets: &mut Vec<u32>,
-    depth: u32,
-) {
-    if depth > 16 {
-        return;
-    }
-    if type_def.base == BaseType::Leafref
-        && let Some(path) = type_def.leafref_path.as_deref()
-    {
-        if let Some(target) = type_def.leafref_target {
-            targets.push(target);
-        } else if let Some(target) = runtime_target(schema, leaf, path) {
-            // A union member is not flattened, so its target is resolved here.
-            targets.push(target);
-        }
-    }
-    for member in &type_def.members {
-        if let Some(member) = schema
-            .types
-            .get(usize::try_from(*member).unwrap_or(usize::MAX))
-        {
-            collect_leafref_targets(schema, leaf, member, targets, depth.saturating_add(1));
-        }
-    }
-}
-
-fn runtime_target(schema: &Schema, leaf: u32, path: &str) -> Option<u32> {
-    let path = parse_leafref_path(path).ok()?;
-    let mut current = if path.absolute { None } else { Some(leaf) };
-    for step in &path.steps {
-        match step {
-            LeafrefStep::Parent => current = current.and_then(|id| schema.data_parent(id)),
-            LeafrefStep::Child { name, prefix, .. } => {
-                let matches = |id: &u32| {
-                    schema.name(*id) == Some(name)
-                        && prefix.as_deref().is_none_or(|prefix| {
-                            schema.module(*id).is_some_and(|module| {
-                                module.prefix == prefix || module.name == prefix
-                            })
-                        })
-                };
-                current = match current {
-                    Some(parent) => schema.children(parent).find(matches),
-                    None => schema.roots.iter().copied().find(matches),
-                };
-            }
-        }
-        current?;
-    }
-    current
-}
-
-fn target_table(
-    schema: &Schema,
-    target: u32,
-    list_tables: &BTreeMap<u32, String>,
-) -> Option<String> {
-    let mut list = Some(target);
-    while let Some(id) = list {
-        if schema.kind(id) == Some(NodeKind::List) {
-            return list_tables.get(&id).cloned();
-        }
-        list = schema.data_parent(id);
-    }
-    None
 }

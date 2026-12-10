@@ -54,6 +54,29 @@ pub struct LeafrefPath {
     pub steps: Vec<LeafrefStep>,
 }
 
+/// The instance context that constrains a resolved leafref path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeafrefScope {
+    Global,
+    WithinList(u32),
+    Contextual,
+}
+
+/// The immediate schema target, independent of the inherited value type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedLeafref {
+    pub target: u32,
+    pub scope: LeafrefScope,
+    pub required: bool,
+}
+
+/// A direct reference or dependency targets from unresolved union alternatives.
+#[derive(Debug, Clone)]
+pub(crate) enum Leafrefs {
+    Direct(ResolvedLeafref),
+    Union(Box<[ResolvedLeafref]>),
+}
+
 /// Why a path did not parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathError {

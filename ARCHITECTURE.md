@@ -173,7 +173,7 @@ The display form prints the prefix at the root and whenever the defining module 
 
 A `leafref` path is evaluated with the leafref node as the context node (or, inside a typedef, the node that uses the typedef), so a relative `../name` names its parent's child and an absolute path starts at the schema root. One equality predicate per key at a list step (`[key = current()/../name]`) is accepted; multiple adjacent predicates are allowed when a list has several keys. The target must be a leaf or leaf-list of the same schema tree, its type becomes the leafref's type, and a container or list target is `leafref_target_kind`. `require-instance` defaults to true and controls existence; `false` makes the reference syntactic only and is recorded as `leafref_not_required`. A leafref inside a union is supported only when it is the union's sole member; otherwise the leaf is `leafref_unsupported` and every instance is `unverifiable`, because a union of several reference targets has no single existence rule.
 
-The instance check recognises four target shapes: the adjacent segments `VLAN/VLAN_LIST`, `ACL_TABLE/ACL_TABLE_LIST`, `PORT/PORT_LIST`, and `PORTCHANNEL/PORTCHANNEL_LIST`. Prefixes are stripped before matching, and the key leaf is `name` except under `ACL_TABLE`, where it is `ACL_TABLE_NAME`. Every other target is `leafref_unverifiable`, including a path to a bound table outside this list (for example `VLAN_MEMBER/VLAN_MEMBER_LIST`) and a relative path that does not contain one of the four pairs. The classifier is a segment-name match, not a schema walk: it ignores the defining module, so a same-named list in another module is checked against the bound table; it does not resolve the target module or prefix, does not verify the target key against the schema, and does not expand relative steps. An unrecognised target is never treated as satisfied.
+The compiler resolves prefixes through the path's declaring unit and records the immediate target separately from the inherited value type. The instance check uses the binding for that target list and compares the target key component or mapped field value. A relative path within a bound list checks the current row. Predicates, nested lists, implicit default targets, and paths outside the mapped projection yield `leafref_unverifiable` when the snapshot lacks the context to evaluate them.
 
 ### 5.4 Memory bounds
 
@@ -191,7 +191,7 @@ Keys split on the manifest separator and right-align to the declared leaves, so 
 
 ### 6.3 Diagnostic classes
 
-`broken_leafref(P) :=` a YANG leafref at `P` has `require-instance true` and no instance of its target path exists in the same tree. The instance check recognises the four bound-table shapes in section 5.3; any other target is `leafref_unverifiable` rather than `broken_leafref`. `unreferenced_binding(R,F) :=` row `R`'s manifest reference field `F` names no row in any of its declared target tables, including a key-borne reference. `range_violation(P) :=` the value parses as the leaf's base type and lies outside every declared interval, or a string/binary length is outside `length`. `pattern_mismatch(P) :=` the pattern is in the supported subset and the whole value does not match. `invalid_cidr(P) :=` a field typed as an address or prefix by its YANG leaf or by a manifest constraint fails its parser. `invalid_mac(P) :=` a field declared `mac` by its YANG leaf or by a manifest constraint is not six colon- or hyphen-separated hex octets, or a manifest with `unicast: true` carries the group bit. Every constraint carries `source: yang|binding`, so the report never attributes a binding rule to the module.
+`broken_leafref(P) :=` a YANG leafref at `P` has `require-instance true`, its immediate target can be checked in the projection, and no instance of the target leaf has the referenced value. `unreferenced_binding(R,F) :=` row `R`'s manifest reference field `F` names no row in any of its declared target tables, including a key-borne reference. Manifest references use projected values even when the active schema excludes the source leaf. `range_violation(P) :=` the value parses as the leaf's base type and lies outside every declared interval, or a string/binary length is outside `length`. `pattern_mismatch(P) :=` the pattern is in the supported subset and the whole value does not match. `invalid_cidr(P) :=` a field typed as an address or prefix by its YANG leaf or by a manifest constraint fails its parser. `invalid_mac(P) :=` a field declared `mac` by its YANG leaf or by a manifest constraint is not six colon- or hyphen-separated hex octets, or a manifest with `unicast: true` carries the group bit. Every constraint carries `source: yang|binding`, so the report never attributes a binding rule to the module.
 
 | Class | Severity | Extra predicate or detail |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ Every finding carries the RFC 6901 pointer into the submitted document, with `~`
 
 ### 6.5 Unverifiable, precisely
 
-A check is `unverifiable` when the pattern or XPath is outside the subset (including the unsupported functions `deref()`, `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`, and `text()`), when the target module carries an unapplied deviation, when a leafref target is feature-disabled or falls outside the four bound-table shapes in section 5.3, or when the type is `anydata`/`anyxml`. It is never a pass, never an error, and never folded into the error count. `summary` is `{error, warning, info, unverifiable}`; the UI's status bar shows all four, and a filter that hides `unverifiable` says how many it hid.
+A check is `unverifiable` when the pattern or XPath is outside the subset (including the unsupported functions `deref()`, `derived-from()`, `derived-from-or-self()`, `enum-value()`, `bit-is-set()`, and `text()`), when the target module carries an unapplied deviation, when the projection cannot evaluate a leafref target, or when the type is `anydata`/`anyxml`. The report counts these checks separately in `summary`. The UI shows all four counts and reports how many findings the active filter hides.
 
 ### 6.6 Findings bounds
 
@@ -232,7 +232,7 @@ The unit is an instance: a config_db row `(table, key)` or a YANG list entry `(s
 
 ### 7.2 Dependency edges
 
-For every reference `r.f -> t` declared by a manifest or a YANG leafref, where `t` is present in the relevant snapshot:
+The planner uses manifest references and compiler-resolved YANG leafrefs to global, single-field row keys. A union alternative contributes an edge when its value names a target row. For each of these references `r.f -> t`:
 
 | Condition | Edge | Meaning |
 | --- | --- | --- |

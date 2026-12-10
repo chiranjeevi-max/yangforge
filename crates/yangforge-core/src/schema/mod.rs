@@ -141,6 +141,8 @@ pub struct Schema {
     pub modules: Vec<ModuleInfo>,
     /// Type slab.
     pub types: Vec<TypeDef>,
+    /// Leafref targets by source node, resolved with the declaring unit's imports.
+    pub(crate) leafrefs: BTreeMap<u32, path::Leafrefs>,
     /// Key node ids, contiguous per list.
     pub keys: Vec<u32>,
     /// Source span of each node's defining statement.
@@ -185,6 +187,7 @@ impl Schema {
             names: Vec::new(),
             modules: Vec::new(),
             types: Vec::new(),
+            leafrefs: BTreeMap::new(),
             keys: Vec::new(),
             spans: Vec::new(),
             expanded: Vec::new(),
@@ -243,6 +246,17 @@ impl Schema {
                 return Some(current);
             }
             current = self.node(current)?.parent;
+        }
+        None
+    }
+
+    pub(crate) fn enclosing_list(&self, node: u32) -> Option<u32> {
+        let mut current = Some(node);
+        while let Some(node) = current {
+            if self.kind(node) == Some(NodeKind::List) {
+                return Some(node);
+            }
+            current = self.data_parent(node);
         }
         None
     }

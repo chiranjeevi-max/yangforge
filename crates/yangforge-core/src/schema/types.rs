@@ -293,7 +293,7 @@ fn render_intervals(intervals: &[Interval]) -> String {
 }
 
 /// A parsed value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Value {
     /// An integer or decimal64 value, scaled for decimal64.
     Number(i128),
@@ -345,8 +345,6 @@ pub struct TypeDef {
     pub bases: Vec<String>,
     /// `leafref` path, resolved by the compiler.
     pub leafref_path: Option<String>,
-    /// Resolved leaf or leaf-list a leafref targets.
-    pub leafref_target: Option<u32>,
     /// Unit whose import scope applies to the leafref path.
     pub path_unit: u16,
     /// `leafref` or `instance-identifier` require-instance flag.
@@ -375,7 +373,6 @@ impl TypeDef {
             fraction_digits: 0,
             bases: Vec::new(),
             leafref_path: None,
-            leafref_target: None,
             path_unit: 0,
             require_instance: false,
             members: Vec::new(),

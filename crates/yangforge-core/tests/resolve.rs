@@ -183,6 +183,41 @@ module r {
 }
 
 #[test]
+fn imported_grouping_overlays_resolve_prefixes_in_the_using_module() {
+    let library = r#"
+module library {
+  yang-version 1.1;
+  namespace "urn:library";
+  prefix lib;
+  grouping settings { container inner { leaf label { type string; } } }
+}
+"#;
+    let consumer = r#"
+module consumer {
+  yang-version 1.1;
+  namespace "urn:consumer";
+  prefix c;
+  import library { prefix shared; }
+  container root {
+    uses shared:settings {
+      refine "c:inner/c:label" { mandatory true; }
+      augment "c:inner" { leaf added { type string; } }
+    }
+  }
+}
+"#;
+    let schema = compile_ok(&[
+        unit("library.yang", library),
+        unit("consumer.yang", consumer),
+    ]);
+    let label = schema
+        .find_display("/consumer:root/inner/label")
+        .expect("label");
+    assert!(schema.mandatory_effective.contains(&label));
+    assert!(schema.find_display("/consumer:root/inner/added").is_ok());
+}
+
+#[test]
 fn augment_adds_children_in_import_order() {
     let base = r#"
 module abase {
@@ -307,6 +342,37 @@ module l {
         Some("../../../ports/port/name")
     );
     assert_eq!(type_def.base, yangforge_core::BaseType::String);
+}
+
+#[test]
+fn the_leafref_depth_limit_is_independent_of_declaration_order() {
+    use yangforge_core::resolve::leafref::MAX_LEAFREF_DEPTH;
+
+    let depth = MAX_LEAFREF_DEPTH + 1;
+    let mut leaves: Vec<_> = (0..depth)
+        .map(|index| {
+            format!(
+                "leaf hop{index} {{ type leafref {{ path \"../hop{}\"; }} }}",
+                index + 1
+            )
+        })
+        .collect();
+    leaves.push(format!("leaf hop{depth} {{ type string; }}"));
+    let module = |leaves: &[String]| {
+        format!(
+            "module chain {{ yang-version 1.1; namespace \"urn:chain\"; prefix c; container root {{ {} }} }}",
+            leaves.join("\n")
+        )
+    };
+    assert_eq!(
+        compile_err(&[unit("chain.yang", &module(&leaves))]),
+        DiagCode::LeafrefDepth
+    );
+    leaves.reverse();
+    assert_eq!(
+        compile_err(&[unit("chain.yang", &module(&leaves))]),
+        DiagCode::LeafrefDepth
+    );
 }
 
 #[test]

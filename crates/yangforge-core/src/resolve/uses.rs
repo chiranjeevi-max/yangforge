@@ -319,14 +319,14 @@ fn expand_uses<'a>(
     );
     stack.pop();
     for refine_stmt in uses.children_of(Keyword::Refine) {
-        refine::apply(program, arena, &nodes, refine_stmt, def.unit);
+        refine::apply(program, arena, &nodes, refine_stmt, unit);
     }
     for augment_stmt in uses.children_of(Keyword::Augment) {
         apply_relative_augment(
             program,
             arena,
             module,
-            def.unit,
+            unit,
             augment_stmt,
             &nodes,
             grouping_scope,
@@ -424,11 +424,7 @@ pub(crate) fn find_relative(
     path: &str,
 ) -> Option<u32> {
     let mut current: Option<u32> = None;
-    let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    if segments.is_empty() {
-        return None;
-    }
-    for segment in segments {
+    for segment in path.split('/').filter(|part| !part.is_empty()) {
         let (expected_module, name) = match segment.split_once(':') {
             Some((prefix, name)) => {
                 let target = program.resolve_prefix(unit, prefix)?;
@@ -444,20 +440,11 @@ pub(crate) fn find_relative(
                     node.name == name && expected_module.is_none_or(|module| node.module == module)
                 })
         };
-        match current {
-            None => {
-                current = roots.iter().copied().find(matches);
-            }
-            Some(parent) => {
-                let children = arena
-                    .nodes
-                    .get(usize::try_from(parent).unwrap_or(usize::MAX))
-                    .map(|node| node.children.clone())
-                    .unwrap_or_default();
-                current = children.iter().copied().find(matches);
-            }
-        }
-        current?;
+        let children = match current {
+            None => roots,
+            Some(parent) => &arena.nodes.get(usize::try_from(parent).ok()?)?.children,
+        };
+        current = Some(children.iter().copied().find(matches)?);
     }
     current
 }

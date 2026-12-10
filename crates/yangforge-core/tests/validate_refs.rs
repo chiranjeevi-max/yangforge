@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 use yangforge_core::binding::BindingSet;
-use yangforge_core::binding::manifest::{Binding, ConstraintSpec, FORMAT, FieldKind, KeySpec};
+use yangforge_core::binding::manifest::{
+    Binding, ConstraintSpec, FORMAT, FieldKind, KeySpec, RefKind, RefSpec,
+};
 use yangforge_core::configdb::project;
 use yangforge_core::validate::{FindingClass, validate};
 use yangforge_core::{CompileOptions, LoadUnit, compile};
@@ -90,10 +92,17 @@ module refprobe {
   yang-version 1.1;
   namespace "urn:refprobe";
   prefix r;
+  feature extra;
   container refprobe {
     list TARGETS {
       key "name";
       leaf name { type string; }
+      leaf code { type string; }
+      leaf rate { type decimal64 { fraction-digits 2; } }
+    }
+    list ALIASES {
+      key "name";
+      leaf name { type leafref { path "/r:refprobe/r:TARGETS/r:name"; } }
     }
     list SOURCES {
       key "name";
@@ -101,6 +110,19 @@ module refprobe {
       leaf target {
         type leafref { path "/r:refprobe/r:TARGETS/r:name"; }
       }
+      leaf code {
+        type leafref { path "/r:refprobe/r:TARGETS/r:code"; }
+      }
+      leaf rate { type leafref { path "/r:refprobe/r:TARGETS/r:rate"; } }
+      leaf alias {
+        type leafref { path "/r:refprobe/r:ALIASES/r:name"; }
+      }
+      leaf own-name { type leafref { path "../name"; } }
+      leaf restricted-code {
+        type leafref { path "/r:refprobe/r:TARGETS[r:name=current()/../name]/r:code"; }
+      }
+      leaf gated { if-feature extra; type string; }
+      leaf identity { type string; }
     }
   }
 }
@@ -153,6 +175,179 @@ fn a_leafref_to_any_bound_table_is_checked() {
         report.findings().iter().any(|finding| {
             finding.class == FindingClass::BrokenLeafref && finding.pointer == "/SOURCES/s1/target"
         }),
+        "{}",
+        report.to_json()
+    );
+}
+
+#[test]
+fn a_leafref_uses_the_target_field_value() {
+    let schema = compile_leafref_probe();
+    let bindings = BindingSet::new(vec![
+        leafref_probe_binding("TARGETS", "TARGETS", &[("mapped-code", "code")]),
+        leafref_probe_binding("SOURCES", "SOURCES", &[("code", "code")]),
+    ])
+    .expect("bindings");
+    let text = br#"{
+        "TARGETS": {"row-a": {"mapped-code": "actual"}},
+        "SOURCES": {"valid": {"code": "actual"}, "invalid": {"code": "row-a"}}
+    }"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(FindingClass::BrokenLeafref, "/SOURCES/invalid/code")],
+        "{}",
+        report.to_json()
+    );
+}
+
+#[test]
+fn a_decimal_leafref_compares_values_at_the_target_scale() {
+    let schema = compile_leafref_probe();
+    let bindings = BindingSet::new(vec![
+        leafref_probe_binding("TARGETS", "TARGETS", &[("rate", "rate")]),
+        leafref_probe_binding("SOURCES", "SOURCES", &[("rate", "rate")]),
+    ])
+    .expect("bindings");
+    let text = br#"{
+        "TARGETS": {"row-a": {"rate": "1.00"}},
+        "SOURCES": {"valid": {"rate": "1"}, "invalid": {"rate": "1.01"}}
+    }"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(FindingClass::BrokenLeafref, "/SOURCES/invalid/rate")],
+        "{}",
+        report.to_json()
+    );
+}
+
+#[test]
+fn a_leafref_chain_requires_the_immediate_target() {
+    let schema = compile_leafref_probe();
+    let bindings = BindingSet::new(vec![
+        leafref_probe_binding("TARGETS", "TARGETS", &[]),
+        leafref_probe_binding("ALIASES", "ALIASES", &[]),
+        leafref_probe_binding("SOURCES", "SOURCES", &[("alias", "alias")]),
+    ])
+    .expect("bindings");
+    let text = br#"{
+        "TARGETS": {"row-a": {}, "row-b": {}},
+        "ALIASES": {"row-b": {}},
+        "SOURCES": {"valid": {"alias": "row-b"}, "invalid": {"alias": "row-a"}}
+    }"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(FindingClass::BrokenLeafref, "/SOURCES/invalid/alias")],
+        "{}",
+        report.to_json()
+    );
+}
+
+#[test]
+fn a_relative_leafref_checks_the_current_row() {
+    let schema = compile_leafref_probe();
+    let bindings = BindingSet::new(vec![leafref_probe_binding(
+        "SOURCES",
+        "SOURCES",
+        &[("own-name", "own-name")],
+    )])
+    .expect("bindings");
+    let text =
+        br#"{"SOURCES": {"valid": {"own-name": "valid"}, "invalid": {"own-name": "valid"}}}"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(FindingClass::BrokenLeafref, "/SOURCES/invalid/own-name")],
+        "{}",
+        report.to_json()
+    );
+}
+
+#[test]
+fn a_predicated_leafref_reports_the_projection_limit() {
+    let schema = compile_leafref_probe();
+    let bindings = BindingSet::new(vec![
+        leafref_probe_binding("TARGETS", "TARGETS", &[("code", "code")]),
+        leafref_probe_binding(
+            "SOURCES",
+            "SOURCES",
+            &[("restricted-code", "restricted-code")],
+        ),
+    ])
+    .expect("bindings");
+    let text = br#"{"TARGETS": {"other": {"code": "matched"}}, "SOURCES": {"source": {"restricted-code": "matched"}}}"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(
+            FindingClass::LeafrefUnverifiable,
+            "/SOURCES/source/restricted-code"
+        )],
+        "{}",
+        report.to_json()
+    );
+}
+
+#[test]
+fn manifest_references_use_projected_values_and_the_declared_shape() {
+    let schema = compile_leafref_probe();
+    let mut source = leafref_probe_binding(
+        "SOURCES",
+        "SOURCES",
+        &[("gated", "gated"), ("identity", "identity")],
+    );
+    source.refs = ["gated", "identity"]
+        .map(|leaf| RefSpec {
+            leaf: leaf.to_string(),
+            tables: vec!["TARGETS".to_string()],
+            kind: RefKind::Identity,
+        })
+        .into();
+    let bindings = BindingSet::new(vec![
+        leafref_probe_binding("TARGETS", "TARGETS", &[]),
+        source,
+    ])
+    .expect("bindings");
+    let text = br#"{
+        "TARGETS": {"actual": {}},
+        "SOURCES": {"disabled": {"gated": "missing"}, "array": {"identity": ["missing"]}}
+    }"#;
+    let projected = project("config_db.json", text, &bindings).expect("project");
+    let report = validate(&schema, &bindings, &projected, false);
+    assert_eq!(
+        report
+            .findings()
+            .iter()
+            .map(|finding| (finding.class, finding.pointer.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(FindingClass::UnreferencedBinding, "/SOURCES/disabled/gated")],
         "{}",
         report.to_json()
     );

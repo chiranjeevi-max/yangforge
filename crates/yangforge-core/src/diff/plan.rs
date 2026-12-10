@@ -1,7 +1,8 @@
 //! Diff planning: create, update, delete, dependency edges, Tarjan ordering,
 //! and a replay proof.
 
-use crate::binding::manifest::{Binding, RefKind};
+use crate::binding::manifest::Binding;
+use crate::binding::references::{ReferenceValues, reference_values};
 use crate::binding::{BindingSet, find_leaf_under};
 use crate::configdb::import::project;
 use crate::diff::cycle;
@@ -304,17 +305,15 @@ fn check_safety(
                         .map(|row| reference_values_for(binding, row, reference))
                         .unwrap_or_default();
                     for value in values {
-                        if operation.kind == OpKind::Update && before_values.contains(&value) {
+                        if operation.kind == OpKind::Update && before_values.contains(value) {
                             continue;
                         }
-                        if reference.source == RefSource::Yang
-                            && !reference_applies(reference, &value, before, after)
-                        {
+                        if !reference_applies(reference, value, before, after) {
                             continue;
                         }
                         let mut matches = 0u32;
                         for target_table in &reference.tables {
-                            if row_exists(after, target_table, &value)
+                            if row_exists(after, target_table, value)
                                 || create_ids.contains(&format!("{target_table}:{value}"))
                             {
                                 matches = matches.saturating_add(1);
@@ -444,7 +443,7 @@ impl EdgeBuilder<'_> {
                         });
                         matched = true;
                     }
-                    if !matched && row_exists(self.before, target_table, &value) {
+                    if !matched && row_exists(self.before, target_table, value) {
                         self.trimmed.push(Edge {
                             from: format!("existing:{target_table}:{value}"),
                             to: operation.id.clone(),
@@ -537,22 +536,13 @@ impl EdgeBuilder<'_> {
     }
 }
 
-fn reference_values_for(binding: &Binding, row: &Row, reference: &Reference) -> Vec<String> {
-    if binding.key.leaves.contains(&reference.leaf) {
-        return row
-            .normalized
-            .get(&reference.leaf)
-            .cloned()
-            .into_iter()
-            .collect();
-    }
-    let Some(value) = row.fields.get(&reference.leaf) else {
-        return Vec::new();
-    };
-    match reference.kind {
-        RefKind::Identity => value.scalar().map(str::to_string).into_iter().collect(),
-        RefKind::Member => value.elements().into_iter().map(str::to_string).collect(),
-    }
+fn reference_values_for<'a>(
+    binding: &Binding,
+    row: &'a Row,
+    reference: &Reference,
+) -> &'a [String] {
+    reference_values(binding, row, &reference.leaf, reference.kind)
+        .map_or(&[], ReferenceValues::values)
 }
 
 fn target_table<'a>(
@@ -580,7 +570,7 @@ fn reference_applies(
     before: &Instance,
     after: &Instance,
 ) -> bool {
-    reference.source == RefSource::Manifest
+    reference.source != RefSource::UnionMember
         || reference
             .tables
             .iter()

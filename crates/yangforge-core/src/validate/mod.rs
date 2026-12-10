@@ -3,6 +3,7 @@
 pub mod cidr;
 pub mod findings;
 pub mod mac;
+mod references;
 pub mod report;
 pub mod rules;
 mod sonic;

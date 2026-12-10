@@ -6,7 +6,8 @@
 //! Diff edges declared by YANG leafrefs, in addition to manifest references.
 
 use std::sync::OnceLock;
-use yangforge_core::binding::{BindingSet, builtin};
+use yangforge_core::binding::manifest::{FORMAT, KeySpec};
+use yangforge_core::binding::{Binding, BindingSet, builtin};
 use yangforge_core::diff::{OpKind, PlanError, diff};
 use yangforge_core::{CompileOptions, LoadUnit, Schema, compile};
 
@@ -123,4 +124,102 @@ fn a_yang_leafref_deletes_the_referrer_before_its_target() {
                 .as_deref()
                 .is_some_and(|reason| reason.contains("Ethernet0"))
     }));
+}
+
+fn imported_leafref_plan(field: &str) -> Result<yangforge_core::Plan, PlanError> {
+    let units = [
+        LoadUnit {
+            filename: "dependency.yang".to_string(),
+            text: r#"
+module dependency {
+  yang-version 1.1;
+  namespace "urn:dependency";
+  prefix declared;
+  container root { list targets { key "name"; leaf name { type string; } } }
+}
+"#
+            .to_string(),
+        },
+        LoadUnit {
+            filename: "referrer.yang".to_string(),
+            text: r#"
+module referrer {
+  yang-version 1.1;
+  namespace "urn:referrer";
+  prefix rf;
+  import dependency { prefix alias; }
+  container root {
+    list sources {
+      key "name";
+      leaf name { type string; }
+      leaf direct { type leafref { path "/alias:root/alias:targets/alias:name"; } }
+      leaf member {
+        type union {
+          type leafref { path "/alias:root/alias:targets/alias:name"; }
+          type uint32;
+        }
+      }
+      leaf optional {
+        type leafref { path "/alias:root/alias:targets/alias:name"; require-instance false; }
+      }
+    }
+  }
+}
+"#
+            .to_string(),
+        },
+    ];
+    let schema = compile(&units, &CompileOptions::default())
+        .expect("schema")
+        .schema;
+    let binding = |table: &str, module: &str, list: &str, fields: &[&str]| Binding {
+        format: FORMAT.to_string(),
+        module: module.to_string(),
+        table: table.to_string(),
+        schema_path: format!("/{module}:root/{list}"),
+        key: KeySpec {
+            separator: "|".to_string(),
+            leaves: vec!["name".to_string()],
+            defaults: Default::default(),
+        },
+        fields: fields
+            .iter()
+            .map(|name| (name.to_string(), name.to_string()))
+            .collect(),
+        constraints: Default::default(),
+        refs: Vec::new(),
+        rank: 10,
+    };
+    let bindings = BindingSet::new(vec![
+        binding("TARGETS", "dependency", "targets", &[]),
+        binding("SOURCES", "referrer", "sources", &[field]),
+    ])
+    .expect("bindings");
+    let source = format!(r#""SOURCES": {{"from": {{"{field}": "row-a"}}}}"#);
+    let before = format!(r#"{{"TARGETS": {{"row-a": {{}}}}, {source}}}"#);
+    let after = format!(r#"{{{source}}}"#);
+    diff(before.as_bytes(), after.as_bytes(), &bindings, &schema)
+}
+
+#[test]
+fn a_direct_leafref_blocks_deleting_its_target() {
+    assert!(
+        matches!(imported_leafref_plan("direct"), Err(PlanError::DeleteWhileReferenced { target, .. }) if target == "delete:TARGETS:row-a")
+    );
+}
+
+#[test]
+fn a_union_leafref_resolves_the_import_alias_before_planning() {
+    assert!(
+        matches!(imported_leafref_plan("member"), Err(PlanError::DeleteWhileReferenced { target, .. }) if target == "delete:TARGETS:row-a")
+    );
+}
+
+#[test]
+fn an_optional_leafref_allows_deleting_its_target() {
+    assert!(
+        imported_leafref_plan("optional")
+            .expect("optional leafref")
+            .applicable
+    );
 }
