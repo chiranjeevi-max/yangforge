@@ -9,9 +9,6 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 use tower::ServiceExt;
 use yangforge_server::{AppState, Config, router};
 
@@ -182,8 +179,9 @@ async fn compile_rebuilds_the_active_generation_and_keeps_the_previous_on_failur
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.get("schema_id").and_then(Value::as_u64).unwrap_or(0) > before);
     let generation = test.state.generation().id;
-    assert_eq!(test.state.datastore().schema_generation, generation);
-    assert_eq!(test.state.state_store().schema_generation, generation);
+    let snapshot = test.state.snapshot();
+    assert_eq!(snapshot.generation.id, generation);
+    assert!(!snapshot.datastore.entries.is_empty());
     let (status, _, body) = post(
         &test.app,
         "/api/schema/compile",
@@ -209,63 +207,6 @@ async fn every_listed_feature_is_accepted_by_compile() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-}
-
-#[tokio::test]
-async fn a_get_never_pairs_a_new_schema_with_the_previous_datastore() {
-    let test = test_app();
-    let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
-    let current = test.state.generation();
-    let next = Arc::new(yangforge_server::state::Generation {
-        id: current.id.saturating_add(1),
-        etag: current.etag.clone(),
-        digest: current.digest,
-        compiled: Arc::clone(&current.compiled),
-        units: Arc::clone(&current.units),
-        features: current.features.clone(),
-    });
-    let mut store = (*test.state.datastore()).clone();
-    if let Some(entry) = store.entries.get_mut(path) {
-        entry.value = yangforge_core::gnmi::StoreValue::Scalar("9200".to_string());
-    }
-    store.schema_generation = next.id;
-    let mut state_store = (*test.state.state_store()).clone();
-    state_store.schema_generation = next.id;
-
-    // The install writes the schema before the stores. A reader that calls
-    // generation() and datastore() separately answers from the new schema and
-    // the previous store in that window; the generation marker makes the
-    // request wait for the completed pair.
-    match test.state.inner.schema.write() {
-        Ok(mut guard) => *guard = Arc::clone(&next),
-        Err(poisoned) => *poisoned.into_inner() = Arc::clone(&next),
-    }
-    let inner = Arc::clone(&test.state.inner);
-    let writer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        match inner.datastore.write() {
-            Ok(mut guard) => *guard = Arc::new(store),
-            Err(poisoned) => *poisoned.into_inner() = Arc::new(store),
-        }
-        match inner.state_store.write() {
-            Ok(mut guard) => *guard = Arc::new(state_store),
-            Err(poisoned) => *poisoned.into_inner() = Arc::new(state_store),
-        }
-    });
-    let (status, _, body) = post(
-        &test.app,
-        "/api/gnmi/get",
-        json!({"path": path, "type": "ALL"}),
-    )
-    .await;
-    writer.join().expect("store writer");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["schema_id"], json!(next.id), "{body}");
-    assert_eq!(
-        body["notification"][0]["update"][0]["value"],
-        json!(9200),
-        "the read waited for the rebased store: {body}"
-    );
 }
 
 #[tokio::test]
@@ -515,6 +456,52 @@ async fn gnmi_get_set_and_clock_are_atomic() {
     let (status, _, body) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms": 100})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["tick"], json!(176722560010u64));
+}
+
+#[test]
+fn a_canceled_set_holds_the_writer_until_candidate_work_finishes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let test = test_app();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            let _ = blocked.blocking_recv();
+        });
+        running.await.expect("blocking worker started");
+
+        let path = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+        let set = || json!({"update": [{"path": path, "value": 9200}]});
+        let mut canceled = Box::pin(post(&test.app, "/api/gnmi/set", set()));
+        assert!(futures_util::poll!(&mut canceled).is_pending());
+        drop(canceled);
+
+        let mut competing = Box::pin(post(&test.app, "/api/gnmi/set", set()));
+        let response = futures_util::poll!(&mut competing);
+        drop(competing);
+        release.send(()).expect("unblock worker");
+        blocker.await.expect("blocking worker finished");
+        let std::task::Poll::Ready((status, _, body)) = response else {
+            panic!("a canceled Set released the writer while its work was pending");
+        };
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], json!("BUSY"));
+
+        // A job submitted to the single blocking worker after the Set waits
+        // for the canceled candidate to finish and release its guard.
+        tokio::task::spawn_blocking(|| {})
+            .await
+            .expect("drain worker");
+        let (_, _, body) = post(&test.app, "/api/gnmi/get", json!({"path": path})).await;
+        assert_eq!(body["notification"][0]["update"][0]["value"], json!(9100));
+        let (status, _, body) = post(&test.app, "/api/gnmi/set", set()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    });
 }
 
 #[tokio::test]

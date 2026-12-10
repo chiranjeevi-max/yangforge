@@ -5,6 +5,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
+use yangforge_core::gnmi::SetError;
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -123,6 +124,26 @@ impl IntoResponse for ApiError {
 impl From<std::io::Error> for ApiError {
     fn from(error: std::io::Error) -> Self {
         Self::internal(format!("I/O failure: {error}"))
+    }
+}
+
+impl From<SetError> for ApiError {
+    fn from(error: SetError) -> Self {
+        let api = match error.class {
+            "ambiguous_node" => Self::ambiguous(error.message),
+            "read_only" | "key_delete" | "key_conflict" => Self::forbidden(error.message),
+            "range_violation"
+            | "pattern_mismatch"
+            | "invalid_type"
+            | "length_violation"
+            | "pattern_unsupported" => Self::validation(error.message),
+            _ => Self::invalid(error.message),
+        };
+        api.with_details(json!({
+            "class": error.class,
+            "path": error.path,
+            "pointer": error.pointer,
+        }))
     }
 }
 

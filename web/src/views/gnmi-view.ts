@@ -26,7 +26,9 @@ import {
   shortenGnmiPath,
 } from "../util/fmt";
 import { buildCompletionIndex, completePath, type CompletionIndex, type PathCandidate } from "../util/path-complete.ts";
+import { rowWindow } from "../util/virtual.ts";
 import { createSplit, sectionLabel, statusDot, vsep, workspace, type View, type ViewContext } from "./shared";
+import { segmented } from "../ui/button.ts";
 
 const MODES: readonly SubscribeMode[] = ["SAMPLE", "ON_CHANGE", "TARGET_DEFINED"];
 const ROW_H = 28;
@@ -60,45 +62,6 @@ const OP_GLYPH: Readonly<Record<StreamEvent["op"], string>> = { update: "~", del
 
 function opMark(op: StreamEvent["op"]): HTMLElement {
   return el("span", { class: `gnmi-op op-${op}`, text: `${OP_GLYPH[op]} ${op}` });
-}
-
-interface Segmented<T extends string> {
-  element: HTMLElement;
-  value(): T;
-  set(value: T): void;
-}
-
-function segmented<T extends string>(
-  label: string,
-  options: readonly T[],
-  initial: T,
-  onChange: (value: T) => void,
-  labels: Partial<Record<T, string>> = {},
-): Segmented<T> {
-  let current = initial;
-  const element = el("div", { class: "segmented", role: "group", ariaLabel: label });
-  const buttons = options.map((option) => {
-    const button = el("button", {
-      class: "seg-item",
-      type: "button",
-      text: labels[option] ?? option,
-      ariaPressed: option === initial,
-      dataset: { value: option },
-    });
-    button.addEventListener("click", () => {
-      set(option);
-      onChange(option);
-    });
-    return button;
-  });
-  element.append(...buttons);
-  function set(value: T): void {
-    current = value;
-    for (const button of buttons) {
-      button.setAttribute("aria-pressed", String(button.dataset["value"] === value));
-    }
-  }
-  return { element, value: () => current, set };
 }
 
 export function createGnmiView(ctx: ViewContext): View {
@@ -377,18 +340,21 @@ export function createGnmiView(ctx: ViewContext): View {
   const setPanel = el("div", { class: "gnmi-panel", id: "gnmi-panel-set", hidden: true });
   type Rpc = "subscribe" | "get" | "set";
   const rpcSeg = segmented<Rpc>(
-    "gNMI RPC",
-    ["subscribe", "get", "set"],
+    [
+      { value: "subscribe", label: "Subscribe" },
+      { value: "get", label: "Get" },
+      { value: "set", label: "Set" },
+    ],
     "subscribe",
     (rpc) => {
       subscribePanel.hidden = rpc !== "subscribe";
       getPanel.hidden = rpc !== "get";
       setPanel.hidden = rpc !== "set";
     },
-    { subscribe: "Subscribe", get: "Get", set: "Set" },
+    "gNMI RPC",
   );
-  rpcSeg.element.classList.add("gnmi-rpc-seg");
-  rpcBlock.append(rpcSeg.element, subscribePanel, getPanel, setPanel);
+  rpcSeg.classList.add("gnmi-rpc-seg");
+  rpcBlock.append(rpcSeg, subscribePanel, getPanel, setPanel);
 
   const subCombo = pathCombo("gnmi-path", "Subscription path", "sonic-port:/sonic-port/PORT/…");
   const subMode = el("select", { class: "select", id: "gnmi-sub-mode" });
@@ -445,9 +411,18 @@ export function createGnmiView(ctx: ViewContext): View {
 
   const getCombo = pathCombo("gnmi-get-path", "Get path", "sonic-port:/sonic-port/PORT");
   let getType: GetDataType = "ALL";
-  const getSeg = segmented<GetDataType>("Get data type", ["ALL", "CONFIG", "STATE"], "ALL", (value) => {
-    getType = value;
-  });
+  const getSeg = segmented<GetDataType>(
+    [
+      { value: "ALL", label: "ALL" },
+      { value: "CONFIG", label: "CONFIG" },
+      { value: "STATE", label: "STATE" },
+    ],
+    "ALL",
+    (value) => {
+      getType = value;
+    },
+    "Get data type",
+  );
   const getButton = el("button", { class: "btn btn-primary", type: "button", text: "Execute Get" });
   const getReadout = el("pre", {
     class: "gnmi-readout mono",
@@ -456,7 +431,7 @@ export function createGnmiView(ctx: ViewContext): View {
     text: "No Get yet.",
   });
   const getRow = el("div", { class: "gnmi-inline" });
-  getRow.append(getSeg.element, getButton);
+  getRow.append(getSeg, getButton);
   getPanel.append(field("Path", getCombo.element, getCombo.input.id), getRow, getReadout);
   getButton.addEventListener("click", () => {
     const path = getCombo.input.value.trim();
@@ -493,14 +468,23 @@ export function createGnmiView(ctx: ViewContext): View {
     attrs: { spellcheck: "false", rows: "4" },
   });
   const setValueField = field("Value", setValue, setValue.id);
-  const setSeg = segmented<SetOp>("Set operation", ["update", "replace", "delete"], "update", (value) => {
-    setOp = value;
-    setValueField.hidden = value === "delete";
-  });
+  const setSeg = segmented<SetOp>(
+    [
+      { value: "update", label: "update" },
+      { value: "replace", label: "replace" },
+      { value: "delete", label: "delete" },
+    ],
+    "update",
+    (value) => {
+      setOp = value;
+      setValueField.hidden = value === "delete";
+    },
+    "Set operation",
+  );
   const setButton = el("button", { class: "btn btn-primary", type: "button", text: "Apply Set" });
   const setNotice = el("p", { class: "gnmi-notice", text: SET_NOTICE });
   const setResult = el("div", { class: "gnmi-set-result", role: "status" });
-  setPanel.append(setSeg.element, field("Path", setCombo.element, setCombo.input.id), setValueField, setButton, setNotice, setResult);
+  setPanel.append(setSeg, field("Path", setCombo.element, setCombo.input.id), setValueField, setButton, setNotice, setResult);
   setButton.addEventListener("click", () => {
     const path = setCombo.input.value.trim();
     if (path.length === 0) {
@@ -708,8 +692,13 @@ export function createGnmiView(ctx: ViewContext): View {
 
   function renderRows(): void {
     renderHandle = null;
-    const first = Math.max(0, Math.floor(log.scrollTop / ROW_H) - OVERSCAN);
-    const last = Math.min(filtered.length, Math.ceil((log.scrollTop + log.clientHeight) / ROW_H) + OVERSCAN);
+    const { start: first, end: last } = rowWindow(
+      log.scrollTop,
+      log.clientHeight,
+      ROW_H,
+      filtered.length,
+      OVERSCAN,
+    );
     const rows: HTMLElement[] = [];
     let activeId = "";
     for (let i = first; i < last; i += 1) {

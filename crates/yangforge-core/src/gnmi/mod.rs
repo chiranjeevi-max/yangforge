@@ -9,6 +9,7 @@
 pub mod clock;
 pub mod path;
 pub mod set;
+mod set_validate;
 pub mod store;
 pub mod subscribe;
 pub mod telemetry;
@@ -31,4 +32,4 @@ pub use subscribe::{
     ValidatedRequest, validate_request,
 };
 pub use telemetry::{Telemetry, TelemetryError, TelemetryKind};
-pub use value::{Rendered, StoreValue, render_scalar, render_store_value, type_error_class};
+pub use value::{Rendered, StoreValue, render_scalar, render_store_value};

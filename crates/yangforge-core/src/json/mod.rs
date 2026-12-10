@@ -8,6 +8,7 @@
 pub mod pointer;
 pub mod reader;
 pub mod value;
+pub(crate) mod writer;
 
 pub use pointer::{escape_token, join_pointer};
 pub use reader::{JsonError, JsonErrorCode, JsonLimits, parse};

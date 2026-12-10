@@ -5,8 +5,6 @@ use crate::json_body::{JsonBody, boolean, snapshot};
 use crate::state::{AppState, ValidationRun};
 use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,6 +24,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
     }
     let permit = state.acquire_work()?;
     let generation = state.generation();
+    let schema_id = generation.id;
     let bindings = Arc::clone(&state.inner.bindings);
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -54,6 +53,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
         id: id.clone(),
         report: report.clone(),
         strict,
+        generation: schema_id,
     });
     match state.inner.validations.lock() {
         Ok(mut store) => store.insert(id.clone(), run),
@@ -79,7 +79,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
             "returned": report.findings.len().min(100),
             "total": report.findings.len(),
         },
-        "schema_id": state.generation().id,
+        "schema_id": schema_id,
         "transport": "sse-sim",
     }))
 }
@@ -143,11 +143,11 @@ fn finding_json(finding: &Finding) -> Value {
 
 /// `POST /api/config/validate` body is read outside the handler above so the
 /// extractor's rejection is a JSON envelope.
-pub async fn validate(State(state): State<AppState>, body: JsonBody) -> Response {
-    match validate_route(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn validate(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    validate_route(state, body.0).await.map(Json)
 }
 
 /// `GET /api/config/runs/{id}/findings`.
@@ -155,11 +155,8 @@ pub async fn findings(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    match findings_inner(state, &id, query) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+) -> Result<Json<Value>, ApiError> {
+    findings_inner(state, &id, query).map(Json)
 }
 
 fn findings_inner(
@@ -234,6 +231,7 @@ fn findings_inner(
     Ok(json!({
         "run_id": run.id,
         "strict": run.strict,
+        "schema_id": run.generation,
         "findings_total": run.report.findings_total,
         "summary": {
             "error": run.report.summary.error,
@@ -258,11 +256,11 @@ fn findings_inner(
 }
 
 /// `POST /api/config/import`.
-pub async fn import(State(state): State<AppState>, body: JsonBody) -> Response {
-    match import_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn import(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    import_inner(state, body.0).await.map(Json)
 }
 
 async fn import_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -349,11 +347,11 @@ fn instance_tables(instance: &Instance) -> Value {
 }
 
 /// `POST /api/config/export`.
-pub async fn export(State(state): State<AppState>, body: JsonBody) -> Response {
-    match export_inner(state, body.0) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn export(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    export_inner(state, body.0).map(Json)
 }
 
 fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -475,5 +473,31 @@ fn query_usize(
         Some(text) => text
             .parse::<usize>()
             .map_err(|_| ApiError::invalid(format!("`{name}` must be a non-negative integer"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finding_json;
+    use serde_json::Value;
+    use yangforge_core::validate::ValidationReport;
+    use yangforge_core::validate::findings::FindingClass;
+
+    #[test]
+    fn the_server_finding_shape_matches_the_core_report() {
+        let report = ValidationReport::failed(
+            FindingClass::InvalidType,
+            "/PORT/Ethernet0/mtu",
+            2,
+            5,
+            "expected a number",
+        );
+        let core: Value = serde_json::from_str(&report.to_json()).expect("core report JSON");
+        let expected = core
+            .get("findings")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .expect("one core finding");
+        assert_eq!(finding_json(&report.findings[0]), *expected);
     }
 }

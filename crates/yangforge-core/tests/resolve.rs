@@ -7,6 +7,7 @@
 //! typedefs, identities, features, leafrefs, and cycles.
 
 use yangforge_core::resolve::{CompileOptions, LoadUnit};
+use yangforge_core::schema::types::BaseType;
 use yangforge_core::{DiagCode, compile};
 
 fn unit(filename: &str, text: &str) -> LoadUnit {
@@ -183,6 +184,78 @@ module r {
 }
 
 #[test]
+fn imported_grouping_overlays_resolve_prefixes_in_the_using_module() {
+    let library = r#"
+module library {
+  yang-version 1.1;
+  namespace "urn:library";
+  prefix lib;
+  grouping settings { container inner { leaf label { type string; } } }
+}
+"#;
+    let consumer = r#"
+module consumer {
+  yang-version 1.1;
+  namespace "urn:consumer";
+  prefix c;
+  import library { prefix shared; }
+  typedef flag { type boolean; }
+  container root {
+    typedef local-t { type uint16; }
+    grouping local-g { leaf from-group { type local-t; } }
+    uses shared:settings {
+      refine "c:inner/c:label" { mandatory true; }
+      augment "c:inner" {
+        leaf added { type local-t; }
+        leaf qualified { type c:flag; }
+        uses local-g;
+      }
+    }
+  }
+}
+"#;
+    let schema = compile_ok(&[
+        unit("library.yang", library),
+        unit("consumer.yang", consumer),
+    ]);
+    let label = schema
+        .find_display("/consumer:root/inner/label")
+        .expect("label");
+    assert!(schema.mandatory_effective.contains(&label));
+    for (name, base) in [
+        ("added", BaseType::Uint16),
+        ("from-group", BaseType::Uint16),
+        ("qualified", BaseType::Boolean),
+    ] {
+        let leaf = schema
+            .find_display(&format!("/consumer:root/inner/{name}"))
+            .expect("augmented leaf");
+        assert_eq!(schema.type_of(leaf).expect("augmented type").base, base);
+    }
+    for (from, to, expected) in [
+        (
+            "c:inner/c:label",
+            "shared:inner/c:label",
+            DiagCode::RefineTargetMissing,
+        ),
+        (
+            "augment \"c:inner\"",
+            "augment \"shared:inner\"",
+            DiagCode::AugmentTargetMissing,
+        ),
+    ] {
+        let wrong_prefix = consumer.replace(from, to);
+        assert_eq!(
+            compile_err(&[
+                unit("library.yang", library),
+                unit("consumer.yang", &wrong_prefix)
+            ]),
+            expected
+        );
+    }
+}
+
+#[test]
 fn augment_adds_children_in_import_order() {
     let base = r#"
 module abase {
@@ -307,6 +380,37 @@ module l {
         Some("../../../ports/port/name")
     );
     assert_eq!(type_def.base, yangforge_core::BaseType::String);
+}
+
+#[test]
+fn the_leafref_depth_limit_is_independent_of_declaration_order() {
+    use yangforge_core::resolve::leafref::MAX_LEAFREF_DEPTH;
+
+    let depth = MAX_LEAFREF_DEPTH + 1;
+    let mut leaves: Vec<_> = (0..depth)
+        .map(|index| {
+            format!(
+                "leaf hop{index} {{ type leafref {{ path \"../hop{}\"; }} }}",
+                index + 1
+            )
+        })
+        .collect();
+    leaves.push(format!("leaf hop{depth} {{ type string; }}"));
+    let module = |leaves: &[String]| {
+        format!(
+            "module chain {{ yang-version 1.1; namespace \"urn:chain\"; prefix c; container root {{ {} }} }}",
+            leaves.join("\n")
+        )
+    };
+    assert_eq!(
+        compile_err(&[unit("chain.yang", &module(&leaves))]),
+        DiagCode::LeafrefDepth
+    );
+    leaves.reverse();
+    assert_eq!(
+        compile_err(&[unit("chain.yang", &module(&leaves))]),
+        DiagCode::LeafrefDepth
+    );
 }
 
 #[test]

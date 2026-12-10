@@ -9,6 +9,7 @@
 pub mod clock;
 pub mod config;
 pub mod error;
+pub mod gnmi_request;
 pub mod json_body;
 pub mod routes;
 pub mod runs;

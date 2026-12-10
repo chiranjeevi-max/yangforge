@@ -147,6 +147,20 @@ pub enum ResolveError {
     },
 }
 
+impl ResolveError {
+    /// Stable lower-case class used by Get, Set, and Subscribe responses.
+    pub const fn class(&self) -> &'static str {
+        match self {
+            Self::NotFound { .. } => "path_not_found",
+            Self::Ambiguous { .. } => "ambiguous_node",
+            Self::UnknownKey { .. } | Self::KeysNotAllowed { .. } => "path_unknown_key",
+            Self::KeyRequired { .. } => "path_key_required",
+            Self::NotData { .. } => "path_not_data",
+            Self::Wildcard { .. } => "path_wildcard",
+        }
+    }
+}
+
 impl fmt::Display for ResolveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

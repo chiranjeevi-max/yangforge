@@ -31,7 +31,6 @@ import {
   diffFixturePath,
   effectiveFeatures,
   requestBody,
-  sourceLabel,
   type Action,
   type BlockedPlan,
   type DiffPair,
@@ -248,17 +247,11 @@ export function createActions(deps: ActionDeps): AppActions {
 
   let streamHandle: { close(): void } | null = null;
   let activeSubscription: string | null = null;
-  let eventBuffer: StreamEvent[] = [];
-  let flushHandle: number | null = null;
   let droppedAnnounced = 0;
   let pendingFocus: string | null = null;
 
   const dispatch = (action: Action): void => {
     store.dispatch(action);
-  };
-
-  const status = (text: string): void => {
-    dispatch({ type: "status/text", text });
   };
 
   const note = (message: string, tone: "info" | "ok" | "error"): void => {
@@ -306,7 +299,6 @@ export function createActions(deps: ActionDeps): AppActions {
         return;
       }
       dispatch({ type: "node/ready", data: detail });
-      status(`inspecting ${detail.path}`);
     } catch (error) {
       if (isAborted(error)) {
         return;
@@ -315,7 +307,6 @@ export function createActions(deps: ActionDeps): AppActions {
         return;
       }
       dispatch({ type: "node/error", error: errorView(error) });
-      status("node lookup failed");
     }
   };
 
@@ -377,7 +368,6 @@ export function createActions(deps: ActionDeps): AppActions {
         }
         const batch = queue.splice(0, CRAWL_CONCURRENCY);
         await Promise.all(batch.map((parent) => fetchAll(parent)));
-        status(`schema ${String(nodes.size)} nodes`);
       }
       if (controller.signal.aborted) {
         return;
@@ -395,7 +385,6 @@ export function createActions(deps: ActionDeps): AppActions {
         data,
         expanded: defaultExpanded(nodes.values()),
       });
-      status(`schema tree ready \u00b7 ${String(nodes.size)} nodes`);
       if (pendingFocus !== null) {
         applyFocus(pendingFocus);
       }
@@ -404,7 +393,6 @@ export function createActions(deps: ActionDeps): AppActions {
         return;
       }
       dispatch({ type: "tree/error", error: errorView(error) });
-      status("schema tree failed");
     }
   };
 
@@ -418,7 +406,6 @@ export function createActions(deps: ActionDeps): AppActions {
         schemaEtag === null ? {} : { etag: schemaEtag },
       );
       if (result.kind === "not-modified") {
-        status("schema not modified \u00b7 304");
         return;
       }
       schemaEtag = result.etag;
@@ -453,8 +440,6 @@ export function createActions(deps: ActionDeps): AppActions {
     dispatch({ type: "validate/loading" });
     const filter = { ...store.getState().validateFilter, offset: 0 };
     dispatch({ type: "validate/filter", filter });
-    const label = sourceLabel(source);
-    status(`validating ${label}`);
     try {
       const response: ValidateResponse = await api.validate(
         {
@@ -485,14 +470,12 @@ export function createActions(deps: ActionDeps): AppActions {
         `validation ${response.run_id}: ${String(summary.error)} error, ${String(summary.warning)} warning, ${String(summary.unverifiable)} unverifiable`,
         summary.error === 0 ? "ok" : "info",
       );
-      status(`${response.run_id} \u00b7 ${String(response.findings_total)} findings`);
     } catch (error) {
       if (isAborted(error)) {
         return;
       }
       const view = errorView(error);
       dispatch({ type: "validate/error", error: view });
-      status(`validation failed \u00b7 ${view.code}`);
       note(`validation failed: ${view.message}`, "error");
     }
   };
@@ -523,9 +506,6 @@ export function createActions(deps: ActionDeps): AppActions {
       ) {
         dispatch({ type: "selection/finding", id: page.findings[0]?.id ?? null });
       }
-      status(
-        `${run} \u00b7 ${String(page.total)}${page.total_exact ? "" : " retained"} matching`,
-      );
     } catch (error) {
       if (isAborted(error)) {
         return;
@@ -547,13 +527,11 @@ export function createActions(deps: ActionDeps): AppActions {
       `compiled ${label} \u00b7 schema ${String(result.schema_id)} \u00b7 ${String(result.counts.nodes)} nodes${errors > 0 ? ` \u00b7 ${plural(errors, "diagnostic", "diagnostics")}` : ""}`,
       errors > 0 ? "error" : "ok",
     );
-    status(`schema ${String(result.schema_id)} \u00b7 ${label}`);
   };
 
   const recompile = async (): Promise<void> => {
     const features = [...effectiveFeatures(store.getState())].sort();
     dispatch({ type: "compile/busy", busy: true });
-    status(`recompiling with ${plural(features.length, "feature", "features")}`);
     try {
       // An empty module list recompiles the current units with new features.
       const result = await api.compile({ modules: [], features });
@@ -561,7 +539,6 @@ export function createActions(deps: ActionDeps): AppActions {
     } catch (error) {
       const view = errorView(error);
       note(`recompile failed: ${view.message}`, "error");
-      status(`recompile failed \u00b7 ${view.code}`);
     } finally {
       dispatch({ type: "compile/busy", busy: false });
     }
@@ -576,7 +553,6 @@ export function createActions(deps: ActionDeps): AppActions {
       .filter((feature) => feature.startsWith(`${module}:`) && declared.has(feature.slice(module.length + 1)))
       .sort();
     dispatch({ type: "compile/busy", busy: true });
-    status(`compiling ${name}`);
     try {
       const result = await api.compile({ modules: [{ name, source }], features });
       await afterCompile(result, name);
@@ -584,7 +560,6 @@ export function createActions(deps: ActionDeps): AppActions {
     } catch (error) {
       const view = errorView(error);
       note(`compile failed: ${view.message}`, "error");
-      status(`compile failed \u00b7 ${view.code}`);
       throw error;
     } finally {
       dispatch({ type: "compile/busy", busy: false });
@@ -619,7 +594,6 @@ export function createActions(deps: ActionDeps): AppActions {
         }
         offset += page.nodes.length;
       }
-      status(`loaded children of ${parent}`);
     } catch (error) {
       if (isAborted(error)) {
         return;
@@ -641,7 +615,6 @@ export function createActions(deps: ActionDeps): AppActions {
       writeStored(STORAGE_KEYS.diffPair, pair);
     }
     dispatch({ type: "diff/loading" });
-    status(inline === null ? `diffing ${pair.before} \u2192 ${pair.after}` : "diffing pasted snapshots");
     try {
       const plan = await api.createDiff(requestBody(pair, inline), controller.signal);
       if (controller.signal.aborted) {
@@ -659,7 +632,6 @@ export function createActions(deps: ActionDeps): AppActions {
         `plan ${plan.plan_id}: ${String(plan.counts.ops)} operations, ${plan.applicable ? "converges" : "diverges"}`,
         plan.applicable ? "ok" : "error",
       );
-      status(`${plan.plan_id} \u00b7 ${String(plan.counts.ops)} operations`);
     } catch (error) {
       if (isAborted(error)) {
         return;
@@ -673,49 +645,25 @@ export function createActions(deps: ActionDeps): AppActions {
           });
           dispatch({ type: "selection/op", id: null });
           note(`plan blocked: ${blocked.class}`, "error");
-          status(`plan blocked \u00b7 ${blocked.class}`);
           return;
         }
       }
       const view = errorView(error);
       dispatch({ type: "diff/error", error: view });
       note(`diff failed: ${view.message}`, "error");
-      status(`diff failed \u00b7 ${view.code}`);
     }
   };
 
-  const flushEvents = (): void => {
-    flushHandle = null;
-    if (eventBuffer.length === 0) {
+  const handleEvents = (events: readonly StreamEvent[]): void => {
+    if (events.length === 0) {
       return;
     }
-    const batch = eventBuffer;
-    eventBuffer = [];
-    dispatch({ type: "telemetry/events", events: batch });
-    const latest = batch[batch.length - 1];
-    if (latest !== undefined) {
-      status(`stream seq ${String(latest.seq)} \u00b7 ${latest.path}`);
-    }
-  };
-
-  const queueEvent = (event: StreamEvent): void => {
-    eventBuffer.push(event);
-    if (eventBuffer.length > 1024) {
-      eventBuffer.splice(0, eventBuffer.length - 1024);
-    }
-    if (flushHandle === null) {
-      flushHandle = window.requestAnimationFrame(flushEvents);
-    }
+    dispatch({ type: "telemetry/events", events: [...events] });
   };
 
   const stopTelemetry = (notify: boolean): void => {
     streamHandle?.close();
     streamHandle = null;
-    if (flushHandle !== null) {
-      window.cancelAnimationFrame(flushHandle);
-      flushHandle = null;
-    }
-    eventBuffer = [];
     const subscription = activeSubscription;
     activeSubscription = null;
     if (subscription !== null) {
@@ -727,7 +675,6 @@ export function createActions(deps: ActionDeps): AppActions {
     if (notify) {
       dispatch({ type: "telemetry/reset" });
       note("telemetry stream stopped", "info");
-      status("telemetry stopped");
     }
   };
 
@@ -736,7 +683,6 @@ export function createActions(deps: ActionDeps): AppActions {
     stopTelemetry(false);
     dispatch({ type: "telemetry/loading" });
     writeStored(STORAGE_KEYS.gnmiPaths, draft.paths);
-    status(`subscribing ${plural(draft.paths.length, "path", "paths")}`);
     try {
       const request: SubscribeRequest = {
         subscription: draft.paths.map((item) => ({
@@ -770,7 +716,7 @@ export function createActions(deps: ActionDeps): AppActions {
         },
       });
       streamHandle = api.openStream(subscription.subscription, {
-        onEvent: queueEvent,
+        onEvents: handleEvents,
         onStatus: (streamStatus) => {
           dispatch({ type: "telemetry/status", status: streamStatus });
           if (streamStatus === "open") {
@@ -799,11 +745,9 @@ export function createActions(deps: ActionDeps): AppActions {
         `subscribed ${subscription.subscription} \u00b7 ${plural(subscription.paths.length, "path", "paths")}`,
         "ok",
       );
-      status(`${subscription.subscription} \u00b7 ${plural(draft.paths.length, "path", "paths")}`);
     } catch (error) {
       const view = errorView(error);
       dispatch({ type: "telemetry/error", error: view });
-      status(`subscribe failed \u00b7 ${view.code}`);
       note(`subscribe failed: ${view.message}`, "error");
     }
   };
@@ -820,7 +764,6 @@ export function createActions(deps: ActionDeps): AppActions {
         manual: clock.manual,
         tick: clock.tick,
       });
-      status(`clock +${String(ms)} ms \u00b7 tick ${String(clock.tick)}`);
     } catch (error) {
       if (isAborted(error)) {
         return;
@@ -965,7 +908,6 @@ export function createActions(deps: ActionDeps): AppActions {
     },
 
     async gnmiGet(path, type) {
-      status(`Get ${type} ${path}`);
       try {
         return await api.get([path], type);
       } catch (error) {
@@ -975,7 +917,6 @@ export function createActions(deps: ActionDeps): AppActions {
     },
 
     async gnmiSet(op, path, value) {
-      status(`Set ${op} ${path}`);
       const body =
         op === "delete" ? { delete: [path] } : { [op]: [{ path, value }] };
       try {
@@ -999,12 +940,10 @@ export function createActions(deps: ActionDeps): AppActions {
       if (!muted) {
         foley.click();
       }
-      status(muted ? "audio muted" : "audio on");
     },
 
     announceStatus(text, assertive = false) {
       deps.announce(text, assertive);
-      status(text);
     },
   };
 }

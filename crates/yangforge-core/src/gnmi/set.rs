@@ -4,9 +4,7 @@
 //! whole request succeeds. A rejected request reports the first failure with
 //! the request path and an RFC 6901 pointer into the Set request body.
 
-use crate::gnmi::path::{
-    GnmiPath, ResolveError, ResolvedElem, ResolvedPath, find_child, parse_path, resolve,
-};
+use crate::gnmi::path::{GnmiPath, ResolveError, ResolvedPath, find_child, resolve};
 use crate::gnmi::store::{Datastore, Entry, resolved_canonical};
 use crate::gnmi::value::StoreValue;
 use crate::schema::Schema;
@@ -99,16 +97,6 @@ pub struct SetOutcome {
     pub noop: bool,
     /// Values that were stored but whose type is outside the subset.
     pub unverifiable: Vec<String>,
-    /// Whether leaf types were checked.
-    pub types_checked: bool,
-    /// Whether list keys were checked.
-    pub keys_checked: bool,
-    /// Whether direct mandatory leaves of a list entry were checked.
-    pub mandatory_checked: bool,
-    /// Whether manifest references were checked.
-    pub references_checked: bool,
-    /// Whether `must` and `when` were evaluated.
-    pub constraints_checked: bool,
 }
 
 /// A rejected Set.
@@ -173,14 +161,7 @@ pub fn apply(
 ) -> Result<(Datastore, SetOutcome), SetError> {
     let mut candidate = store.clone();
     let mut origins: BTreeMap<String, String> = BTreeMap::new();
-    let mut outcome = SetOutcome {
-        types_checked: true,
-        keys_checked: true,
-        mandatory_checked: true,
-        references_checked: false,
-        constraints_checked: false,
-        ..SetOutcome::default()
-    };
+    let mut outcome = SetOutcome::default();
     for (index, path) in request.delete.iter().enumerate() {
         let pointer = format!("/delete/{index}");
         delete_path(schema, &mut candidate, path, &pointer, &mut outcome)?;
@@ -207,7 +188,7 @@ pub fn apply(
             &mut outcome,
         )?;
     }
-    validate_candidate(schema, &candidate, &origins, &mut outcome)?;
+    super::set_validate::validate_candidate(schema, &candidate, &origins, &mut outcome)?;
     outcome.noop = outcome.changes.is_empty();
     Ok((candidate, outcome))
 }
@@ -318,11 +299,11 @@ fn update_leaf(
             ),
         });
     }
-    let value = scalar_value(schema, node, &update.value, outcome).map_err(|message| SetError {
-        class: type_class(schema, node, &update.value),
+    let value = scalar_value(schema, node, &update.value, outcome).map_err(|error| SetError {
+        class: error.class,
         path: update.path.canonical(),
         pointer: value_pointer.clone(),
-        message,
+        message: error.message,
     })?;
     let key = resolved_canonical(schema, &resolved);
     set_entry(
@@ -399,11 +380,11 @@ fn replace_path(
     match schema.kind(node) {
         Some(NodeKind::Leaf | NodeKind::LeafList) => {
             let value =
-                scalar_value(schema, node, &update.value, outcome).map_err(|message| SetError {
-                    class: type_class(schema, node, &update.value),
+                scalar_value(schema, node, &update.value, outcome).map_err(|error| SetError {
+                    class: error.class,
                     path: update.path.canonical(),
                     pointer: value_pointer.clone(),
-                    message,
+                    message: error.message,
                 })?;
             let key = resolved_canonical(schema, &resolved);
             set_entry(
@@ -553,11 +534,11 @@ fn apply_object(
                     continue;
                 }
                 let scalar =
-                    scalar_value(schema, child, value, outcome).map_err(|message| SetError {
-                        class: type_class(schema, child, value),
+                    scalar_value(schema, child, value, outcome).map_err(|error| SetError {
+                        class: error.class,
                         path: format!("{}/{name}", location.path),
                         pointer: member_pointer.clone(),
-                        message,
+                        message: error.message,
                     })?;
                 let path = join_path(schema, location.path, child, name);
                 set_entry(
@@ -725,7 +706,7 @@ fn list_entry_path(
         if let Some(type_def) = schema.type_of(key_id) {
             match type_def.parse(&text, &schema.types) {
                 Ok(_) => {}
-                Err(TypeError::Unsupported { reason }) => {
+                Err(TypeError::Unsupported { reason, .. }) => {
                     record_unverifiable(outcome, format!("key {name}: {reason}"));
                 }
                 Err(error) => {
@@ -834,21 +815,21 @@ fn scalar_value(
     node: u32,
     value: &SetValue,
     outcome: &mut SetOutcome,
-) -> Result<StoreValue, String> {
+) -> Result<StoreValue, ValueError> {
     let is_leaf_list = schema.kind(node) == Some(NodeKind::LeafList);
     match (is_leaf_list, value) {
-        (false, SetValue::Array(_) | SetValue::Object(_)) => Err(format!(
+        (false, SetValue::Array(_) | SetValue::Object(_)) => Err(ValueError::invalid(format!(
             "a leaf takes a scalar, found {}",
             value.type_name()
-        )),
+        ))),
         (true, SetValue::Array(items)) => {
             let mut values = Vec::new();
             for item in items {
                 let Some(text) = item.lexical() else {
-                    return Err(format!(
+                    return Err(ValueError::invalid(format!(
                         "a leaf-list entry must be scalar, found {}",
                         item.type_name()
-                    ));
+                    )));
                 };
                 values.push(check_lexical(schema, node, &text, outcome)?);
             }
@@ -859,14 +840,16 @@ fn scalar_value(
                 .type_of(node)
                 .is_some_and(|type_def| type_def.base != crate::schema::types::BaseType::Empty) =>
         {
-            Err("JSON null is accepted only by the empty type".to_string())
+            Err(ValueError::invalid(
+                "JSON null is accepted only by the empty type",
+            ))
         }
         (_, other) => {
             let Some(text) = other.lexical() else {
-                return Err(format!(
+                return Err(ValueError::invalid(format!(
                     "a value must be scalar, found {}",
                     other.type_name()
-                ));
+                )));
             };
             let checked = check_lexical(schema, node, &text, outcome)?;
             if is_leaf_list {
@@ -878,44 +861,53 @@ fn scalar_value(
     }
 }
 
+/// A value failure with the class the Set response must publish.
+struct ValueError {
+    class: &'static str,
+    message: String,
+}
+
+impl ValueError {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            class: "invalid_type",
+            message: message.into(),
+        }
+    }
+
+    fn from_type(error: TypeError) -> Self {
+        Self {
+            class: error.class(),
+            message: error.to_string(),
+        }
+    }
+}
+
 fn check_lexical(
     schema: &Schema,
     node: u32,
     text: &str,
     outcome: &mut SetOutcome,
-) -> Result<String, String> {
+) -> Result<String, ValueError> {
     let Some(type_def) = schema.type_of(node) else {
         return Ok(text.to_string());
     };
     match type_def.parse(text, &schema.types) {
         Ok(_) => Ok(text.to_string()),
-        Err(TypeError::Unsupported { reason }) => {
+        Err(TypeError::Unsupported { reason, .. }) => {
             record_unverifiable(
                 outcome,
                 format!("{}: {reason}", schema.name(node).unwrap_or("")),
             );
             Ok(text.to_string())
         }
-        Err(error) => Err(format!("{}: {error:?}", error.class())),
-    }
-}
-
-fn type_class(schema: &Schema, node: u32, value: &SetValue) -> &'static str {
-    match value {
-        SetValue::Array(_) | SetValue::Object(_) => "invalid_type",
-        _ => schema.type_of(node).map_or("invalid_type", |type_def| {
-            let text = value.lexical().unwrap_or_default();
-            type_def
-                .parse(&text, &schema.types)
-                .err()
-                .map_or("invalid_type", |error| error.class())
-        }),
+        Err(error) => Err(ValueError::from_type(error)),
     }
 }
 
 /// Records one value the subset cannot verify, without repeating an earlier
 /// record of the same path and reason.
-fn record_unverifiable(outcome: &mut SetOutcome, message: String) {
+pub(super) fn record_unverifiable(outcome: &mut SetOutcome, message: String) {
     if !outcome.unverifiable.contains(&message) {
         outcome.unverifiable.push(message);
     }
@@ -923,7 +915,7 @@ fn record_unverifiable(outcome: &mut SetOutcome, message: String) {
 
 /// The request pointer of the operand that wrote `path`, or the closest
 /// ancestor's operand, or the whole request when the entry predates this Set.
-fn origin_for(origins: &BTreeMap<String, String>, path: &str) -> String {
+pub(super) fn origin_for(origins: &BTreeMap<String, String>, path: &str) -> String {
     let mut current = path;
     loop {
         if let Some(origin) = origins.get(current) {
@@ -934,153 +926,6 @@ fn origin_for(origins: &BTreeMap<String, String>, path: &str) -> String {
             _ => return String::new(),
         }
     }
-}
-
-fn validate_candidate(
-    schema: &Schema,
-    store: &Datastore,
-    origins: &BTreeMap<String, String>,
-    outcome: &mut SetOutcome,
-) -> Result<(), SetError> {
-    for (key, entry) in &store.entries {
-        let pointer = origin_for(origins, key);
-        let path = parse_path(key).map_err(|error| SetError {
-            class: "invalid_path",
-            path: key.clone(),
-            pointer: pointer.clone(),
-            message: error.to_string(),
-        })?;
-        let resolved = resolve(schema, &path, false).map_err(|error| SetError {
-            class: "path_not_found",
-            path: key.clone(),
-            pointer: pointer.clone(),
-            message: error.to_string(),
-        })?;
-        let Some(node) = resolved.node() else {
-            continue;
-        };
-        for (index, elem) in resolved.elems.iter().enumerate() {
-            if schema.kind(elem.node) != Some(crate::schema::node::NodeKind::List) {
-                continue;
-            }
-            let prefix = ResolvedPath {
-                origin: resolved.origin.clone(),
-                elems: resolved
-                    .elems
-                    .get(..=index)
-                    .map(<[ResolvedElem]>::to_vec)
-                    .unwrap_or_default(),
-            };
-            let list_path = resolved_canonical(schema, &prefix);
-            for key in schema.key_ids(elem.node) {
-                let Some(name) = schema.name(key) else {
-                    continue;
-                };
-                let key_path = format!("{list_path}/{name}");
-                if !store.entries.contains_key(&key_path) {
-                    return Err(SetError {
-                        class: "missing_key",
-                        path: key_path,
-                        pointer: origin_for(origins, &list_path),
-                        message: format!("list key `{name}` is absent from the candidate"),
-                    });
-                }
-            }
-        }
-        if !schema
-            .node(node)
-            .is_some_and(|node| node.has(flags::CONFIG))
-        {
-            return Err(SetError {
-                class: "read_only",
-                path: key.clone(),
-                pointer,
-                message: "the candidate written under a state node".to_string(),
-            });
-        }
-        if let Some(type_def) = schema.type_of(node) {
-            for value in entry.value.values() {
-                match type_def.parse(value, &schema.types) {
-                    Ok(_) => {}
-                    Err(TypeError::Unsupported { reason }) => {
-                        let name = schema.name(node).unwrap_or("");
-                        if schema.is_key(node) {
-                            record_unverifiable(outcome, format!("key {name}: {reason}"));
-                        } else {
-                            record_unverifiable(outcome, format!("{name}: {reason}"));
-                        }
-                    }
-                    Err(error) => {
-                        return Err(SetError {
-                            class: error.class(),
-                            path: key.clone(),
-                            pointer: pointer.clone(),
-                            message: format!("{error:?}"),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    check_mandatory(schema, store, origins)?;
-    Ok(())
-}
-
-fn check_mandatory(
-    schema: &Schema,
-    store: &Datastore,
-    origins: &BTreeMap<String, String>,
-) -> Result<(), SetError> {
-    let mut prefixes = std::collections::BTreeSet::new();
-    for key in store.entries.keys() {
-        let Ok(path) = parse_path(key) else {
-            continue;
-        };
-        let Ok(resolved) = resolve(schema, &path, false) else {
-            continue;
-        };
-        for (index, elem) in resolved.elems.iter().enumerate() {
-            if schema.kind(elem.node) != Some(crate::schema::node::NodeKind::List) {
-                continue;
-            }
-            let prefix = ResolvedPath {
-                origin: resolved.origin.clone(),
-                elems: resolved
-                    .elems
-                    .get(..=index)
-                    .map(<[ResolvedElem]>::to_vec)
-                    .unwrap_or_default(),
-            };
-            let canonical = resolved_canonical(schema, &prefix);
-            if !prefixes.insert(canonical.clone()) {
-                continue;
-            }
-            for child in schema.children(elem.node) {
-                let Some(node) = schema.node(child) else {
-                    continue;
-                };
-                if !node.has(flags::MANDATORY) {
-                    continue;
-                }
-                if !matches!(node.kind(), Some(crate::schema::node::NodeKind::Leaf)) {
-                    continue;
-                }
-                let Some(name) = schema.name(child) else {
-                    continue;
-                };
-                let child_path = format!("{canonical}/{name}");
-                if !store.entries.contains_key(&child_path) {
-                    return Err(SetError {
-                        class: "missing_mandatory",
-                        path: canonical.clone(),
-                        pointer: origin_for(origins, &canonical),
-                        message: format!("mandatory leaf `{name}` is absent"),
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn ensure_config(schema: &Schema, node: u32, path: &str, pointer: &str) -> Result<(), SetError> {
@@ -1099,17 +944,8 @@ fn ensure_config(schema: &Schema, node: u32, path: &str, pointer: &str) -> Resul
 }
 
 fn resolve_set_error(error: &ResolveError, path: &GnmiPath, pointer: &str) -> SetError {
-    let class = match error {
-        ResolveError::NotFound { .. } => "path_not_found",
-        ResolveError::Ambiguous { .. } => "ambiguous_node",
-        ResolveError::UnknownKey { .. } => "path_unknown_key",
-        ResolveError::KeyRequired { .. } => "path_key_required",
-        ResolveError::KeysNotAllowed { .. } => "path_unknown_key",
-        ResolveError::NotData { .. } => "path_not_data",
-        ResolveError::Wildcard { .. } => "path_wildcard",
-    };
     SetError {
-        class,
+        class: error.class(),
         path: path.canonical(),
         pointer: pointer.to_string(),
         message: error.to_string(),

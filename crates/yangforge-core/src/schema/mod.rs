@@ -141,6 +141,8 @@ pub struct Schema {
     pub modules: Vec<ModuleInfo>,
     /// Type slab.
     pub types: Vec<TypeDef>,
+    /// Leafref targets by source node, resolved with the declaring unit's imports.
+    pub(crate) leafrefs: BTreeMap<u32, path::Leafrefs>,
     /// Key node ids, contiguous per list.
     pub keys: Vec<u32>,
     /// Source span of each node's defining statement.
@@ -185,6 +187,7 @@ impl Schema {
             names: Vec::new(),
             modules: Vec::new(),
             types: Vec::new(),
+            leafrefs: BTreeMap::new(),
             keys: Vec::new(),
             spans: Vec::new(),
             expanded: Vec::new(),
@@ -247,20 +250,13 @@ impl Schema {
         None
     }
 
-    /// A data child by local name, looking through choice and case.
-    pub fn data_child(&self, parent: Option<u32>, name: &str) -> Option<u32> {
-        let candidates: Vec<u32> = match parent {
-            Some(parent) => self.children(parent).collect(),
-            None => self.roots.clone(),
-        };
-        for id in candidates {
-            if matches!(self.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
-                if let Some(found) = self.data_child(Some(id), name) {
-                    return Some(found);
-                }
-            } else if self.name(id) == Some(name) {
-                return Some(id);
+    pub(crate) fn enclosing_list(&self, node: u32) -> Option<u32> {
+        let mut current = Some(node);
+        while let Some(node) = current {
+            if self.kind(node) == Some(NodeKind::List) {
+                return Some(node);
             }
+            current = self.data_parent(node);
         }
         None
     }

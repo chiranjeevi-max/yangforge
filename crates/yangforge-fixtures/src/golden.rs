@@ -254,16 +254,16 @@ fn plan_json(plan: &Plan) -> String {
             out.push(',');
         }
         out.push_str(&format!(
-            "{{\"id\":\"{}\",\"op\":\"{}\",\"phase\":{},\"table\":\"{}\",\"key\":\"{}\",\"rank\":{},\"reason\":{}}}",
-            op.id,
-            op.kind.as_str(),
+            "{{\"id\":{},\"op\":{},\"phase\":{},\"table\":{},\"key\":{},\"rank\":{},\"reason\":{}}}",
+            json_string(&op.id),
+            json_string(op.kind.as_str()),
             op.phase,
-            op.table,
-            op.key,
+            json_string(&op.table),
+            json_string(&op.key),
             op.rank,
             op.reason
                 .as_deref()
-                .map_or_else(|| "null".to_string(), |reason| format!("\"{reason}\""))
+                .map_or_else(|| "null".to_string(), json_string)
         ));
     }
     out.push_str("],\"edges\":[");
@@ -286,8 +286,10 @@ fn plan_json(plan: &Plan) -> String {
 
 fn edge_json(edge: &Edge) -> String {
     format!(
-        "{{\"from\":\"{}\",\"to\":\"{}\",\"reason\":\"{}\"}}",
-        edge.from, edge.to, edge.reason
+        "{{\"from\":{},\"to\":{},\"reason\":{}}}",
+        json_string(&edge.from),
+        json_string(&edge.to),
+        json_string(&edge.reason)
     )
 }
 
@@ -296,14 +298,32 @@ fn cycle_json(error: &PlanError) -> String {
         PlanError::Cycle { members, edges } => {
             let members = members
                 .iter()
-                .map(|member| format!("\"{member}\""))
+                .map(|member| json_string(member))
                 .collect::<Vec<_>>()
                 .join(",");
             let edges = edges.iter().map(edge_json).collect::<Vec<_>>().join(",");
             format!("{{\"error\":\"plan_cycle\",\"members\":[{members}],\"edges\":[{edges}]}}")
         }
-        other => format!("{{\"error\":\"{other}\"}}"),
+        other => format!("{{\"error\":{}}}", json_string(&other.to_string())),
     }
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().saturating_add(2));
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch < '\u{0020}' => out.push_str(&format!("\\u{:04x}", u32::from(ch))),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A binding set for the MAC probe table.

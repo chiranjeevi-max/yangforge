@@ -1,172 +1,252 @@
 //! Reference edges for the diff engine.
 //!
 //! A row field can name another row through its binding manifest or through a
-//! YANG `leafref`. Both become the same ordering edge; a YANG reference only
-//! counts when the value actually names a row in one of its target tables, so
-//! a union member such as an address is not mistaken for an interface name.
+//! YANG `leafref`. The planner uses leafrefs to global row keys. A union
+//! alternative contributes an edge when its value names a target row.
 
-use crate::binding::manifest::RefKind;
-use crate::binding::{BindingSet, find_leaf_under};
+use crate::binding::references::{BoundLeaf, BoundLists, ValueComparison};
+use crate::binding::{BindingSet, RefKind};
+use crate::diff::model::PlanError;
+use crate::instance::tree::Instance;
 use crate::schema::Schema;
 use crate::schema::node::NodeKind;
-use crate::schema::path::{LeafrefStep, parse_leafref_path};
-use crate::schema::types::{BaseType, TypeDef};
-use std::collections::BTreeMap;
+use crate::schema::path::{LeafrefScope, Leafrefs};
+use crate::schema::types::Value;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 /// Which model declared a reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefSource {
     /// A binding manifest.
     Manifest,
-    /// A YANG `leafref`.
-    Yang,
+    /// A required YANG `leafref`.
+    Leafref,
+    /// A leafref alternative in a union.
+    UnionMember,
 }
 
 /// One reference field and its target tables.
-#[derive(Debug, Clone)]
-pub(crate) struct Reference {
+pub(crate) struct Reference<'a> {
     /// Field or key leaf name.
-    pub leaf: String,
+    pub leaf: &'a str,
     /// Bound target tables.
-    pub tables: Vec<String>,
+    pub targets: Vec<Target<'a>>,
     /// Identity or member semantics.
     pub kind: RefKind,
     /// Declaring model.
     pub source: RefSource,
 }
 
-/// References grouped by source table.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct References {
-    by_table: BTreeMap<String, Vec<Reference>>,
+#[derive(Clone, Copy)]
+pub(crate) struct Target<'a> {
+    pub table: &'a str,
+    key: Option<BoundKey<'a>>,
 }
 
-impl References {
-    pub(crate) fn new(schema: &Schema, bindings: &BindingSet) -> Self {
-        let mut list_tables = BTreeMap::new();
+#[derive(Clone, Copy)]
+struct BoundKey<'a> {
+    node: u32,
+    leaf: BoundLeaf<'a>,
+}
+
+/// References grouped by source table.
+pub(crate) struct References<'a> {
+    by_table: BTreeMap<&'a str, Vec<Reference<'a>>>,
+}
+
+impl<'a> References<'a> {
+    pub(crate) fn new(schema: &Schema, bindings: &'a BindingSet) -> Self {
+        let lists = BoundLists::new(schema, bindings);
+        let mut by_table = BTreeMap::new();
         for binding in bindings.iter() {
-            if let Ok(list) = schema.find_display(&binding.schema_path) {
-                list_tables.insert(schema.display_path(list), binding.table.clone());
-            }
-        }
-        let mut by_table: BTreeMap<String, Vec<Reference>> = BTreeMap::new();
-        for binding in bindings.iter() {
-            let mut references: Vec<Reference> = binding
+            let mut manifest: Vec<Reference> = binding
                 .refs
                 .iter()
                 .map(|reference| Reference {
-                    leaf: reference.leaf.clone(),
-                    tables: reference.tables.clone(),
+                    leaf: &reference.leaf,
+                    targets: reference
+                        .tables
+                        .iter()
+                        .map(|table| Target { table, key: None })
+                        .collect(),
                     kind: reference.kind,
                     source: RefSource::Manifest,
                 })
                 .collect();
-            if let Ok(list) = schema.find_display(&binding.schema_path) {
-                let mut leaves: Vec<(String, u32)> = Vec::new();
-                for key in &binding.key.leaves {
-                    if let Some(node) = schema.child(list, key) {
-                        leaves.push((key.clone(), node));
+            let mut inferred = Vec::new();
+            let fields = binding
+                .fields
+                .keys()
+                .filter(|field| !binding.key.leaves.contains(field));
+            for leaf in binding.key.leaves.iter().chain(fields) {
+                let Some(node) = lists.source_leaf(schema, binding, leaf) else {
+                    continue;
+                };
+                let Some(resolved) = schema.leafrefs.get(&node) else {
+                    continue;
+                };
+                let kind = if schema.kind(node) == Some(NodeKind::LeafList) {
+                    RefKind::Member
+                } else {
+                    RefKind::Identity
+                };
+                let (resolved, source) = match resolved {
+                    Leafrefs::Direct(target) => (std::slice::from_ref(target), RefSource::Leafref),
+                    Leafrefs::Union(targets) => (targets.as_ref(), RefSource::UnionMember),
+                };
+                let mut targets: Vec<Target<'_>> = Vec::new();
+                for &leafref in resolved {
+                    if !leafref.required || leafref.scope != LeafrefScope::Global {
+                        continue;
                     }
-                }
-                for (field, schema_leaf) in &binding.fields {
-                    if let Some(node) = find_leaf_under(schema, list, schema_leaf) {
-                        leaves.push((field.clone(), node));
-                    }
-                }
-                for (leaf, node) in leaves {
-                    let Some(type_def) = schema.type_of(node) else {
+                    let Some(bound) = lists.target(schema, leafref, None) else {
                         continue;
                     };
-                    let mut paths = Vec::new();
-                    collect_leafrefs(schema, type_def, &mut paths, 0);
-                    for path in paths {
-                        let Some(table) = target_table(schema, node, &path, &list_tables) else {
-                            continue;
-                        };
-                        add_yang_reference(&mut references, &leaf, table);
+                    let Some(table) = bound.global_row_key() else {
+                        continue;
+                    };
+                    if bound.comparison == ValueComparison::Typed
+                        && schema
+                            .type_of(leafref.target)
+                            .is_some_and(|ty| ty.is_unverifiable().is_some())
+                    {
+                        continue;
+                    }
+                    let target = Target {
+                        table,
+                        key: Some(BoundKey {
+                            node: leafref.target,
+                            leaf: bound,
+                        }),
+                    };
+                    let covered_by_manifest = if source == RefSource::Leafref {
+                        merge_manifest_target(&mut manifest, leaf, kind, target)
+                    } else {
+                        bound.comparison == ValueComparison::Text
+                            && binding.refs.iter().any(|reference| {
+                                reference.leaf == *leaf
+                                    && reference.kind == kind
+                                    && reference.tables.iter().any(|name| name == table)
+                            })
+                    };
+                    if !covered_by_manifest && !targets.iter().any(|target| target.table == table) {
+                        targets.push(target);
                     }
                 }
+                if !targets.is_empty() {
+                    inferred.push(Reference {
+                        leaf,
+                        targets,
+                        kind,
+                        source,
+                    });
+                }
             }
-            by_table.insert(binding.table.clone(), references);
+            manifest.extend(inferred);
+            by_table.insert(binding.table.as_str(), manifest);
         }
         Self { by_table }
     }
 
-    pub(crate) fn for_table(&self, table: &str) -> &[Reference] {
+    pub(crate) fn for_table(&self, table: &str) -> &[Reference<'a>] {
         self.by_table.get(table).map(Vec::as_slice).unwrap_or(&[])
     }
 }
 
-fn add_yang_reference(references: &mut Vec<Reference>, leaf: &str, table: String) {
-    if references.iter().any(|reference| {
-        reference.source == RefSource::Manifest
-            && reference.leaf == leaf
-            && reference.tables.iter().any(|target| target == &table)
-    }) {
-        return;
-    }
-    if let Some(reference) = references
+fn merge_manifest_target<'a>(
+    manifest: &mut [Reference<'a>],
+    leaf: &str,
+    kind: RefKind,
+    target: Target<'a>,
+) -> bool {
+    let mut covered = false;
+    for reference in manifest
         .iter_mut()
-        .find(|reference| reference.source == RefSource::Yang && reference.leaf == leaf)
+        .filter(|reference| reference.leaf == leaf)
     {
-        if !reference.tables.iter().any(|target| target == &table) {
-            reference.tables.push(table);
-        }
-        return;
-    }
-    references.push(Reference {
-        leaf: leaf.to_string(),
-        tables: vec![table],
-        kind: RefKind::Identity,
-        source: RefSource::Yang,
-    });
-}
-
-fn collect_leafrefs(schema: &Schema, type_def: &TypeDef, paths: &mut Vec<String>, depth: u32) {
-    if depth > 16 {
-        return;
-    }
-    if type_def.base == BaseType::Leafref
-        && let Some(path) = &type_def.leafref_path
-    {
-        paths.push(path.clone());
-    }
-    for member in &type_def.members {
-        if let Some(member) = schema
-            .types
-            .get(usize::try_from(*member).unwrap_or(usize::MAX))
+        if let [existing] = reference.targets.as_mut_slice()
+            && existing.table == target.table
         {
-            collect_leafrefs(schema, member, paths, depth.saturating_add(1));
+            *existing = target;
+            // A member reference reads both scalar and array values.
+            covered |= reference.kind == kind || reference.kind == RefKind::Member;
         }
     }
+    covered
 }
 
-fn target_table(
-    schema: &Schema,
-    leaf: u32,
-    path: &str,
-    list_tables: &BTreeMap<String, String>,
-) -> Option<String> {
-    let path = parse_leafref_path(path).ok()?;
-    let mut current = if path.absolute { None } else { Some(leaf) };
-    for step in &path.steps {
-        match step {
-            LeafrefStep::Parent => {
-                current = current.and_then(|id| schema.data_parent(id));
-            }
-            LeafrefStep::Child { name, .. } => {
-                let found = schema.data_child(current, name)?;
-                current = Some(found);
+type TypedKeys<'a> = HashMap<Value, &'a str>;
+
+pub(crate) struct TargetRows<'a> {
+    instance: &'a Instance,
+    schema: &'a Schema,
+    typed_keys: BTreeMap<u32, TypedKeys<'a>>,
+}
+
+impl<'a> TargetRows<'a> {
+    pub(crate) fn new(
+        schema: &'a Schema,
+        instance: &'a Instance,
+        references: &References<'_>,
+    ) -> Result<Self, PlanError> {
+        let mut typed_keys = BTreeMap::new();
+        for reference in references.by_table.values().flatten() {
+            for target in &reference.targets {
+                let Some(key) = target
+                    .key
+                    .filter(|key| key.leaf.comparison == ValueComparison::Typed)
+                else {
+                    continue;
+                };
+                if let Entry::Vacant(entry) = typed_keys.entry(key.node) {
+                    let mut values = HashMap::new();
+                    if let Some(ty) = schema.type_of(key.node)
+                        && let Some(table) = instance.table(target.table)
+                    {
+                        for (row_key, row) in &table.rows {
+                            if let [text] = key.leaf.values(row)
+                                && let Ok(value) = ty.parse(text, &schema.types)
+                                && values.insert(value, row_key.as_str()).is_some()
+                            {
+                                return Err(PlanError::Ambiguous {
+                                    at: row.pointer.clone(),
+                                    message: "two rows normalise to one key".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    entry.insert(values);
+                }
             }
         }
+        Ok(Self {
+            instance,
+            schema,
+            typed_keys,
+        })
     }
-    let target = current?;
-    let mut list = Some(target);
-    while let Some(id) = list {
-        if schema.kind(id) == Some(NodeKind::List) {
-            return list_tables.get(&schema.display_path(id)).cloned();
+
+    pub(crate) fn row_key(&self, target: Target<'_>, value: &str) -> Option<&'a str> {
+        if let Some(key) = target
+            .key
+            .filter(|key| key.leaf.comparison == ValueComparison::Typed)
+        {
+            let ty = self.schema.type_of(key.node)?;
+            let value = ty.parse(value, &self.schema.types).ok()?;
+            return self.typed_keys.get(&key.node)?.get(&value).copied();
         }
-        list = schema.data_parent(id);
+        self.instance
+            .table(target.table)
+            .and_then(|table| table.rows.get_key_value(value))
+            .filter(|(_, row)| {
+                target.key.is_none_or(|key| {
+                    key.leaf
+                        .values(row)
+                        .iter()
+                        .any(|candidate| candidate == value)
+                })
+            })
+            .map(|(key, _)| key.as_str())
     }
-    None
 }

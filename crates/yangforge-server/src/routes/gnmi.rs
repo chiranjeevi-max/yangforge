@@ -6,25 +6,16 @@ use crate::state::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use yangforge_core::gnmi::{
-    Datastore, Encoding, GnmiPath, ReadType, Rendered, SetError, SetRequest, SetUpdate, SetValue,
-    StoreValue, apply as gnmi_apply, get as gnmi_get, parse_path,
-};
+use yangforge_core::gnmi::{Encoding, ReadType, Rendered, StoreValue, get as gnmi_get};
 
 /// `POST /api/gnmi/get`.
-pub async fn get(State(state): State<AppState>, body: JsonBody) -> Response {
-    match get_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn get(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
+    get_inner(state, body.0).await.map(Json)
 }
 
 async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let paths = parse_paths(body.get("path"), "path")?;
+    let paths = crate::gnmi_request::parse_paths(body.get("path"), "path")?;
     let read_type = match body.get("type").and_then(Value::as_str) {
         None => ReadType::All,
         Some(text) => ReadType::parse(text)
@@ -35,7 +26,7 @@ async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         Some(text) => Encoding::parse(text)
             .ok_or_else(|| ApiError::invalid(format!("unknown encoding `{text}`")))?,
     };
-    let snapshot = state.snapshot()?;
+    let snapshot = state.snapshot();
     let now = state.now_ns();
     let notifications = gnmi_get(
         &snapshot.generation.compiled.schema,
@@ -107,43 +98,13 @@ fn get_error(error: yangforge_core::gnmi::GetError) -> ApiError {
 }
 
 /// `POST /api/gnmi/set`.
-pub async fn set(State(state): State<AppState>, body: JsonBody) -> Response {
-    match set_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let request = SetRequest {
-        delete: parse_paths(body.get("delete"), "delete")?,
-        replace: parse_updates(body.get("replace"), "replace")?,
-        update: parse_updates(body.get("update"), "update")?,
-    };
-    if request.delete.is_empty() && request.replace.is_empty() && request.update.is_empty() {
-        return Err(ApiError::invalid("Set has no delete, replace, or update"));
-    }
-    let guard = state
-        .inner
-        .set_lock
-        .try_lock()
-        .map_err(|_| AppState::set_busy())?;
-    let snapshot = state.snapshot()?;
-    let (candidate, outcome) = gnmi_apply(
-        &snapshot.generation.compiled.schema,
-        &snapshot.datastore,
-        &request,
-    )
-    .map_err(set_error)?;
-    match state.inner.datastore.write() {
-        Ok(mut store) => *store = Arc::new(candidate),
-        Err(poisoned) => *poisoned.into_inner() = Arc::new(candidate),
-    }
-    crate::routes::stream::notify_change(&state, &outcome.changes);
-    drop(guard);
-    Ok(json!({
+pub async fn set(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
+    let request = crate::gnmi_request::parse_set_request(&body.0)?;
+    drop(body);
+    let (schema_id, outcome) = state.apply_set(request).await?;
+    Ok(Json(json!({
         "transport": "sse-sim",
-        "schema_id": snapshot.generation.id,
+        "schema_id": schema_id,
         "applied": true,
         "noop": outcome.noop,
         "changes": outcome.changes.iter().map(|change| json!({
@@ -153,15 +114,17 @@ async fn set_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             "value": change.value.as_ref().map(store_value_json),
         })).collect::<Vec<_>>(),
         "unverifiable": outcome.unverifiable,
+        // The candidate check is type/key/mandatory only; the full rule engine
+        // remains `POST /api/config/validate`.
         "checks": {
-            "types": outcome.types_checked,
-            "keys": outcome.keys_checked,
-            "mandatory": outcome.mandatory_checked,
-            "references": outcome.references_checked,
-            "must_when": outcome.constraints_checked,
+            "types": true,
+            "keys": true,
+            "mandatory": true,
+            "references": false,
+            "must_when": false,
         },
         "timestamp_ns": state.now_ns(),
-    }))
+    })))
 }
 
 fn store_value_json(value: &StoreValue) -> Value {
@@ -171,114 +134,9 @@ fn store_value_json(value: &StoreValue) -> Value {
     }
 }
 
-fn set_error(error: SetError) -> ApiError {
-    let (status, code) = match error.class {
-        "ambiguous_node" => (StatusCode::CONFLICT, "AMBIGUOUS_NODE"),
-        "read_only" | "key_delete" | "key_conflict" => (StatusCode::FORBIDDEN, "FORBIDDEN"),
-        "path_not_found" | "path_unknown_key" | "path_key_required" | "path_not_data"
-        | "path_wildcard" => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
-        "range_violation"
-        | "pattern_mismatch"
-        | "invalid_type"
-        | "length_violation"
-        | "pattern_unsupported" => (StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED"),
-        _ => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
-    };
-    ApiError::new(status, code, error.message).with_details(json!({
-        "class": error.class,
-        "path": error.path,
-        "pointer": error.pointer,
-    }))
-}
-
-fn parse_paths(value: Option<&Value>, field: &str) -> Result<Vec<GnmiPath>, ApiError> {
-    let mut out = Vec::new();
-    match value {
-        None | Some(Value::Null) => {}
-        Some(Value::String(text)) => out.push(parse_one_at(text, &format!("/{field}"))?),
-        Some(Value::Array(items)) => {
-            for (index, item) in items.iter().enumerate() {
-                let Some(text) = item.as_str() else {
-                    return Err(ApiError::invalid("a path array must contain strings"));
-                };
-                out.push(parse_one_at(text, &format!("/{field}/{index}"))?);
-            }
-        }
-        Some(_) => return Err(ApiError::invalid("`path` must be a string or array")),
-    }
-    Ok(out)
-}
-
-fn parse_one(text: &str) -> Result<GnmiPath, ApiError> {
-    parse_path(text).map_err(|error| {
-        ApiError::invalid(error.to_string()).with_details(json!({
-            "class": error.class,
-            "offset": error.offset,
-        }))
-    })
-}
-
-fn parse_one_at(text: &str, pointer: &str) -> Result<GnmiPath, ApiError> {
-    parse_path(text).map_err(|error| {
-        ApiError::invalid(error.to_string()).with_details(json!({
-            "class": error.class,
-            "offset": error.offset,
-            "pointer": pointer,
-        }))
-    })
-}
-
-fn parse_updates(value: Option<&Value>, field: &str) -> Result<Vec<SetUpdate>, ApiError> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let Some(items) = value.as_array() else {
-        return Err(ApiError::invalid("`replace` and `update` must be arrays"));
-    };
-    let mut out = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let Some(path) = item.get("path").and_then(Value::as_str) else {
-            return Err(ApiError::invalid(format!(
-                "operand {index} needs a string `path`"
-            )));
-        };
-        let Some(value) = item.get("value") else {
-            return Err(ApiError::invalid(format!(
-                "operand {index} needs a `value`"
-            )));
-        };
-        out.push(SetUpdate {
-            path: parse_one_at(path, &format!("/{field}/{index}/path"))?,
-            value: set_value(value),
-        });
-    }
-    Ok(out)
-}
-
-fn set_value(value: &Value) -> SetValue {
-    match value {
-        Value::Null => SetValue::Null,
-        Value::Bool(flag) => SetValue::Boolean(*flag),
-        Value::Number(number) => SetValue::Number(number.to_string()),
-        Value::String(text) => SetValue::String(text.clone()),
-        Value::Array(items) => SetValue::Array(items.iter().map(set_value).collect()),
-        Value::Object(map) => SetValue::Object(
-            map.iter()
-                .map(|(name, value)| (name.clone(), set_value(value)))
-                .collect(),
-        ),
-    }
-}
-
 /// `POST /api/gnmi/clock`.
-pub async fn clock(State(state): State<AppState>, body: JsonBody) -> Response {
-    match clock_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn clock(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
+    clock_inner(state, body.0).await.map(Json)
 }
 
 async fn clock_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -305,15 +163,4 @@ async fn clock_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         "tick": state.tick(),
         "manual": true,
     }))
-}
-
-/// Parses a datastore path, used by tests and the state loader.
-pub fn datastore_path(text: &str) -> Result<GnmiPath, ApiError> {
-    parse_one(text)
-}
-
-/// Counts entries by state flag.
-pub fn datastore_counts(store: &Datastore) -> BTreeMap<&'static str, usize> {
-    let (config, state) = yangforge_core::gnmi::store::counts(store);
-    BTreeMap::from([("config", config), ("state", state)])
 }

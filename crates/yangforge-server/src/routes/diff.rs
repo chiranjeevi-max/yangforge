@@ -5,8 +5,6 @@ use crate::json_body::{JsonBody, snapshot};
 use crate::state::{AppState, DiffRun};
 use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,11 +13,11 @@ use yangforge_core::diff::{Edge, Operation, Plan, PlanError, diff};
 use yangforge_core::instance::value::FieldValue;
 
 /// `POST /api/diff`.
-pub async fn create(State(state): State<AppState>, body: JsonBody) -> Response {
-    match create_inner(state, body.0).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn create(
+    State(state): State<AppState>,
+    body: JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    create_inner(state, body.0).await.map(Json)
 }
 
 async fn create_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -198,11 +196,8 @@ pub async fn show(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    match show_inner(state, &id, query) {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
-        Err(error) => error.into_response(),
-    }
+) -> Result<Json<Value>, ApiError> {
+    show_inner(state, &id, query).map(Json)
 }
 
 fn show_inner(

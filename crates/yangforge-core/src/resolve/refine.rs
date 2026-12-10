@@ -26,7 +26,7 @@ pub(crate) fn apply<'a>(
     if !allowed {
         return;
     }
-    let Some(target) = find_relative(arena, roots, path) else {
+    let Some(target) = find_relative(program, arena, roots, unit, path) else {
         program.error(
             DiagCode::RefineTargetMissing,
             unit,
