@@ -227,7 +227,18 @@ impl<'a> TargetRows<'a> {
         })
     }
 
-    pub(crate) fn row_key(&self, target: Target<'_>, value: &str) -> Option<&'a str> {
+    pub(crate) fn matches<'r>(
+        &self,
+        reference: &Reference<'r>,
+        value: &str,
+    ) -> impl Iterator<Item = (&'r str, &'a str)> {
+        reference
+            .targets
+            .iter()
+            .filter_map(move |target| self.row_key(*target, value).map(|key| (target.table, key)))
+    }
+
+    fn row_key(&self, target: Target<'_>, value: &str) -> Option<&'a str> {
         if let Some(key) = target
             .key
             .filter(|key| key.leaf.comparison == ValueComparison::Typed)

@@ -58,15 +58,11 @@ pub fn diff(
         });
     }
     operations.sort_by_key(Operation::sort_key);
-    let references = References::new(schema, bindings);
-    let before_targets = TargetRows::new(schema, &before.instance, &references)?;
-    let after_targets = TargetRows::new(schema, &after.instance, &references)?;
-    check_safety(
-        &before_targets,
-        &after_targets,
-        &after.instance,
+    let (mut edges, mut trimmed) = Dependencies::build(
+        schema,
         bindings,
-        &references,
+        &before.instance,
+        &after.instance,
         &operations,
     )?;
     let index: BTreeMap<String, usize> = operations
@@ -74,13 +70,6 @@ pub fn diff(
         .enumerate()
         .map(|(index, operation)| (operation.id.clone(), index))
         .collect();
-    let (mut edges, mut trimmed) = build_edges(
-        &before_targets,
-        &after_targets,
-        bindings,
-        &references,
-        &operations,
-    );
     edges.sort_by(|left, right| (&left.from, &left.to).cmp(&(&right.from, &right.to)));
     trimmed.sort_by(|left, right| (&left.from, &left.to).cmp(&(&right.from, &right.to)));
     let adjacency = adjacency(&operations, &edges, &index);
@@ -233,6 +222,14 @@ fn operation_id(kind: &str, table: &str, key: &str) -> String {
     }
 }
 
+fn membership(values: &[String]) -> impl Fn(&String) -> bool {
+    let index = (values.len() > 1).then(|| values.iter().collect::<BTreeSet<_>>());
+    move |value| match &index {
+        Some(set) => set.contains(value),
+        None => values.contains(value),
+    }
+}
+
 fn is_detach(binding: &Binding, delta: &[FieldChange]) -> bool {
     if delta.is_empty() {
         return false;
@@ -248,282 +245,189 @@ fn is_detach(binding: &Binding, delta: &[FieldChange]) -> bool {
         match (&change.before, &change.after) {
             (Some(_), None) => true,
             (Some(FieldValue::Array(before)), Some(FieldValue::Array(after))) => {
-                after.iter().all(|value| before.contains(value))
+                after.iter().all(membership(before))
             }
             _ => false,
         }
     })
 }
 
-fn check_safety(
-    before: &TargetRows<'_>,
-    after: &TargetRows<'_>,
-    after_instance: &Instance,
-    bindings: &BindingSet,
-    references: &References<'_>,
-    operations: &[Operation],
-) -> Result<(), PlanError> {
-    for operation in operations {
-        match operation.kind {
-            OpKind::Delete => {
-                let mut referrers = Vec::new();
-                for binding in bindings.iter() {
-                    let Some(table) = after_instance.table(&binding.table) else {
-                        continue;
-                    };
-                    for row in table.rows.values() {
-                        for reference in references.for_table(&binding.table) {
-                            if reference.targets.iter().any(|target| {
-                                target.table == operation.table
-                                    && reference_values_for(binding, row, reference).iter().any(
-                                        |value| {
-                                            before.row_key(*target, value)
-                                                == Some(operation.key.as_str())
-                                        },
-                                    )
-                            }) {
-                                referrers.push(row.pointer.clone());
-                            }
-                        }
+struct Dependencies<'a> {
+    before: TargetRows<'a>,
+    after: TargetRows<'a>,
+    operations: BTreeMap<(&'a str, &'a str), &'a Operation>,
+    referrers: BTreeMap<&'a str, Vec<&'a str>>,
+    edges: Vec<Edge>,
+    trimmed: Vec<Edge>,
+}
+
+impl<'a> Dependencies<'a> {
+    fn build(
+        schema: &'a Schema,
+        bindings: &BindingSet,
+        before: &'a Instance,
+        after: &'a Instance,
+        operations: &'a [Operation],
+    ) -> Result<(Vec<Edge>, Vec<Edge>), PlanError> {
+        let references = References::new(schema, bindings);
+        let mut dependencies = Self {
+            before: TargetRows::new(schema, before, &references)?,
+            after: TargetRows::new(schema, after, &references)?,
+            operations: operations
+                .iter()
+                .map(|op| ((op.table.as_str(), op.key.as_str()), op))
+                .collect(),
+            referrers: BTreeMap::new(),
+            edges: Vec::new(),
+            trimmed: Vec::new(),
+        };
+        let has_deletes = operations.iter().any(|op| op.kind == OpKind::Delete);
+        for binding in bindings.iter() {
+            let Some(table) = after.table(&binding.table) else {
+                continue;
+            };
+            let refs = references.for_table(&binding.table);
+            if refs.is_empty() {
+                continue;
+            }
+            for (key, row) in &table.rows {
+                let op = dependencies
+                    .operations
+                    .get(&(binding.table.as_str(), key.as_str()))
+                    .copied();
+                for reference in refs {
+                    // A second matching table can appear even when the source row is unchanged.
+                    if op.is_some() || has_deletes || reference.targets.len() > 1 {
+                        dependencies.check_row(binding, reference, row, op, has_deletes)?;
                     }
                 }
-                if !referrers.is_empty() {
-                    return Err(PlanError::DeleteWhileReferenced {
-                        target: operation.id.clone(),
-                        referrers,
+            }
+        }
+        for op in operations {
+            if let Some(referrers) = dependencies.referrers.remove(op.id.as_str()) {
+                return Err(PlanError::DeleteWhileReferenced {
+                    target: op.id.clone(),
+                    referrers: referrers.into_iter().map(str::to_owned).collect(),
+                });
+            }
+            if let Some(old) = &op.before
+                && let Some(binding) = bindings.get(&op.table)
+            {
+                for reference in references.for_table(&op.table) {
+                    dependencies.removed(binding, reference, op, old);
+                }
+            }
+        }
+        Ok((dependencies.edges, dependencies.trimmed))
+    }
+
+    fn check_row(
+        &mut self,
+        binding: &Binding,
+        reference: &Reference<'_>,
+        row: &'a Row,
+        op: Option<&Operation>,
+        has_deletes: bool,
+    ) -> Result<(), PlanError> {
+        let previous = op
+            .and_then(|op| op.before.as_ref())
+            .map(|old| reference_values_for(binding, old, reference))
+            .unwrap_or_default();
+        let retained = membership(previous);
+        for value in reference_values_for(binding, row, reference) {
+            if has_deletes {
+                self.record_referrers(reference, value, &row.pointer);
+            }
+            let matched = {
+                let mut matches = self.after.matches(reference, value);
+                let first = matches.next();
+                if matches.next().is_some() {
+                    return Err(PlanError::Ambiguous {
+                        at: format!("{}:{}", binding.table, row.key_text),
+                        message: format!("reference `{value}` matches more than one target table"),
                     });
                 }
+                first
+            };
+            let Some(op) = op.filter(|_| !retained(value)) else {
+                continue;
+            };
+            if let Some((table, key)) = matched {
+                self.added(op, reference.source, table, key, value);
+            } else if reference.source != RefSource::UnionMember
+                || self.before.matches(reference, value).next().is_some()
+            {
+                let tables = reference
+                    .targets
+                    .iter()
+                    .map(|target| target.table)
+                    .collect::<Vec<_>>()
+                    .join("|");
+                return Err(PlanError::DanglingAfter {
+                    source: op.id.clone(),
+                    target: format!("{tables}:{value}"),
+                });
             }
-            OpKind::Create | OpKind::Update => {
-                let Some(row) = &operation.after else {
-                    continue;
-                };
-                let Some(binding) = bindings.get(&operation.table) else {
-                    continue;
-                };
-                for reference in references.for_table(&operation.table) {
-                    let values = reference_values_for(binding, row, reference);
-                    let before_values = operation
-                        .before
-                        .as_ref()
-                        .map(|row| reference_values_for(binding, row, reference))
-                        .unwrap_or_default();
-                    for value in values {
-                        if operation.kind == OpKind::Update && before_values.contains(value) {
-                            continue;
-                        }
-                        let matches = reference
-                            .targets
-                            .iter()
-                            .filter(|target| after.row_key(**target, value).is_some())
-                            .count();
-                        if matches == 0
-                            && reference.source == RefSource::UnionMember
-                            && !reference
-                                .targets
-                                .iter()
-                                .any(|target| before.row_key(*target, value).is_some())
-                        {
-                            continue;
-                        }
-                        if matches > 1 {
-                            return Err(PlanError::Ambiguous {
-                                at: format!("{}:{}", operation.table, operation.key),
-                                message: format!(
-                                    "reference `{value}` matches more than one target table"
-                                ),
-                            });
-                        }
-                        if matches == 0 {
-                            return Err(PlanError::DanglingAfter {
-                                source: operation.id.clone(),
-                                target: format!(
-                                    "{}:{value}",
-                                    reference
-                                        .targets
-                                        .iter()
-                                        .map(|target| target.table)
-                                        .collect::<Vec<_>>()
-                                        .join("|")
-                                ),
-                            });
-                        }
-                    }
+        }
+        Ok(())
+    }
+
+    fn record_referrers(&mut self, reference: &Reference<'_>, value: &str, pointer: &'a str) {
+        for target in self.before.matches(reference, value) {
+            if let Some(deleted) = self.operations.get(&target)
+                && deleted.kind == OpKind::Delete
+            {
+                let rows = self.referrers.entry(&deleted.id).or_default();
+                if rows.last().copied() != Some(pointer) {
+                    rows.push(pointer);
                 }
             }
         }
     }
-    Ok(())
-}
 
-fn build_edges(
-    before: &TargetRows<'_>,
-    after: &TargetRows<'_>,
-    bindings: &BindingSet,
-    references: &References<'_>,
-    operations: &[Operation],
-) -> (Vec<Edge>, Vec<Edge>) {
-    let mut edges = Vec::new();
-    let mut trimmed = Vec::new();
-    let by_row = operations
-        .iter()
-        .map(|operation| {
-            (
-                (operation.table.as_str(), operation.key.as_str()),
-                operation,
-            )
-        })
-        .collect();
-    {
-        let mut builder = EdgeBuilder {
-            before,
-            after,
-            by_row,
-            edges: &mut edges,
-            trimmed: &mut trimmed,
+    fn added(&mut self, op: &Operation, source: RefSource, table: &str, key: &str, value: &str) {
+        let Some(target) = self.operations.get(&(table, key)) else {
+            self.trim_existing(op, table, key, value);
+            return;
         };
-        for binding in bindings.iter() {
-            let table_references = references.for_table(&binding.table);
-            for operation in operations
-                .iter()
-                .filter(|operation| operation.table == binding.table)
-            {
-                match operation.kind {
-                    OpKind::Create => {
-                        if let Some(row) = &operation.after {
-                            builder.create(binding, operation, row, table_references);
-                        }
-                    }
-                    OpKind::Update => {
-                        if let (Some(before_row), Some(after_row)) =
-                            (&operation.before, &operation.after)
-                        {
-                            builder.update(
-                                binding,
-                                operation,
-                                before_row,
-                                after_row,
-                                table_references,
-                            );
-                        }
-                    }
-                    OpKind::Delete => {
-                        if let Some(row) = &operation.before {
-                            builder.delete(binding, operation, row, table_references);
-                        }
-                    }
-                }
-            }
+        if target.id == op.id && source != RefSource::Manifest {
+            return;
         }
-    }
-    (edges, trimmed)
-}
-
-struct EdgeBuilder<'a> {
-    before: &'a TargetRows<'a>,
-    after: &'a TargetRows<'a>,
-    by_row: BTreeMap<(&'a str, &'a str), &'a Operation>,
-    edges: &'a mut Vec<Edge>,
-    trimmed: &'a mut Vec<Edge>,
-}
-
-impl EdgeBuilder<'_> {
-    fn create(
-        &mut self,
-        binding: &Binding,
-        operation: &Operation,
-        row: &Row,
-        references: &[Reference<'_>],
-    ) {
-        for reference in references {
-            for value in reference_values_for(binding, row, reference) {
-                for target in &reference.targets {
-                    let table = target.table;
-                    let Some(key) = self.after.row_key(*target, value) else {
-                        continue;
-                    };
-                    if let Some(target_op) = self.by_row.get(&(table, key)) {
-                        if target_op.id == operation.id && reference.source != RefSource::Manifest {
-                            continue;
-                        }
-                        let reason = match target_op.kind {
-                            OpKind::Create => {
-                                format!("{} references {value} in {table}", operation.table)
-                            }
-                            OpKind::Update => {
-                                format!("{} references updated {value} in {table}", operation.table)
-                            }
-                            OpKind::Delete => continue,
-                        };
-                        self.edges.push(Edge {
-                            from: target_op.id.clone(),
-                            to: operation.id.clone(),
-                            reason,
-                        });
-                    } else {
-                        self.trim_existing(operation, table, key, value);
-                    }
-                }
+        let reason = match (op.kind, target.kind) {
+            (OpKind::Create, OpKind::Create) => {
+                format!("{} references {value} in {table}", op.table)
             }
-        }
+            (OpKind::Create, OpKind::Update) => {
+                format!("{} references updated {value} in {table}", op.table)
+            }
+            (OpKind::Update, OpKind::Create) => format!("update adds reference {value}"),
+            _ => {
+                self.trim_existing(op, table, key, value);
+                return;
+            }
+        };
+        self.edges.push(Edge {
+            from: target.id.clone(),
+            to: op.id.clone(),
+            reason,
+        });
     }
 
-    fn delete(
-        &mut self,
-        binding: &Binding,
-        operation: &Operation,
-        row: &Row,
-        references: &[Reference<'_>],
-    ) {
-        for reference in references {
-            for value in reference_values_for(binding, row, reference) {
-                self.before_delete(operation, reference, value, || {
-                    format!("{} references {value} before delete", binding.table)
-                });
+    fn removed(&mut self, binding: &Binding, reference: &Reference<'_>, op: &Operation, old: &Row) {
+        let remaining = op
+            .after
+            .as_ref()
+            .map(|row| reference_values_for(binding, row, reference))
+            .unwrap_or_default();
+        let retained = membership(remaining);
+        for value in reference_values_for(binding, old, reference) {
+            if retained(value) {
+                continue;
             }
-        }
-    }
-
-    fn update(
-        &mut self,
-        binding: &Binding,
-        operation: &Operation,
-        before_row: &Row,
-        after_row: &Row,
-        references: &[Reference<'_>],
-    ) {
-        for reference in references {
-            let before_values = reference_values_for(binding, before_row, reference);
-            let after_values = reference_values_for(binding, after_row, reference);
-            for value in after_values
-                .iter()
-                .filter(|value| !before_values.contains(value))
-            {
-                for target in &reference.targets {
-                    let Some(key) = self.after.row_key(*target, value) else {
-                        continue;
-                    };
-                    if let Some(target_op) = self.by_row.get(&(target.table, key))
-                        && target_op.kind == OpKind::Create
-                    {
-                        self.edges.push(Edge {
-                            from: target_op.id.clone(),
-                            to: operation.id.clone(),
-                            reason: format!("update adds reference {value}"),
-                        });
-                    } else {
-                        self.trim_existing(operation, target.table, key, value);
-                    }
-                }
-            }
-            for value in before_values
-                .iter()
-                .filter(|value| !after_values.contains(value))
-            {
-                self.before_delete(operation, reference, value, || {
-                    format!("update removes reference {value} before delete")
-                });
-            }
+            self.before_delete(op, reference, value, || match op.kind {
+                OpKind::Delete => format!("{} references {value} before delete", binding.table),
+                _ => format!("update removes reference {value} before delete"),
+            });
         }
     }
 
@@ -542,9 +446,8 @@ impl EdgeBuilder<'_> {
         value: &str,
         reason: impl Fn() -> String,
     ) {
-        for target in &reference.targets {
-            if let Some(key) = self.before.row_key(*target, value)
-                && let Some(target_op) = self.by_row.get(&(target.table, key))
+        for target in self.before.matches(reference, value) {
+            if let Some(target_op) = self.operations.get(&target)
                 && target_op.kind == OpKind::Delete
                 && (target_op.id != operation.id || reference.source == RefSource::Manifest)
             {
