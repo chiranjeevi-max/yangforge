@@ -6,6 +6,8 @@ const PAGE_SIZE = 500;
 const MAX_TREE_NODES = 6_000;
 const CRAWL_CONCURRENCY = 6;
 
+export class SchemaChangedError extends Error {}
+
 interface Branch {
   parent: string;
   schemaId?: number;
@@ -27,7 +29,7 @@ export async function readTreePages(
     signal.throwIfAborted();
     schemaId ??= page.schema_id;
     if (page.schema_id !== schemaId) {
-      throw new Error("The schema changed while loading the tree. Reload the tree to continue.");
+      throw new SchemaChangedError("Retry to load the latest tree.");
     }
     if (page.truncated && page.nodes.length === 0) {
       throw new Error("The server returned an empty page before the end of the tree.");

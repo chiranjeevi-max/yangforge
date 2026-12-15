@@ -390,7 +390,7 @@ impl<'a> Dependencies<'a> {
             self.trim_existing(op, table, key, value);
             return;
         };
-        if target.id == op.id && source != RefSource::Manifest {
+        if op.kind == OpKind::Create && target.id == op.id && source != RefSource::Manifest {
             return;
         }
         let reason = match (op.kind, target.kind) {

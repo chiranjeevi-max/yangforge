@@ -24,7 +24,7 @@ import type { Foley } from "../audio/foley";
 import type { ToastHost } from "../ui/toast";
 import { plural } from "../util/fmt.ts";
 import { STORAGE_KEYS, writeStored } from "../util/storage.ts";
-import { crawlTree, readTreePages } from "./schema-tree.ts";
+import { crawlTree, readTreePages, SchemaChangedError } from "./schema-tree.ts";
 import type { Route } from "./router";
 import {
   defaultExpanded,
@@ -125,7 +125,7 @@ export function errorView(error: unknown): ErrorView {
   }
   const message = error instanceof Error ? error.message : String(error);
   return {
-    code: "INTERNAL",
+    code: error instanceof SchemaChangedError ? "SCHEMA_CHANGED" : "INTERNAL",
     message,
     requestId: "",
     status: 0,
@@ -307,6 +307,21 @@ export function createActions(deps: ActionDeps): AppActions {
     }
   };
 
+  const clearNode = (): void => {
+    nodeAbort?.abort();
+    dispatch({ type: "selection/node", path: null });
+    dispatch({ type: "node/idle" });
+  };
+
+  const failTree = (controller: AbortController, error: unknown): void => {
+    controller.abort();
+    dispatch({ type: "tree/error", error: errorView(error) });
+    if (error instanceof SchemaChangedError) {
+      clearNode();
+      void refreshSchema();
+    }
+  };
+
   const loadTree = async (): Promise<void> => {
     treeAbort?.abort();
     const controller = new AbortController();
@@ -329,8 +344,7 @@ export function createActions(deps: ActionDeps): AppActions {
       if (controller.signal.aborted || isAborted(error)) {
         return;
       }
-      controller.abort();
-      dispatch({ type: "tree/error", error: errorView(error) });
+      failTree(controller, error);
     }
   };
 
@@ -455,8 +469,7 @@ export function createActions(deps: ActionDeps): AppActions {
   const afterCompile = async (result: CompileResponse, label: string): Promise<void> => {
     schemaEtag = null;
     dispatch({ type: "features/draft", draft: null });
-    dispatch({ type: "selection/node", path: null });
-    dispatch({ type: "node/idle" });
+    clearNode();
     await refreshSchema();
     await refreshHealth();
     await loadTree();
@@ -515,7 +528,8 @@ export function createActions(deps: ActionDeps): AppActions {
       return;
     }
     // Tied to the tree's controller, so a reload cancels the branch load.
-    const signal = treeAbort.signal;
+    const controller = treeAbort;
+    const signal = controller.signal;
     const schemaId = state.tree.data.schemaId;
     childLoads.set(parent, signal);
     try {
@@ -525,6 +539,10 @@ export function createActions(deps: ActionDeps): AppActions {
       });
     } catch (error) {
       if (signal.aborted || isAborted(error)) {
+        return;
+      }
+      if (error instanceof SchemaChangedError) {
+        failTree(controller, error);
         return;
       }
       note(`could not load ${parent}: ${errorView(error).message}`, "error");
@@ -771,9 +789,7 @@ export function createActions(deps: ActionDeps): AppActions {
 
     selectNode(path) {
       if (path === null) {
-        nodeAbort?.abort();
-        dispatch({ type: "selection/node", path: null });
-        dispatch({ type: "node/idle" });
+        clearNode();
         return;
       }
       store.dispatch({ type: "selection/node", path });

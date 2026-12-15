@@ -27,7 +27,7 @@ import { segmented } from "../ui/button.ts";
 import { icon } from "../ui/icon.ts";
 import { announce } from "../ui/live-region.ts";
 import { el, focusWithoutScroll, isTextEntry, on } from "../util/dom.ts";
-import { formatCount } from "../util/fmt.ts";
+import { formatCount, plural } from "../util/fmt.ts";
 import {
   buildCompletionIndex,
   completePath,
@@ -298,6 +298,9 @@ export function createSchemaView(ctx: ViewContext): View {
   function buildLayout(state: AppState): void {
     if (state.tree.status !== "ready") {
       layout = null;
+      moreRoots.hidden = true;
+      treeCount.textContent = "Schema";
+      treeCount.title = "";
       return;
     }
     const first = layout === null;
@@ -325,7 +328,7 @@ export function createSchemaView(ctx: ViewContext): View {
     const scope = state.schemaFilter.module ?? "All modules";
     moreRoots.hidden = !state.tree.data.unloaded.has("/");
     const capped = state.tree.data.truncated && moreRoots.hidden;
-    treeCount.textContent = `${scope} · ${formatCount(layout.totalIncluded)} nodes${capped ? " · crawl capped" : ""}`;
+    treeCount.textContent = `${scope} · ${plural(layout.totalIncluded, "node", "nodes")}${capped ? " · crawl capped" : ""}`;
     treeCount.title = state.tree.data.truncated
       ? "The initial tree is limited to 6,000 nodes. Expand a branch to load its children."
       : "";
@@ -956,9 +959,13 @@ export function createSchemaView(ctx: ViewContext): View {
       if (state.tree.status === "error") {
         const retry = el("button", { class: "btn", type: "button", text: "Retry" });
         retry.addEventListener("click", () => {
+          defaultTried = false;
           actions.loadTree();
         });
-        content = emptyPanel("Schema tree failed", `${state.tree.error.code}: ${state.tree.error.message}`, [retry]);
+        const { code, message } = state.tree.error;
+        content = code === "SCHEMA_CHANGED"
+          ? emptyPanel("Schema changed", message, [retry])
+          : emptyPanel("Schema tree failed", `${code}: ${message}`, [retry]);
       } else if (layout !== null && layout.visible === 0) {
         const clear = el("button", { class: "btn", type: "button", text: "Clear filters" });
         clear.addEventListener("click", () => {

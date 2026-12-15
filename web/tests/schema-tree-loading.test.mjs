@@ -218,3 +218,29 @@ test("later root pages keep their space when earlier roots have children", async
   assert.equal(tree(h).roots.length, 501);
   assert.ok(tree(h).unloaded.has(BRANCH));
 });
+
+test("a generation change on More roots cancels old branches and allows a fresh crawl", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  const pending = h.calls[0];
+  h.actions.setSchemaFilter({ module: "old", kind: "leaf" });
+  h.store.dispatch({ type: "selection/node", path: BRANCH });
+  h.api.getSchema = async () => ({
+    kind: "ok", etag: "new", data: { schema_id: 2, modules: [{ name: "m" }] },
+  });
+  h.api.schemaId = 2;
+  h.actions.loadChildren("/");
+  await tick();
+  assert.equal(h.store.getState().tree.status, "error");
+  assert.ok(pending.signal.aborted);
+  const state = h.store.getState();
+  assert.equal(state.tree.error.code, "SCHEMA_CHANGED");
+  assert.equal(state.selection.nodePath, null);
+  assert.deepEqual(state.schemaFilter, { module: null, kind: "leaf" });
+  await readyTree(h);
+  pending.resolve(page(1, BRANCH, [row(`${BRANCH}/old`)]));
+  await tick();
+  assert.equal(tree(h).schemaId, 2);
+  assert.ok(!tree(h).children.has(BRANCH));
+});

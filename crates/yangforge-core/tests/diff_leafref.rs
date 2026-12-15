@@ -491,3 +491,39 @@ fn a_new_target_can_make_a_retained_member_ambiguous() {
         );
     }
 }
+
+#[test]
+fn repeated_target_tables_count_once_for_retained_and_new_references() {
+    let mut manifests = builtin();
+    let ports = manifests
+        .iter_mut()
+        .find(|b| b.table == "ACL_TABLE")
+        .and_then(|b| b.refs.iter_mut().find(|r| r.leaf == "ports"))
+        .expect("ACL ports");
+    ports.tables = vec!["PORT".into(), "PORTCHANNEL".into(), "PORT".into()];
+    let bindings = BindingSet::new(manifests).expect("bindings");
+    assert!(bindings.check(schema()).is_empty());
+    let snapshot = br#"{
+        "PORT":{"Ethernet0":{"lanes":"1","speed":"1000"}},
+        "ACL_TABLE":{"T":{"type":"L3","ports":["Ethernet0"]}}
+    }"#;
+    let retained = diff(snapshot, snapshot, &bindings, schema()).expect("one matching table");
+    assert!(retained.ops.is_empty());
+    let created = diff(b"{}", snapshot, &bindings, schema()).expect("single dependency");
+    assert_eq!(created.edges.len(), 1);
+    assert_eq!(created.edges[0].from, "create:PORT:Ethernet0");
+}
+
+#[test]
+fn adding_a_self_reference_trims_only_an_existing_row() {
+    let after = r#"{"NODES":{"1":{"peers":["1"]}}}"#;
+    let update = graph_plan(r#"{"NODES":{"1":{}}}"#, after).expect("update");
+    assert!(update.edges.is_empty());
+    assert_eq!(update.counts.trimmed, 1);
+    assert_eq!(update.trimmed[0].from, "existing:NODES:1");
+    assert_eq!(update.trimmed[0].to, "update:NODES:1");
+
+    let create = graph_plan("{}", after).expect("create");
+    assert!(create.edges.is_empty());
+    assert!(create.trimmed.is_empty());
+}

@@ -373,8 +373,15 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, health: failed(action.error) };
     case "schema/loading":
       return { ...state, schema: { status: "loading" } };
-    case "schema/ready":
-      return { ...state, schema: { status: "ready", data: action.data } };
+    case "schema/ready": {
+      const filter = state.schemaFilter;
+      const moduleGone = filter.module !== null && !action.data.modules.some((m) => m.name === filter.module);
+      return {
+        ...state,
+        schema: { status: "ready", data: action.data },
+        schemaFilter: moduleGone ? { ...filter, module: null } : filter,
+      };
+    }
     case "schema/error":
       return { ...state, schema: failed(action.error) };
     case "features/draft":
