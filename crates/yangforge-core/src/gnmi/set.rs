@@ -4,7 +4,9 @@
 //! whole request succeeds. A rejected request reports the first failure with
 //! the request path and an RFC 6901 pointer into the Set request body.
 
-use crate::gnmi::path::{GnmiPath, ResolveError, ResolvedPath, find_child, resolve};
+use crate::gnmi::path::{
+    GnmiPath, ResolveError, ResolvedPath, append_key, append_node, find_child, resolve,
+};
 use crate::gnmi::store::{Datastore, Entry, resolved_canonical};
 use crate::gnmi::value::StoreValue;
 use crate::schema::Schema;
@@ -540,7 +542,7 @@ fn apply_object(
                         pointer: member_pointer.clone(),
                         message: error.message,
                     })?;
-                let path = join_path(schema, location.path, child, name);
+                let path = join_path(schema, location.path, child);
                 set_entry(
                     store,
                     outcome,
@@ -569,7 +571,7 @@ fn apply_object(
                         message: format!("container `{name}` takes an object"),
                     });
                 };
-                let child_path = join_path(schema, location.path, child, name);
+                let child_path = join_path(schema, location.path, child);
                 apply_object(
                     schema,
                     store,
@@ -593,12 +595,12 @@ fn apply_object(
                 let SetValue::Array(entries) = value else {
                     return Err(SetError {
                         class: "invalid_type",
-                        path: join_path(schema, location.path, child, name),
+                        path: join_path(schema, location.path, child),
                         pointer: member_pointer,
                         message: format!("list `{name}` takes an array of objects"),
                     });
                 };
-                let list_base = join_path(schema, location.path, child, name);
+                let list_base = join_path(schema, location.path, child);
                 for (index, entry) in entries.iter().enumerate() {
                     let entry_pointer = format!("{member_pointer}/{index}");
                     let SetValue::Object(children) = entry else {
@@ -671,15 +673,10 @@ fn apply_object(
     Ok(())
 }
 
-fn join_path(schema: &Schema, base: &str, node: u32, name: &str) -> String {
-    if base.is_empty() {
-        let origin = schema
-            .module(node)
-            .map_or("", |module| module.name.as_str());
-        format!("{origin}:/{name}")
-    } else {
-        format!("{base}/{name}")
-    }
+fn join_path(schema: &Schema, base: &str, node: u32) -> String {
+    let mut path = base.to_string();
+    append_node(&mut path, schema, node);
+    path
 }
 
 fn list_entry_path(
@@ -725,11 +722,7 @@ fn list_entry_path(
         });
     }
     for key in &values {
-        path.push('[');
-        path.push_str(&key.key);
-        path.push('=');
-        path.push_str(&crate::gnmi::path::escape_key_value(&key.value));
-        path.push(']');
+        append_key(&mut path, &key.key, &key.value);
     }
     Ok(Some((path, values)))
 }

@@ -599,6 +599,11 @@ fn sample_needs_an_explicit_interval_and_on_change_refuses_a_counter() {
     };
     let error = validate_request(&schema, &request, &counters).expect_err("counter");
     assert_eq!(error.class, "on_change_unsupported");
+    let mut bare = request;
+    bare.subscriptions[0].path =
+        parse_path("/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu").expect("bare path");
+    let error = validate_request(&schema, &bare, &counters).expect_err("bare counter");
+    assert_eq!(error.class, "on_change_unsupported");
 }
 
 #[test]
@@ -760,4 +765,55 @@ fn defaults_are_not_materialised_under_an_absent_list_entry() {
             .is_some_and(|notification| notification.updates.is_empty()),
         "a wildcard under an absent list entry must not fabricate defaults"
     );
+}
+
+#[test]
+fn an_unambiguous_bare_path_addresses_the_imported_entry() {
+    let schema = sonic_schema();
+    let before = store();
+    let path = "/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    let qualified = format!("sonic-port:{path}");
+    let bare = parse_path(path).expect("bare path");
+    let read = |store: &Datastore| {
+        get(
+            &schema,
+            store,
+            &Datastore::new(),
+            &[bare.clone(), parse_path(&qualified).expect("qualified")],
+            ReadType::All,
+            0,
+        )
+        .expect("get")
+    };
+    let notifications = read(&before);
+    assert_eq!(notifications[0], notifications[1]);
+    let (written, _) = apply(
+        &schema,
+        &before,
+        &SetRequest {
+            update: vec![SetUpdate {
+                path: bare.clone(),
+                value: SetValue::String("9000".into()),
+            }],
+            ..SetRequest::default()
+        },
+    )
+    .expect("update");
+    assert_eq!(
+        written.get(&qualified).expect("mtu").value.scalar(),
+        Some("9000")
+    );
+    let (deleted, outcome) = apply(
+        &schema,
+        &written,
+        &SetRequest {
+            delete: vec![bare.clone()],
+            ..SetRequest::default()
+        },
+    )
+    .expect("delete");
+    assert_eq!(outcome.changes.len(), 1);
+    assert!(deleted.get(&qualified).is_none());
+    let defaults = read(&deleted);
+    assert_eq!(defaults[0], defaults[1]);
 }

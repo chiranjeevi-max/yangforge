@@ -7,8 +7,8 @@
 
 use crate::binding::BindingSet;
 use crate::gnmi::path::{
-    GnmiPath, KeyValue, PathError, ResolveError, ResolvedElem, ResolvedPath, parse_path,
-    pointer_of, resolve,
+    GnmiPath, PathError, ResolveError, ResolvedElem, ResolvedPath, append_key, append_node,
+    parse_path, pointer_of, resolve,
 };
 use crate::gnmi::value::{Rendered, StoreValue, render_scalar, render_store_value};
 use crate::instance::tree::Instance;
@@ -186,24 +186,25 @@ pub fn from_instance(
             continue;
         }
         let key_nodes = schema.key_ids(list);
-        for row in table.rows.values() {
-            let mut keys = Vec::new();
-            for (index, leaf) in binding.key.leaves.iter().enumerate() {
-                let value = row.normalized.get(leaf).cloned().unwrap_or_default();
-                if key_nodes.get(index).is_none() {
-                    return Err(StoreError::MissingLeaf(leaf.clone()));
-                }
-                keys.push(KeyValue {
-                    key: leaf.clone(),
-                    value,
-                });
+        let base = list_path(schema, list)?;
+        for name in &binding.key.leaves {
+            if !key_nodes
+                .iter()
+                .any(|id| schema.name(*id) == Some(name.as_str()))
+            {
+                return Err(StoreError::MissingLeaf(name.clone()));
             }
-            let list_path = resolved_to_path(schema, list, &keys)?;
-            for (index, node) in key_nodes.iter().enumerate() {
-                let Some(leaf) = binding.key.leaves.get(index) else {
-                    continue;
-                };
-                let Some(value) = row.normalized.get(leaf) else {
+        }
+        for row in table.rows.values() {
+            let mut list_path = base.clone();
+            for &node in &key_nodes {
+                let name = schema.name(node).unwrap_or("");
+                let value = row.normalized.get(name).map_or("", String::as_str);
+                append_key(&mut list_path, name, value);
+            }
+            for node in &key_nodes {
+                let Some(value) = schema.name(*node).and_then(|name| row.normalized.get(name))
+                else {
                     continue;
                 };
                 let child = child_path(schema, &list_path, list, *node)?;
@@ -242,7 +243,7 @@ pub fn from_instance(
     Ok(store)
 }
 
-fn resolved_to_path(schema: &Schema, node: u32, keys: &[KeyValue]) -> Result<String, StoreError> {
+fn list_path(schema: &Schema, node: u32) -> Result<String, StoreError> {
     let mut chain = Vec::new();
     let mut current = Some(node);
     let mut guard = 0u32;
@@ -265,34 +266,9 @@ fn resolved_to_path(schema: &Schema, node: u32, keys: &[KeyValue]) -> Result<Str
     }
     chain.reverse();
     let mut out = String::new();
-    if let Some(root) = chain.first()
-        && let Some(module) = schema.module(*root)
-    {
-        out.push_str(&module.name);
-        out.push(':');
-    }
     for id in chain {
-        let name = schema.name(id).unwrap_or("");
-        let may_skip = matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case));
-        if may_skip {
-            continue;
-        }
-        out.push('/');
-        out.push_str(name);
-        if id == node {
-            let ordered = schema.key_ids(node);
-            for key in ordered {
-                let Some(key_name) = schema.name(key) else {
-                    continue;
-                };
-                if let Some(value) = keys.iter().find(|item| item.key == key_name) {
-                    out.push('[');
-                    out.push_str(key_name);
-                    out.push('=');
-                    out.push_str(&crate::gnmi::path::escape_key_value(&value.value));
-                    out.push(']');
-                }
-            }
+        if !matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
+            append_node(&mut out, schema, id);
         }
     }
     Ok(out)
@@ -332,21 +308,23 @@ fn child_path(schema: &Schema, parent: &str, list: u32, leaf: u32) -> Result<Str
         if matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
             continue;
         }
-        let name = schema.name(id).unwrap_or("");
-        out.push('/');
-        out.push_str(name);
+        append_node(&mut out, schema, id);
     }
     Ok(out)
 }
 
 /// The canonical instance path of a resolved path, using schema names.
 pub fn resolved_canonical(schema: &Schema, path: &ResolvedPath) -> String {
+    resolved_prefix(schema, path, path.elems.len())
+}
+
+fn resolved_prefix(schema: &Schema, path: &ResolvedPath, len: usize) -> String {
     let mut out = String::new();
     if let Some(origin) = &path.origin {
         out.push_str(origin);
         out.push(':');
     }
-    for elem in &path.elems {
+    for elem in path.elems.iter().take(len) {
         append_resolved_elem(&mut out, schema, elem);
     }
     out
@@ -359,14 +337,9 @@ pub(super) fn append_resolved_elem(out: &mut String, schema: &Schema, elem: &Res
     ) {
         return;
     }
-    out.push('/');
-    out.push_str(schema.name(elem.node).unwrap_or(""));
+    append_node(out, schema, elem.node);
     for key in &elem.keys {
-        out.push('[');
-        out.push_str(&key.key);
-        out.push('=');
-        out.push_str(&crate::gnmi::path::escape_key_value(&key.value));
-        out.push(']');
+        append_key(out, &key.key, &key.value);
     }
 }
 
@@ -648,30 +621,7 @@ fn list_entry_prefix(schema: &Schema, resolved: &ResolvedPath) -> Option<String>
     let index = resolved.elems.iter().rposition(|elem| {
         schema.kind(elem.node) == Some(NodeKind::List) && !elem.keys.is_empty()
     })?;
-    let mut out = String::new();
-    if let Some(origin) = &resolved.origin {
-        out.push_str(origin);
-        out.push(':');
-    }
-    for elem in resolved.elems.get(..=index)? {
-        if matches!(
-            schema.kind(elem.node),
-            Some(NodeKind::Choice | NodeKind::Case)
-        ) {
-            continue;
-        }
-        let name = schema.name(elem.node).unwrap_or("");
-        out.push('/');
-        out.push_str(name);
-        for key in &elem.keys {
-            out.push('[');
-            out.push_str(&key.key);
-            out.push('=');
-            out.push_str(&crate::gnmi::path::escape_key_value(&key.value));
-            out.push(']');
-        }
-    }
-    Some(out)
+    Some(resolved_prefix(schema, resolved, index + 1))
 }
 
 fn resolve_error(error: &ResolveError, pointer: &str) -> GetError {

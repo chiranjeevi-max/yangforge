@@ -106,3 +106,36 @@ fn an_operation_node_is_not_data() {
     let resolved = resolve(&schema, &path, true).expect("resolve");
     assert!(resolved.node().is_some());
 }
+
+#[test]
+fn only_a_unique_root_can_supply_the_origin() {
+    let modules = ["one", "two"].map(|name| LoadUnit {
+        filename: format!("{name}.yang"),
+        text: format!(
+            r#"module {name} {{
+            yang-version 1.1;
+            namespace "urn:{name}";
+            prefix {name};
+            container shared {{}}
+            list {name} {{
+                key "z a";
+                leaf z {{type string;}}
+                leaf a {{type string;}}
+            }}
+        }}"#
+        ),
+    });
+    let schema = compile(&modules, &CompileOptions::default())
+        .expect("schema")
+        .schema;
+    let ambiguous =
+        resolve(&schema, &parse_path("/shared").expect("path"), false).expect_err("two roots");
+    assert_eq!(ambiguous.class(), "ambiguous_node");
+    let path = parse_path("/one[a=x%5Dy][z=a%2Fb]").expect("path");
+    let resolved = resolve(&schema, &path, false).expect("unique root");
+    assert_eq!(
+        yangforge_core::gnmi::resolved_canonical(&schema, &resolved),
+        "one:/one[z=a%2Fb][a=x%5Dy]"
+    );
+    assert_eq!(path.canonical(), "/one[a=x%5Dy][z=a%2Fb]");
+}
