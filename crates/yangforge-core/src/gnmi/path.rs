@@ -76,7 +76,7 @@ pub struct ResolvedElem {
 /// A resolved instance path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedPath {
-    /// Origin, when present.
+    /// Module of the resolved root, or the requested origin for an empty path.
     pub origin: Option<String>,
     /// Resolved elements. Empty means the root.
     pub elems: Vec<ResolvedElem>,
@@ -441,6 +441,25 @@ pub fn escape_key_value(value: &str) -> String {
     out
 }
 
+pub(super) fn append_key(out: &mut String, name: &str, value: &str) {
+    out.push('[');
+    out.push_str(name);
+    out.push('=');
+    out.push_str(&escape_key_value(value));
+    out.push(']');
+}
+
+pub(super) fn append_node(out: &mut String, schema: &Schema, node: u32) {
+    if out.is_empty()
+        && let Some(module) = schema.module(node)
+    {
+        out.push_str(&module.name);
+        out.push(':');
+    }
+    out.push('/');
+    out.push_str(schema.name(node).unwrap_or(""));
+}
+
 impl GnmiPath {
     /// Renders the canonical form with keys sorted by name.
     pub fn canonical(&self) -> String {
@@ -461,11 +480,7 @@ impl GnmiPath {
             let mut keys: Vec<&KeyValue> = elem.keys.iter().collect();
             keys.sort_by(|left, right| left.key.cmp(&right.key));
             for key in keys {
-                out.push('[');
-                out.push_str(&key.key);
-                out.push('=');
-                out.push_str(&escape_key_value(&key.value));
-                out.push(']');
+                append_key(&mut out, &key.key, &key.value);
             }
         }
         out
@@ -529,6 +544,9 @@ pub fn resolve(
                 return Err(ResolveError::Ambiguous { origins });
             }
         };
+        if parent.is_none() && resolved.origin.is_none() {
+            resolved.origin = schema.module(node).map(|module| module.name.clone());
+        }
         if schema.kind(node).is_some_and(NodeKind::is_operation) {
             return Err(ResolveError::NotData {
                 name: elem.name.clone(),

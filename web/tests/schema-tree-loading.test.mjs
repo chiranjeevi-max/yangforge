@@ -41,14 +41,20 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const ROOTS = Array.from({ length: 6_001 }, (_, index) => row(`/m:r${String(index)}`, 2));
 const BRANCH = "/m:r0";
 
-function harness() {
+function harness(roots = ROOTS) {
   const store = createStore();
   const calls = [];
   const api = {
     schemaId: 1,
     getTree(query, signal) {
       if (query.parent === "/") {
-        return Promise.resolve(page(api.schemaId, "/", ROOTS));
+        const { offset = 0, limit } = query;
+        const nodes = roots.slice(offset, offset + limit);
+        return Promise.resolve({
+          ...page(api.schemaId, "/", nodes, offset + limit < roots.length),
+          offset,
+          total: roots.length,
+        });
       }
       const pending = deferred();
       calls.push({ query, signal, ...pending });
@@ -156,4 +162,85 @@ test("decimal64 ranges print in decimal, not as scaled integers", () => {
   assert.equal(intervals([{ min: 5e17, max: 5e17 }], 18), "0.5..0.5");
   assert.equal(intervals([{ min: -(2 ** 63), max: 2 ** 63 }], 2), "min..max");
   assert.equal(intervals([{ min: 0, max: 255 }]), "0..255");
+});
+
+test("the crawl includes every page of roots", async () => {
+  const roots = Array.from({ length: 501 }, (_, index) => row(`/m:n${index}`));
+  const h = harness(roots);
+  await readyTree(h);
+  assert.deepEqual(tree(h).roots, roots.map((node) => node.path));
+  assert.equal(tree(h).truncated, false);
+});
+
+test("a generation change during the initial crawl cannot publish a mixed tree", async () => {
+  const h = harness();
+  h.api.getTree = async ({ parent }) => parent === "/"
+    ? page(1, "/", [row(BRANCH, 1)])
+    : page(2, parent, [row(`${BRANCH}/new`)]);
+  h.actions.loadTree();
+  await tick();
+  assert.equal(h.store.getState().tree.status, "error");
+});
+
+test("roots beyond the crawl cap load on demand without repeating earlier pages", async () => {
+  const h = harness();
+  await readyTree(h);
+  assert.equal(tree(h).nodes.size, 6_000);
+  assert.ok(tree(h).unloaded.has("/"));
+  h.actions.loadChildren("/");
+  await tick();
+  assert.deepEqual(tree(h).roots, ROOTS.map((node) => node.path));
+  assert.ok(!tree(h).unloaded.has("/"));
+  assert.ok(tree(h).unloaded.has(ROOTS.at(-1).path));
+});
+
+test("the crawl defers a branch that would exceed the remaining budget", async () => {
+  const h = harness([row(BRANCH, 6_000)]);
+  await readyTree(h);
+  assert.ok(tree(h).unloaded.has(BRANCH));
+  assert.equal(tree(h).truncated, true);
+});
+
+test("an empty intermediate page leaves a branch retryable", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  h.calls[0].resolve(page(1, BRANCH, [], true));
+  await tick();
+  assert.ok(tree(h).unloaded.has(BRANCH));
+  assert.equal(h.calls.length, 1);
+});
+
+test("later root pages keep their space when earlier roots have children", async () => {
+  const roots = Array.from({ length: 501 }, (_, index) => row(`/m:r${index}`, index === 0 ? 5_500 : 0));
+  const h = harness(roots);
+  await readyTree(h);
+  assert.equal(tree(h).roots.length, 501);
+  assert.ok(tree(h).unloaded.has(BRANCH));
+});
+
+test("a generation change on More roots cancels old branches and allows a fresh crawl", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  const pending = h.calls[0];
+  h.actions.setSchemaFilter({ module: "old", kind: "leaf" });
+  h.store.dispatch({ type: "selection/node", path: BRANCH });
+  h.api.getSchema = async () => ({
+    kind: "ok", etag: "new", data: { schema_id: 2, modules: [{ name: "m" }] },
+  });
+  h.api.schemaId = 2;
+  h.actions.loadChildren("/");
+  await tick();
+  assert.equal(h.store.getState().tree.status, "error");
+  assert.ok(pending.signal.aborted);
+  const state = h.store.getState();
+  assert.equal(state.tree.error.code, "SCHEMA_CHANGED");
+  assert.equal(state.selection.nodePath, null);
+  assert.deepEqual(state.schemaFilter, { module: null, kind: "leaf" });
+  await readyTree(h);
+  pending.resolve(page(1, BRANCH, [row(`${BRANCH}/old`)]));
+  await tick();
+  assert.equal(tree(h).schemaId, 2);
+  assert.ok(!tree(h).children.has(BRANCH));
 });

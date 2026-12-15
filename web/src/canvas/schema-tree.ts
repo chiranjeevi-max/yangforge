@@ -168,6 +168,7 @@ function includedSet(
     const kindOk =
       filter.kind === null ||
       row.kind === filter.kind ||
+      source.unloaded.has(path) ||
       childIncluded;
     const include = moduleOk && kindOk;
     visiting.delete(path);

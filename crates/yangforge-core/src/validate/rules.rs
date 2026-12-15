@@ -4,7 +4,7 @@ use crate::binding::BindingSet;
 use crate::binding::manifest::{Binding, ConstraintSpec, FieldKind};
 use crate::binding::references::{BoundLists, reference_values};
 use crate::configdb::Projected;
-use crate::configdb::import::{ProjectionKind, row_field_pointer};
+use crate::configdb::import::ProjectionKind;
 use crate::error::Severity;
 use crate::instance::tree::Row;
 use crate::instance::value::FieldValue;
@@ -326,20 +326,15 @@ fn check_row_values<'a>(
         else {
             continue;
         };
-        let (values, array) = match value {
-            FieldValue::Scalar(value) => (std::slice::from_ref(value), false),
-            FieldValue::Array(values) => (values.as_slice(), true),
+        let values = match value {
+            FieldValue::Scalar(value) => std::slice::from_ref(value),
+            FieldValue::Array(values) => values.as_slice(),
         };
-        let base = row_field_pointer(row, field);
-        let span = row.field_spans.get(field).copied().unwrap_or(row.span);
+        let source = context.projected.field_source(row, field);
         let constraint = binding.constraints.get(field);
         let reference_covered = reference_covered(field);
         for (index, value) in values.iter().enumerate() {
-            let pointer = if array {
-                Cow::Owned(format!("{base}/{index}"))
-            } else {
-                Cow::Borrowed(base.as_str())
-            };
+            let (pointer, span) = source.at(index);
             check(ValueSite {
                 schema,
                 text,

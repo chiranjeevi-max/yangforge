@@ -167,10 +167,17 @@ impl BindingSet {
     /// Builds a set, refusing duplicate table names.
     pub fn new(bindings: Vec<Binding>) -> Result<Self, BindingError> {
         let mut map = BTreeMap::new();
-        for binding in bindings {
-            if let Some(existing) = map.insert(binding.table.clone(), binding.clone()) {
+        for mut binding in bindings {
+            // Count distinct targets while keeping the manifest order in diagnostics.
+            for reference in &mut binding.refs {
+                if reference.tables.len() > 1 {
+                    let mut seen = BTreeSet::new();
+                    reference.tables.retain(|table| seen.insert(table.clone()));
+                }
+            }
+            if let Some(existing) = map.insert(binding.table.clone(), binding) {
                 return Err(BindingError::new(
-                    &binding.table,
+                    &existing.table,
                     "",
                     format!("table is bound twice (first rank {})", existing.rank),
                 ));

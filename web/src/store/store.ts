@@ -280,10 +280,13 @@ export function initialise(seed: StoreSeed = {}): AppState {
   };
 }
 
-export function defaultExpanded(paths: Iterable<SchemaNodeRow>): ReadonlySet<string> {
+export function defaultExpanded(
+  paths: Iterable<SchemaNodeRow>,
+  unloaded?: ReadonlySet<string>,
+): ReadonlySet<string> {
   const expanded = new Set<string>();
   for (const node of paths) {
-    if (node.children === 0 || node.kind === "choice") {
+    if (node.children === 0 || node.kind === "choice" || unloaded?.has(node.path)) {
       continue;
     }
     const depth = node.path.split("/").length - 1;
@@ -348,7 +351,8 @@ function mergeChildren(
   if (done) {
     unloaded.delete(parent);
   }
-  return { ...tree, nodes, children, unloaded };
+  const roots = parent === "/" ? paths : tree.roots;
+  return { ...tree, nodes, children, roots, unloaded, truncated: unloaded.size > 0 };
 }
 
 export function reduce(state: AppState, action: Action): AppState {
@@ -369,8 +373,15 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, health: failed(action.error) };
     case "schema/loading":
       return { ...state, schema: { status: "loading" } };
-    case "schema/ready":
-      return { ...state, schema: { status: "ready", data: action.data } };
+    case "schema/ready": {
+      const filter = state.schemaFilter;
+      const moduleGone = filter.module !== null && !action.data.modules.some((m) => m.name === filter.module);
+      return {
+        ...state,
+        schema: { status: "ready", data: action.data },
+        schemaFilter: moduleGone ? { ...filter, module: null } : filter,
+      };
+    }
     case "schema/error":
       return { ...state, schema: failed(action.error) };
     case "features/draft":

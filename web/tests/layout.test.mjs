@@ -40,7 +40,7 @@ function tree() {
   children.set(root.path, [port.path]);
   children.set(port.path, [list.path]);
   children.set(list.path, [name.path, mtu.path]);
-  return { schemaId: 1, nodes, children, roots: [root.path], truncated: false };
+  return { schemaId: 1, nodes, children, roots: [root.path], unloaded: new Set(), truncated: false };
 }
 
 const measure = (text) => text.length * 6;
@@ -225,4 +225,17 @@ test("the selected node's ancestor connectors are stroked with edgeActive", () =
   };
   drawSchemaTree(ctx, 1200, 800, layout, { x: 0, y: 0, scale: 1 }, palette, listPath + "/mtu", null, chain, emptyStats());
   assert.equal(active, 3);
+});
+
+test("a kind filter keeps deferred branches reachable until their children are known", () => {
+  const data = tree();
+  const branch = "/port:sonic-port/PORT";
+  const expanded = new Set(data.roots);
+  const layout = (module, kind) => buildSchemaLayout(data, expanded, { module, kind }, measure);
+  data.children.delete(branch);
+  data.unloaded.add(branch);
+  assert.ok(layout(null, "leaf").byPath.has(branch));
+  assert.equal(layout("sonic-vlan", "leaf").visible, 0);
+  data.unloaded.clear();
+  assert.equal(layout(null, "leaf").visible, 0);
 });

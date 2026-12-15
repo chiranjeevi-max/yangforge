@@ -11,6 +11,20 @@ change the HTTP API.
 
 - `CONTRIBUTING.md`, `SECURITY.md`, and this changelog.
 
+### Fixed
+
+- Diff rejects references that match multiple distinct tables, even when
+  the referring row is unchanged. Repeating a table in a binding counts once.
+- A gNMI path with a unique root addresses the same entry with or without
+  its module name.
+- Existing subscriptions keep their original field types and exclude new
+  fields after a schema change.
+- Validation highlights the offending array member, including non-string
+  members rejected during import.
+- Schema loads roots beyond the first 500. Use **More roots** past the
+  initial 6,000-node limit. Kind filters keep unloaded branches available
+  for expansion. If the schema changes while loading, **Retry** loads the new tree.
+
 ## [0.1.0] - 2026-12-03
 
 First tagged version.
