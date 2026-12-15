@@ -3,9 +3,10 @@
 use crate::binding::{Binding, BindingSet, RefKind};
 use crate::instance::tree::{Instance, Row, Table};
 use crate::instance::value::FieldValue;
-use crate::json::{JsonDoc, JsonError, JsonKind, escape_token, join_pointer, parse};
+use crate::json::{JsonDoc, JsonError, JsonKind, JsonValue, escape_token, join_pointer, parse};
 use crate::limits::MAX_CONFIG_DB_ROWS;
 use crate::span::Span;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -385,8 +386,46 @@ pub fn field_pointer(table: &str, key: &str, field: &str) -> String {
     join_pointer(&[table.to_string(), key.to_string(), field.to_string()])
 }
 
-pub(crate) fn row_field_pointer(row: &Row, field: &str) -> String {
-    format!("{}/{}", row.pointer, escape_token(field))
+pub(crate) struct FieldSource<'a> {
+    pointer: String,
+    span: Span,
+    members: &'a [JsonValue],
+}
+
+impl Projected {
+    pub(crate) fn field_source(&self, row: &Row, field: &str) -> FieldSource<'_> {
+        let span = row.field_spans.get(field).copied().unwrap_or(row.span);
+        let members = match row.fields.get(field) {
+            Some(FieldValue::Array(_)) => self.array_at(span.offset).unwrap_or_default(),
+            _ => &[],
+        };
+        FieldSource {
+            pointer: format!("{}/{}", row.pointer, escape_token(field)),
+            span,
+            members,
+        }
+    }
+
+    // Object members are in source order. Follow the offset through table,
+    // row and field without copying every member span into the instance.
+    fn array_at(&self, offset: u32) -> Option<&[JsonValue]> {
+        let mut value = &self.doc.root;
+        while value.span.offset != offset {
+            let fields = value.as_object()?;
+            let end = fields.partition_point(|field| field.value.span.offset <= offset);
+            value = &fields.get(end.checked_sub(1)?)?.value;
+        }
+        value.as_array()
+    }
+}
+
+impl FieldSource<'_> {
+    pub(crate) fn at(&self, index: usize) -> (Cow<'_, str>, Span) {
+        match self.members.get(index) {
+            Some(item) => (Cow::Owned(format!("{}/{index}", self.pointer)), item.span),
+            None => (Cow::Borrowed(&self.pointer), self.span),
+        }
+    }
 }
 
 /// Whether a reference is an array.

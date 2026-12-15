@@ -5,7 +5,6 @@ use crate::binding::references::{
 };
 use crate::binding::{Binding, RefKind};
 use crate::configdb::Projected;
-use crate::configdb::import::row_field_pointer;
 use crate::instance::tree::{Instance, Row};
 use crate::schema::Schema;
 use crate::schema::path::{LeafrefScope, Leafrefs, ResolvedLeafref};
@@ -17,8 +16,7 @@ use std::hash::Hash;
 
 pub(super) struct ReferenceChecks<'a> {
     schema: &'a Schema,
-    instance: &'a Instance,
-    text: &'a str,
+    projected: &'a Projected,
     pub(super) lists: &'a BoundLists<'a>,
     targets: BTreeMap<(Option<&'a str>, u32), Option<BoundLeaf<'a>>>,
     text_values: BTreeMap<u32, TargetIndex<&'a str>>,
@@ -44,8 +42,7 @@ impl<'a> ReferenceChecks<'a> {
     ) -> Self {
         Self {
             schema,
-            instance: &projected.instance,
-            text: &projected.doc.text,
+            projected,
             lists,
             targets: BTreeMap::new(),
             text_values: BTreeMap::new(),
@@ -117,7 +114,9 @@ impl<'a> ReferenceChecks<'a> {
                     .typed_values
                     .entry(reference.target)
                     .or_insert_with(|| {
-                        index_target(self.instance, target, |candidate| parse(candidate).ok())
+                        index_target(&self.projected.instance, target, |candidate| {
+                            parse(candidate).ok()
+                        })
                     });
                 (index.values.contains(&value), index.omitted_default)
             }
@@ -131,18 +130,22 @@ impl<'a> ReferenceChecks<'a> {
             );
             (matched, target.omitted_default(row))
         } else if let Some(table) = target.global_row_key() {
-            let matched = self.instance.row(table, value).is_some_and(|row| {
-                target
-                    .values(row)
-                    .iter()
-                    .any(|candidate| candidate == value)
-            });
+            let matched = self
+                .projected
+                .instance
+                .row(table, value)
+                .is_some_and(|row| {
+                    target
+                        .values(row)
+                        .iter()
+                        .any(|candidate| candidate == value)
+                });
             (matched, false)
         } else {
             let index = self
                 .text_values
                 .entry(reference.target)
-                .or_insert_with(|| index_target(self.instance, target, Some));
+                .or_insert_with(|| index_target(&self.projected.instance, target, Some));
             (index.values.contains(value), index.omitted_default)
         };
         match (matches, omitted_default) {
@@ -187,11 +190,12 @@ impl<'a> ReferenceChecks<'a> {
                                 .iter()
                                 .any(|item| item.kind == UnsupportedKind::Leafref)
                     });
+            let mut source = None;
             for (index, value) in values.values().iter().enumerate() {
                 let matches = reference
                     .tables
                     .iter()
-                    .filter(|table| self.instance.row(table, value).is_some())
+                    .filter(|table| self.projected.instance.row(table, value).is_some())
                     .count();
                 let (class, message) = match matches {
                     0 => (
@@ -211,11 +215,13 @@ impl<'a> ReferenceChecks<'a> {
                         format!("`{value}` matches rows in more than one target table"),
                     ),
                 };
-                let pointer = match values {
-                    ReferenceValues::Key(_) => row.pointer.clone(),
-                    ReferenceValues::Scalar(_) => row_field_pointer(row, leaf),
-                    ReferenceValues::Members(_) => {
-                        format!("{}/{index}", row_field_pointer(row, leaf))
+                let (pointer, span) = match values {
+                    ReferenceValues::Key(_) => (row.pointer.clone(), row.span),
+                    ReferenceValues::Scalar(_) | ReferenceValues::Members(_) => {
+                        let source =
+                            source.get_or_insert_with(|| self.projected.field_source(row, leaf));
+                        let (pointer, span) = source.at(index);
+                        (pointer.into_owned(), span)
                     }
                 };
                 findings.push(
@@ -231,7 +237,7 @@ impl<'a> ReferenceChecks<'a> {
                         module: list
                             .and_then(|list| self.schema.module(list))
                             .map(|module| module.name.clone()),
-                        span: row.field_spans.get(leaf).copied().unwrap_or(row.span),
+                        span,
                         message,
                         source: Some(if union_leafref {
                             ConstraintSource::Yang
@@ -239,7 +245,7 @@ impl<'a> ReferenceChecks<'a> {
                             ConstraintSource::Binding
                         }),
                     }
-                    .build(self.text),
+                    .build(&self.projected.doc.text),
                 );
             }
         }

@@ -470,3 +470,60 @@ module projection {{
         vec![(FindingClass::BrokenLeafref, "/SOURCE/s/ref-511")]
     );
 }
+
+#[test]
+fn member_findings_locate_each_submitted_value() {
+    let mut source = binding(
+        "SOURCES",
+        "sources",
+        &["scope", "name"],
+        &[("ports/~", "members")],
+    );
+    source.refs.push(RefSpec {
+        leaf: "ports/~".into(),
+        tables: vec!["PARENTS".into()],
+        kind: RefKind::Member,
+    });
+    let report = report(
+        vec![binding("PARENTS", "parents", &["name"], &[]), source],
+        br#"{
+  "SOURCES": {
+    "s|t": {"ports/~": [
+      "Ethernet404",
+      "Ethernet405"
+    ]}
+  }
+}"#,
+    );
+    let locations = report
+        .findings()
+        .iter()
+        .map(|f| (f.pointer.as_str(), f.line, f.column, f.excerpt.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        locations,
+        [
+            ("/SOURCES/s|t/ports~1~0/0", 4, 7, r#""Ethernet404""#),
+            ("/SOURCES/s|t/ports~1~0/1", 5, 7, r#""Ethernet405""#)
+        ]
+    );
+}
+
+#[test]
+fn a_leaf_list_type_error_locates_the_invalid_member() {
+    let report = report(
+        vec![binding(
+            "PARENTS",
+            "parents",
+            &["name"],
+            &[("rates", "rates")],
+        )],
+        br#"{"PARENTS":{"r":{"rates":["1.20",
+  "bad"]}}}"#,
+    );
+    assert_eq!(report.findings().len(), 1);
+    let finding = report.findings().first().expect("type error");
+    assert_eq!(finding.pointer, "/PARENTS/r/rates/1");
+    assert_eq!((finding.line, finding.column), (2, 3));
+    assert_eq!(finding.excerpt, r#""bad""#);
+}
