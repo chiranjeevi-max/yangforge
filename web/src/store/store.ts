@@ -280,10 +280,13 @@ export function initialise(seed: StoreSeed = {}): AppState {
   };
 }
 
-export function defaultExpanded(paths: Iterable<SchemaNodeRow>): ReadonlySet<string> {
+export function defaultExpanded(
+  paths: Iterable<SchemaNodeRow>,
+  unloaded?: ReadonlySet<string>,
+): ReadonlySet<string> {
   const expanded = new Set<string>();
   for (const node of paths) {
-    if (node.children === 0 || node.kind === "choice") {
+    if (node.children === 0 || node.kind === "choice" || unloaded?.has(node.path)) {
       continue;
     }
     const depth = node.path.split("/").length - 1;
@@ -348,7 +351,8 @@ function mergeChildren(
   if (done) {
     unloaded.delete(parent);
   }
-  return { ...tree, nodes, children, unloaded };
+  const roots = parent === "/" ? paths : tree.roots;
+  return { ...tree, nodes, children, roots, unloaded, truncated: unloaded.size > 0 };
 }
 
 export function reduce(state: AppState, action: Action): AppState {

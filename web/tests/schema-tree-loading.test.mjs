@@ -48,7 +48,9 @@ function harness() {
     schemaId: 1,
     getTree(query, signal) {
       if (query.parent === "/") {
-        return Promise.resolve(page(api.schemaId, "/", ROOTS));
+        const { offset = 0, limit } = query;
+        const nodes = ROOTS.slice(offset, offset + limit);
+        return Promise.resolve({ ...page(api.schemaId, "/", nodes, offset + limit < ROOTS.length), offset, total: ROOTS.length });
       }
       const pending = deferred();
       calls.push({ query, signal, ...pending });
@@ -156,4 +158,62 @@ test("decimal64 ranges print in decimal, not as scaled integers", () => {
   assert.equal(intervals([{ min: 5e17, max: 5e17 }], 18), "0.5..0.5");
   assert.equal(intervals([{ min: -(2 ** 63), max: 2 ** 63 }], 2), "min..max");
   assert.equal(intervals([{ min: 0, max: 255 }]), "0..255");
+});
+
+test("the crawl includes every page of roots", async () => {
+  const h = harness();
+  const roots = Array.from({ length: 501 }, (_, index) => row(`/m:n${index}`));
+  const offsets = [];
+  h.api.getTree = async ({ parent, offset = 0, limit }) => {
+    offsets.push(offset);
+    const nodes = roots.slice(offset, offset + limit);
+    return { ...page(1, parent, nodes, offset + limit < roots.length), offset, total: roots.length };
+  };
+  await readyTree(h);
+  assert.deepEqual(offsets, [0, 500]);
+  assert.deepEqual(tree(h).roots, roots.map((node) => node.path));
+  assert.equal(tree(h).truncated, false);
+});
+
+test("a generation change during the initial crawl cannot publish a mixed tree", async () => {
+  const h = harness();
+  h.api.getTree = async ({ parent }) => parent === "/"
+    ? page(1, "/", [row(BRANCH, 1)])
+    : page(2, parent, [row(`${BRANCH}/new`)]);
+  h.actions.loadTree();
+  await tick();
+  assert.equal(h.store.getState().tree.status, "error");
+});
+
+test("roots beyond the crawl cap load on demand without repeating earlier pages", async () => {
+  const h = harness();
+  await readyTree(h);
+  assert.equal(tree(h).nodes.size, 6_000);
+  assert.ok(tree(h).unloaded.has("/"));
+  h.actions.loadChildren("/");
+  await tick();
+  assert.deepEqual(tree(h).roots, ROOTS.map((node) => node.path));
+  assert.ok(!tree(h).unloaded.has("/"));
+  assert.ok(tree(h).unloaded.has(ROOTS.at(-1).path));
+});
+
+test("the crawl defers a branch that would exceed the remaining budget", async () => {
+  const h = harness();
+  h.api.getTree = async ({ parent }) => {
+    assert.equal(parent, "/");
+    return page(1, "/", [row(BRANCH, 6_000)]);
+  };
+  await readyTree(h);
+  assert.ok(tree(h).unloaded.has(BRANCH));
+  assert.equal(tree(h).truncated, true);
+});
+
+test("an empty intermediate page leaves a branch retryable", async () => {
+  const h = harness();
+  await readyTree(h);
+  h.actions.loadChildren(BRANCH);
+  h.calls[0].resolve(page(1, BRANCH, [], true));
+  await tick();
+  assert.ok(tree(h).unloaded.has(BRANCH));
+  assert.equal(h.calls.length, 1);
 });

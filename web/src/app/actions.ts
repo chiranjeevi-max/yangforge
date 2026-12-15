@@ -13,7 +13,6 @@ import type {
   GetDataType,
   GetResponse,
   PlanEdge,
-  SchemaNodeRow,
   SetOp,
   SetResponse,
   StreamClose,
@@ -25,6 +24,7 @@ import type { Foley } from "../audio/foley";
 import type { ToastHost } from "../ui/toast";
 import { plural } from "../util/fmt.ts";
 import { STORAGE_KEYS, writeStored } from "../util/storage.ts";
+import { crawlTree, readTreePages } from "./schema-tree.ts";
 import type { Route } from "./router";
 import {
   defaultExpanded,
@@ -36,7 +36,6 @@ import {
   type DiffPair,
   type InlinePair,
   type SchemaFilter,
-  type SchemaTreeData,
   type Store,
   type TelemetryDraft,
   type ValidateFilter,
@@ -69,8 +68,6 @@ export const DIFF_FIXTURES: readonly string[] = [
   "diff/delete-ref-after.json",
 ];
 
-const MAX_TREE_NODES = 6_000;
-const CRAWL_CONCURRENCY = 6;
 export const FINDINGS_PAGE = 100;
 
 export interface ActionDeps {
@@ -316,82 +313,23 @@ export function createActions(deps: ActionDeps): AppActions {
     treeAbort = controller;
     dispatch({ type: "tree/loading" });
     try {
-      const rootsPage = await api.getTree({ parent: "/", limit: 500 }, controller.signal);
-      const nodes = new Map<string, SchemaNodeRow>();
-      const children = new Map<string, readonly string[]>();
-      const roots: string[] = [];
-      const queue: string[] = [];
-      const unloaded = new Set<string>();
-      const addNodes = (parent: string, rows: readonly SchemaNodeRow[]): void => {
-        const existing = children.get(parent) ?? [];
-        const paths: string[] = [...existing];
-        for (const row of rows) {
-          nodes.set(row.path, row);
-          paths.push(row.path);
-          if (row.children > 0) {
-            queue.push(row.path);
-          }
-        }
-        children.set(parent, paths);
-      };
-      addNodes("/", rootsPage.nodes);
-      for (const row of rootsPage.nodes) {
-        roots.push(row.path);
-      }
-      let truncated = false;
-      const fetchAll = async (parent: string): Promise<void> => {
-        let offset = 0;
-        for (;;) {
-          const page = await api.getTree(
-            { parent, offset, limit: 500 },
-            controller.signal,
-          );
-          addNodes(page.parent, page.nodes);
-          if (!page.truncated) {
-            return;
-          }
-          offset += page.nodes.length;
-          if (page.nodes.length === 0) {
-            truncated = true;
-            return;
-          }
-        }
-      };
-      while (queue.length > 0) {
-        if (nodes.size >= MAX_TREE_NODES) {
-          // Past the crawl cap a branch keeps its count and loads on expand.
-          truncated = true;
-          for (const parent of queue) {
-            unloaded.add(parent);
-          }
-          break;
-        }
-        const batch = queue.splice(0, CRAWL_CONCURRENCY);
-        await Promise.all(batch.map((parent) => fetchAll(parent)));
-      }
+      const data = await crawlTree(api, controller.signal);
       if (controller.signal.aborted) {
         return;
       }
-      const data: SchemaTreeData = {
-        schemaId: rootsPage.schema_id,
-        nodes,
-        children,
-        roots,
-        truncated,
-        unloaded,
-      };
       dispatch({
         type: "tree/ready",
         data,
-        expanded: defaultExpanded(nodes.values()),
+        expanded: defaultExpanded(data.nodes.values(), data.unloaded),
       });
       if (pendingFocus !== null) {
         applyFocus(pendingFocus);
       }
     } catch (error) {
-      if (isAborted(error)) {
+      if (controller.signal.aborted || isAborted(error)) {
         return;
       }
+      controller.abort();
       dispatch({ type: "tree/error", error: errorView(error) });
     }
   };
@@ -581,21 +519,12 @@ export function createActions(deps: ActionDeps): AppActions {
     const schemaId = state.tree.data.schemaId;
     childLoads.set(parent, signal);
     try {
-      let offset = 0;
-      for (;;) {
-        const page = await api.getTree({ parent, offset, limit: 500 }, signal);
-        if (signal.aborted || page.schema_id !== schemaId) {
-          return;
-        }
-        const done = !page.truncated || page.nodes.length === 0;
-        dispatch({ type: "tree/children", schemaId, parent, rows: page.nodes, done });
-        if (done) {
-          break;
-        }
-        offset += page.nodes.length;
-      }
+      const offset = parent === "/" ? state.tree.data.roots.length : 0;
+      await readTreePages(api, signal, { parent, schemaId, offset }, (page) => {
+        dispatch({ type: "tree/children", schemaId, parent, rows: page.nodes, done: !page.truncated });
+      });
     } catch (error) {
-      if (isAborted(error)) {
+      if (signal.aborted || isAborted(error)) {
         return;
       }
       note(`could not load ${parent}: ${errorView(error).message}`, "error");

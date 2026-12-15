@@ -184,7 +184,10 @@ export function createSchemaView(ctx: ViewContext): View {
   expandAll.append(icon("unfold", 14));
   const collapseAll = el("button", { class: "btn btn-icon", type: "button", ariaLabel: "Collapse all nodes", title: "Collapse all" });
   collapseAll.append(icon("fold", 14));
-  bulk.append(expandAll, collapseAll);
+  const moreRoots = el("button", { class: "btn btn-link", type: "button", text: "More roots" });
+  moreRoots.addEventListener("click", () => actions.loadChildren("/"));
+  moreRoots.hidden = true;
+  bulk.append(moreRoots, expandAll, collapseAll);
   subhead.append(treeCount, bulk);
 
   const mirror = el("div", {
@@ -320,9 +323,11 @@ export function createSchemaView(ctx: ViewContext): View {
       camera.setView(16, 12, 1);
     }
     const scope = state.schemaFilter.module ?? "All modules";
-    treeCount.textContent = `${scope} · ${formatCount(layout.totalIncluded)} nodes${state.tree.data.truncated ? " · crawl capped" : ""}`;
+    moreRoots.hidden = !state.tree.data.unloaded.has("/");
+    const capped = state.tree.data.truncated && moreRoots.hidden;
+    treeCount.textContent = `${scope} · ${formatCount(layout.totalIncluded)} nodes${capped ? " · crawl capped" : ""}`;
     treeCount.title = state.tree.data.truncated
-      ? "The crawl stopped at 6,000 nodes; deeper branches load when expanded."
+      ? "The initial tree is limited to 6,000 nodes. Expand a branch to load its children."
       : "";
     renderedStart = -1;
     renderMirror(true);
