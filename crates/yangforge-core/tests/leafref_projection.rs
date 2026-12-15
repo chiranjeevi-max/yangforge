@@ -510,20 +510,25 @@ fn member_findings_locate_each_submitted_value() {
 }
 
 #[test]
-fn a_leaf_list_type_error_locates_the_invalid_member() {
-    let report = report(
-        vec![binding(
-            "PARENTS",
-            "parents",
-            &["name"],
-            &[("rates", "rates")],
-        )],
-        br#"{"PARENTS":{"r":{"rates":["1.20",
-  "bad"]}}}"#,
-    );
-    assert_eq!(report.findings().len(), 1);
-    let finding = report.findings().first().expect("type error");
-    assert_eq!(finding.pointer, "/PARENTS/r/rates/1");
-    assert_eq!((finding.line, finding.column), (2, 3));
-    assert_eq!(finding.excerpt, r#""bad""#);
+fn list_type_errors_locate_the_invalid_member_before_and_after_projection() {
+    for invalid in [r#""bad""#, "42"] {
+        let input = format!(
+            r#"{{"PARENTS":{{"r":{{"rates":["1.20",
+  {invalid}]}}}}}}"#
+        );
+        let report = report(
+            vec![binding(
+                "PARENTS",
+                "parents",
+                &["name"],
+                &[("rates", "rates")],
+            )],
+            input.as_bytes(),
+        );
+        assert_eq!(report.findings().len(), 1);
+        let finding = report.findings().first().expect("type error");
+        assert_eq!(finding.pointer, "/PARENTS/r/rates/1");
+        assert_eq!((finding.line, finding.column), (2, 3));
+        assert_eq!(finding.excerpt, invalid);
+    }
 }

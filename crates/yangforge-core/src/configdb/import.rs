@@ -216,34 +216,27 @@ pub fn project(
             };
             let mut projected_fields = BTreeMap::new();
             let mut field_spans = BTreeMap::new();
-            for field in fields {
+            'fields: for field in fields {
                 let field_pointer =
                     format!("{row_pointer}/{}", crate::json::escape_token(&field.name));
                 let value = match &field.value.kind {
                     JsonKind::String(text) => FieldValue::Scalar(text.clone()),
                     JsonKind::Array(items) => {
                         let mut values = Vec::new();
-                        let mut valid = true;
-                        for item in items {
-                            match item.as_str() {
-                                Some(text) => values.push(text.to_string()),
-                                None => {
-                                    valid = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if !valid {
-                            issues.push(ProjectionIssue {
-                                kind: ProjectionKind::InvalidType,
-                                table: member.name.clone(),
-                                key: key_text.clone(),
-                                field: Some(field.name.clone()),
-                                pointer: field_pointer,
-                                span: field.value.span,
-                                message: "array elements must be strings".to_string(),
-                            });
-                            continue;
+                        for (index, item) in items.iter().enumerate() {
+                            let Some(text) = item.as_str() else {
+                                issues.push(ProjectionIssue {
+                                    kind: ProjectionKind::InvalidType,
+                                    table: member.name.clone(),
+                                    key: key_text.clone(),
+                                    field: Some(field.name.clone()),
+                                    pointer: format!("{field_pointer}/{index}"),
+                                    span: item.span,
+                                    message: "array elements must be strings".to_string(),
+                                });
+                                continue 'fields;
+                            };
+                            values.push(text.to_string());
                         }
                         FieldValue::Array(values)
                     }
