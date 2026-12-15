@@ -772,3 +772,70 @@ fn a_missing_subscription_answers_404() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     });
 }
+
+#[tokio::test]
+async fn samples_use_the_pinned_schema_after_nodes_are_renumbered() {
+    let test = test_app();
+    let path = "probe:/ports/mtu";
+    let module = |fields: &str| {
+        json!({"modules":[{"name":"probe.yang","source":format!(
+            r#"module probe {{ yang-version 1.1; namespace "urn:probe"; prefix p; container ports {{ {fields} }} }}"#
+        )}]})
+    };
+    let mut ids = Vec::new();
+    for (fields, value) in [
+        ("leaf mtu { type uint32; }", "9100"),
+        (
+            "leaf alias { type string; } leaf mtu { type string; }",
+            "9000",
+        ),
+    ] {
+        let (status, body) = post(&test.app, "/api/schema/compile", module(fields)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = post(
+            &test.app,
+            "/api/gnmi/set",
+            json!({"update":[{"path":path,"value":value}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let paths = if ids.is_empty() {
+            vec![path, "probe:/ports"]
+        } else {
+            vec![path]
+        };
+        for watched in paths {
+            let (status, body) = subscribe(
+                &test.app,
+                json!({"subscription": [{
+                    "path": watched, "mode": "SAMPLE", "sample_interval": "100ms"
+                }]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            ids.push(body["subscription"].as_str().expect("id").to_owned());
+        }
+    }
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({
+            "update": [{"path":"probe:/ports/alias", "value":"uplink"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = post(&test.app, "/api/gnmi/clock", json!({"advance_ms":100})).await;
+    assert_eq!(status, StatusCode::OK);
+    for (id, expected) in ids.iter().zip([json!(9000), json!(9000), json!("9000")]) {
+        let events = collect_events(events_request(&test.app, id, None).await, 2).await;
+        let data = events
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .nth(1)
+            .expect("sample");
+        let event: Value = serde_json::from_str(data).expect("event");
+        assert_eq!(event["path"], path, "{events}");
+        assert_eq!(event["value"], expected, "{events}");
+    }
+}

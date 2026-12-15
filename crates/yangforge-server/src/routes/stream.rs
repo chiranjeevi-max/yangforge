@@ -2,7 +2,9 @@
 
 use crate::error::ApiError;
 use crate::json_body::JsonBody;
-use crate::state::{AppState, STREAM_EVENTS_PER_SECOND, StreamClose, Subscription};
+use crate::state::{
+    AppState, Generation, LiveSnapshot, STREAM_EVENTS_PER_SECOND, StreamClose, Subscription,
+};
 use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -15,10 +17,10 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use yangforge_core::gnmi::store::Datastore;
+use yangforge_core::gnmi::store::subscription_updates;
 use yangforge_core::gnmi::{
-    Change, Encoding, Event, GnmiPath, Mode, PathSubscription, ReadType, Rendered,
-    SubscribeRequest, Telemetry, ValidatedPath, get, parse_path, validate_request,
+    Change, Encoding, Event, GnmiPath, Mode, PathSubscription, Rendered, SubscribeRequest,
+    Telemetry, ValidatedPath, parse_path, validate_request,
 };
 
 /// The per-subscription ring.
@@ -109,14 +111,18 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         })?;
     let now = state.now_ns();
     for path in &validated.paths {
-        let bytes = current_bytes(
-            &snapshot.generation.compiled.schema,
-            &snapshot.datastore,
-            &snapshot.state_store,
+        let bytes = current_events(
+            &snapshot.generation,
+            &snapshot,
             &state.inner.telemetry,
             now,
             path,
-        );
+        )
+        .into_iter()
+        .filter_map(|(_, values)| values)
+        .flatten()
+        .map(|value| value.display().len())
+        .sum::<usize>();
         if bytes > VALUE_LIMIT {
             return Err(ApiError::limit(format!(
                 "subscription_too_large: {} bytes exceed {VALUE_LIMIT}",
@@ -157,8 +163,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         for path in &validated.paths {
             let events = current_events(
                 &snapshot.generation,
-                &snapshot.datastore,
-                &snapshot.state_store,
+                &snapshot,
                 &state.inner.telemetry,
                 now,
                 path,
@@ -343,44 +348,9 @@ fn telemetry_ordinal(now_ns: u64) -> u64 {
     now_ns.saturating_sub(yangforge_core::gnmi::START_NS) / yangforge_core::gnmi::TICK_NS
 }
 
-fn current_bytes(
-    schema: &yangforge_core::Schema,
-    datastore: &Datastore,
-    state_store: &Datastore,
-    telemetry: &BTreeMap<String, Telemetry>,
-    now: u64,
-    path: &ValidatedPath,
-) -> usize {
-    if let Some(point) = telemetry.get(&path.canonical) {
-        return point.sample(telemetry_ordinal(now)).to_string().len();
-    }
-    let Ok(notifications) = get(
-        schema,
-        datastore,
-        state_store,
-        std::slice::from_ref(&parsed_path(path)),
-        ReadType::All,
-        now,
-    ) else {
-        return 0;
-    };
-    notifications
-        .iter()
-        .flat_map(|notification| notification.updates.iter())
-        .map(|update| {
-            update
-                .values
-                .iter()
-                .map(|value| value.display().len())
-                .sum::<usize>()
-        })
-        .sum()
-}
-
 fn current_events(
-    generation: &crate::state::Generation,
-    datastore: &Datastore,
-    state_store: &Datastore,
+    generation: &Generation,
+    snapshot: &LiveSnapshot,
     telemetry: &BTreeMap<String, Telemetry>,
     now: u64,
     path: &ValidatedPath,
@@ -395,37 +365,20 @@ fn current_events(
         };
         return vec![(path.canonical.clone(), Some(vec![rendered]))];
     }
-    let parsed = parsed_path(path);
-    match get(
+    let updates = subscription_updates(
         schema,
-        datastore,
-        state_store,
-        std::slice::from_ref(&parsed),
-        ReadType::All,
-        now,
-    ) {
-        Ok(notifications) => {
-            let mut out = Vec::new();
-            for notification in notifications {
-                for update in notification.updates {
-                    out.push((update.path, Some(update.values)));
-                }
-            }
-            if out.is_empty() {
-                out.push((path.canonical.clone(), None));
-            }
-            out
-        }
-        Err(_) => vec![(path.canonical.clone(), None)],
+        &snapshot.generation.compiled.schema,
+        &snapshot.datastore,
+        &snapshot.state_store,
+        path,
+    );
+    if updates.is_empty() {
+        return vec![(path.canonical.clone(), None)];
     }
-}
-
-fn parsed_path(path: &ValidatedPath) -> GnmiPath {
-    // The canonical instance path is not the request path, but the validated
-    // request keeps the resolved schema nodes. Reconstructing a request path
-    // from the canonical form is exact because every key is present and keys
-    // render in canonical order.
-    parse_path(&path.canonical).unwrap_or_default()
+    updates
+        .into_iter()
+        .map(|update| (update.path, Some(update.values)))
+        .collect()
 }
 
 struct Emit {
@@ -534,14 +487,7 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
             if path.mode != Mode::OnChange {
                 continue;
             }
-            let events = current_events(
-                &generation,
-                &snapshot.datastore,
-                &snapshot.state_store,
-                &state.inner.telemetry,
-                now,
-                &path,
-            );
+            let events = current_events(&generation, &snapshot, &state.inner.telemetry, now, &path);
             let mut seen = BTreeSet::new();
             for (event_path, values) in events {
                 seen.insert(event_path.clone());
@@ -697,8 +643,7 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                         );
                         let events = current_events(
                             &generation,
-                            &snapshot.datastore,
-                            &snapshot.state_store,
+                            &snapshot,
                             &state.inner.telemetry,
                             sample_now,
                             &path,
@@ -757,14 +702,8 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                     if since < heartbeat {
                         continue;
                     }
-                    let events = current_events(
-                        &generation,
-                        &snapshot.datastore,
-                        &snapshot.state_store,
-                        &state.inner.telemetry,
-                        now,
-                        &path,
-                    );
+                    let events =
+                        current_events(&generation, &snapshot, &state.inner.telemetry, now, &path);
                     for (event_path, values) in events {
                         sub.last_values
                             .insert(event_path.clone(), values.clone().unwrap_or_default());

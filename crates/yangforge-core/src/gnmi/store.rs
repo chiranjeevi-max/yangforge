@@ -92,19 +92,18 @@ impl Datastore {
 
     /// Entries matching a prefix, sorted by path.
     pub fn matching(&self, prefix: &str) -> Vec<(&String, &Entry)> {
-        // The store is ordered by path, so every key that starts with `prefix`
-        // is contiguous; the range avoids scanning unrelated entries while the
-        // prefix check still rejects a sibling such as `.../PORT_LIST2`.
-        let mut matches = Vec::new();
-        for (key, entry) in self.entries.range(prefix.to_string()..) {
-            if !key.starts_with(prefix) {
-                break;
-            }
-            if key_matches_prefix(key, prefix) {
-                matches.push((key, entry));
-            }
-        }
-        matches
+        self.matching_entries(prefix).collect()
+    }
+
+    fn matching_entries<'a>(
+        &'a self,
+        prefix: &str,
+    ) -> impl Iterator<Item = (&'a String, &'a Entry)> {
+        // A sibling such as PORT_LIST2 can share the byte prefix.
+        self.entries
+            .range(prefix.to_string()..)
+            .take_while(move |(key, _)| key.starts_with(prefix))
+            .filter(move |(key, _)| key_matches_prefix(key, prefix))
     }
 
     /// Re-resolves stored node ids against a new schema generation.
@@ -112,28 +111,19 @@ impl Datastore {
     /// An entry whose path no longer resolves is dropped rather than rendered
     /// against a stale node id.
     pub fn rebase(&mut self, schema: &Schema) {
-        let mut rebuilt = BTreeMap::new();
-        for (key, entry) in &self.entries {
-            let Ok(path) = parse_path(key) else {
-                continue;
+        self.entries.retain(|key, entry| {
+            let Some(node) = stored_node(schema, key) else {
+                return false;
             };
-            let Ok(resolved) = resolve(schema, &path, false) else {
-                continue;
-            };
-            let Some(node) = resolved.node() else {
-                continue;
-            };
-            rebuilt.insert(
-                key.clone(),
-                Entry {
-                    node,
-                    value: entry.value.clone(),
-                    state: entry.state,
-                },
-            );
-        }
-        self.entries = rebuilt;
+            entry.node = node;
+            true
+        });
     }
+}
+
+fn stored_node(schema: &Schema, key: &str) -> Option<u32> {
+    let path = parse_path(key).ok()?;
+    resolve(schema, &path, false).ok()?.node()
 }
 
 /// Why the store could not be built.
@@ -460,94 +450,110 @@ pub fn get(
     }
     let mut notifications = Vec::new();
     for path in paths {
-        let pointer = pointer_of(path);
-        let (resolved, prefix) = match path.elems.last() {
-            Some(last) if last.name == "*" => {
-                let mut base = path.clone();
-                base.elems.pop();
-                let resolved = resolve(schema, &base, true)
-                    .map_err(|error| resolve_error(&error, &pointer))?;
-                let prefix = resolved_canonical(schema, &resolved);
-                (Some(resolved), prefix)
-            }
-            _ => {
-                let resolved =
-                    resolve(schema, path, true).map_err(|error| resolve_error(&error, &pointer))?;
-                let prefix = resolved_canonical(schema, &resolved);
-                (Some(resolved), prefix)
-            }
+        let mut base;
+        let request = if path.elems.last().is_some_and(|elem| elem.name == "*") {
+            base = path.clone();
+            base.elems.pop();
+            &base
+        } else {
+            path
         };
-        let mut updates: BTreeMap<String, Update> = BTreeMap::new();
-        if matches!(read_type, ReadType::All | ReadType::Config) {
-            for (key, entry) in config.matching(&prefix) {
-                if entry.state {
-                    continue;
-                }
-                add_update(schema, &mut updates, key, entry, false);
-            }
-            materialize_defaults(schema, config, &resolved, &prefix, &mut updates);
-        }
-        if matches!(
-            read_type,
-            ReadType::All | ReadType::State | ReadType::Operational
-        ) {
-            for (key, entry) in state.matching(&prefix) {
-                // `ALL` is the union of configuration and state. A value the
-                // configuration datastore actually stores is configuration
-                // data even when the fixture overlays a reading for it, so the
-                // write is the value a default read reports. A read-time
-                // default is not a stored write and must not mask the overlay.
-                if read_type == ReadType::All
-                    && updates.get(key).is_some_and(|update| !update.defaulted)
-                {
-                    continue;
-                }
-                add_update(schema, &mut updates, key, entry, false);
-            }
-        }
+        let resolved = resolve(schema, request, true)
+            .map_err(|error| resolve_error(&error, &pointer_of(path)))?;
+        let prefix = resolved_canonical(schema, &resolved);
+        let updates = read_updates(schema, config, state, &resolved, &prefix, read_type, false);
         notifications.push(Notification {
             path: prefix,
-            updates: updates.into_values().collect(),
+            updates,
             timestamp_ns,
         });
     }
     Ok(notifications)
 }
 
-fn add_update(
+/// Reads current values with the schema that validated the subscription.
+/// Only matching descendants need resolving when a new generation is installed.
+pub fn subscription_updates(
+    pinned: &Schema,
+    current: &Schema,
+    config: &Datastore,
+    state: &Datastore,
+    path: &super::subscribe::ValidatedPath,
+) -> Vec<Update> {
+    read_updates(
+        pinned,
+        config,
+        state,
+        &path.path,
+        &path.canonical,
+        ReadType::All,
+        !std::ptr::eq(pinned, current),
+    )
+}
+
+fn read_updates(
     schema: &Schema,
-    updates: &mut BTreeMap<String, Update>,
-    key: &str,
-    entry: &Entry,
-    defaulted: bool,
-) {
-    let Some(node) = schema.node(entry.node) else {
-        return;
+    config: &Datastore,
+    state: &Datastore,
+    resolved: &ResolvedPath,
+    prefix: &str,
+    read_type: ReadType,
+    remap: bool,
+) -> Vec<Update> {
+    let mut updates = BTreeMap::new();
+    let render = |key: &str, entry: &Entry| {
+        let node = if !remap {
+            entry.node
+        } else if key == prefix {
+            resolved.node()?
+        } else {
+            stored_node(schema, key)?
+        };
+        let kind = schema.kind(node)?;
+        if !matches!(kind, NodeKind::Leaf | NodeKind::LeafList) {
+            return None;
+        }
+        Some(Update {
+            path: key.to_owned(),
+            values: render_store_value(schema, node, &entry.value),
+            defaulted: false,
+            is_list: kind == NodeKind::LeafList,
+        })
     };
-    if !matches!(node.kind(), Some(NodeKind::Leaf | NodeKind::LeafList)) {
-        return;
+    if matches!(read_type, ReadType::All | ReadType::Config) {
+        for (key, entry) in config.matching_entries(prefix) {
+            if !entry.state
+                && let Some(update) = render(key, entry)
+            {
+                updates.insert(key.clone(), update);
+            }
+        }
+        materialize_defaults(schema, config, resolved, prefix, &mut updates);
     }
-    updates.insert(
-        key.to_string(),
-        Update {
-            path: key.to_string(),
-            values: render_store_value(schema, entry.node, &entry.value),
-            defaulted,
-            is_list: schema.kind(entry.node) == Some(NodeKind::LeafList),
-        },
-    );
+    if matches!(
+        read_type,
+        ReadType::All | ReadType::State | ReadType::Operational
+    ) {
+        for (key, entry) in state.matching_entries(prefix) {
+            // Stored configuration takes precedence over the overlay, but a read-time default does not.
+            if updates.get(key).is_some_and(|update| !update.defaulted) {
+                continue;
+            }
+            if let Some(update) = render(key, entry) {
+                updates.insert(key.clone(), update);
+            }
+        }
+    }
+    updates.into_values().collect()
 }
 
 fn materialize_defaults(
     schema: &Schema,
     config: &Datastore,
-    resolved: &Option<ResolvedPath>,
+    resolved: &ResolvedPath,
     prefix: &str,
     updates: &mut BTreeMap<String, Update>,
 ) {
-    let Some(resolved) = resolved else {
-        return;
-    };
     let Some(node) = resolved.node() else {
         return;
     };
@@ -557,13 +563,13 @@ fn materialize_defaults(
         return;
     }
     if let Some(entry) = list_entry_prefix(schema, resolved)
-        && config.matching(&entry).is_empty()
+        && config.matching_entries(&entry).next().is_none()
     {
         // A default exists only when its containing list entry exists.
         return;
     }
     if matches!(schema.kind(node), Some(NodeKind::Leaf | NodeKind::LeafList)) {
-        if !config.matching(prefix).is_empty() {
+        if config.get(prefix).is_some() {
             return;
         }
         if let Some(defaults) = schema.defaults.get(&node) {
@@ -598,7 +604,7 @@ fn materialize_defaults(
             continue;
         };
         let child_path = format!("{prefix}/{name}");
-        if !config.matching(&child_path).is_empty() {
+        if config.get(&child_path).is_some() {
             continue;
         }
         let values: Vec<Rendered> = defaults
