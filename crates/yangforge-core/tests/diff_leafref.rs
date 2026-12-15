@@ -467,28 +467,25 @@ fn distinct_table_key_pairs_keep_distinct_operation_ids_and_edges() {
 
 #[test]
 fn a_new_target_can_make_a_retained_member_ambiguous() {
-    let before = r#"{
-        "PORT":{"PortChannel100":{"lanes":"1","speed":"1000"}},
-        "ACL_TABLE":{"T":{"type":"L3","ports":["PortChannel100"]}}
-    }"#;
-    for extra in ["", r#","stage":"INGRESS""#] {
-        let after = format!(
-            r#"{{
-            "PORT":{{"PortChannel100":{{"lanes":"1","speed":"1000"}}}},
-            "PORTCHANNEL":{{"PortChannel100":{{"min_links":"1","admin_status":"up"}}}},
-            "ACL_TABLE":{{"T":{{"type":"L3","ports":["PortChannel100"]{extra}}}}}
-        }}"#
-        );
-        for start in [before, "{}"] {
+    let base = serde_json::json!({
+        "PORT": {"PortChannel100": {"lanes": "1", "speed": "1000"}},
+        "ACL_TABLE": {"T": {"type": "L3", "ports": ["PortChannel100"]}}
+    });
+    let before = base.to_string();
+    for stage in [None, Some("INGRESS")] {
+        let mut snapshot = base.clone();
+        if let Some(stage) = stage {
+            snapshot["ACL_TABLE"]["T"]["stage"] = stage.into();
+        }
+        snapshot["PORTCHANNEL"] = serde_json::json!({"PortChannel100": {}});
+        let after = snapshot.to_string();
+        for start in [before.as_str(), "{}", after.as_str()] {
             assert!(matches!(plan(start, &after),
                 Err(PlanError::Ambiguous { at, .. }) if at == "ACL_TABLE:T"));
         }
-        let unrelated = after.replace(
-            r#""PORTCHANNEL":{"PortChannel100""#,
-            r#""PORTCHANNEL":{"PortChannel200""#,
-        );
+        snapshot["PORTCHANNEL"] = serde_json::json!({"PortChannel200": {}});
         assert!(
-            plan(before, &unrelated)
+            plan(&before, &snapshot.to_string())
                 .expect("unrelated create")
                 .applicable
         );
