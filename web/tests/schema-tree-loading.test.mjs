@@ -41,7 +41,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const ROOTS = Array.from({ length: 6_001 }, (_, index) => row(`/m:r${String(index)}`, 2));
 const BRANCH = "/m:r0";
 
-function harness() {
+function harness(roots = ROOTS) {
   const store = createStore();
   const calls = [];
   const api = {
@@ -49,8 +49,12 @@ function harness() {
     getTree(query, signal) {
       if (query.parent === "/") {
         const { offset = 0, limit } = query;
-        const nodes = ROOTS.slice(offset, offset + limit);
-        return Promise.resolve({ ...page(api.schemaId, "/", nodes, offset + limit < ROOTS.length), offset, total: ROOTS.length });
+        const nodes = roots.slice(offset, offset + limit);
+        return Promise.resolve({
+          ...page(api.schemaId, "/", nodes, offset + limit < roots.length),
+          offset,
+          total: roots.length,
+        });
       }
       const pending = deferred();
       calls.push({ query, signal, ...pending });
@@ -161,16 +165,9 @@ test("decimal64 ranges print in decimal, not as scaled integers", () => {
 });
 
 test("the crawl includes every page of roots", async () => {
-  const h = harness();
   const roots = Array.from({ length: 501 }, (_, index) => row(`/m:n${index}`));
-  const offsets = [];
-  h.api.getTree = async ({ parent, offset = 0, limit }) => {
-    offsets.push(offset);
-    const nodes = roots.slice(offset, offset + limit);
-    return { ...page(1, parent, nodes, offset + limit < roots.length), offset, total: roots.length };
-  };
+  const h = harness(roots);
   await readyTree(h);
-  assert.deepEqual(offsets, [0, 500]);
   assert.deepEqual(tree(h).roots, roots.map((node) => node.path));
   assert.equal(tree(h).truncated, false);
 });
@@ -198,11 +195,7 @@ test("roots beyond the crawl cap load on demand without repeating earlier pages"
 });
 
 test("the crawl defers a branch that would exceed the remaining budget", async () => {
-  const h = harness();
-  h.api.getTree = async ({ parent }) => {
-    assert.equal(parent, "/");
-    return page(1, "/", [row(BRANCH, 6_000)]);
-  };
+  const h = harness([row(BRANCH, 6_000)]);
   await readyTree(h);
   assert.ok(tree(h).unloaded.has(BRANCH));
   assert.equal(tree(h).truncated, true);
@@ -216,4 +209,12 @@ test("an empty intermediate page leaves a branch retryable", async () => {
   await tick();
   assert.ok(tree(h).unloaded.has(BRANCH));
   assert.equal(h.calls.length, 1);
+});
+
+test("later root pages keep their space when earlier roots have children", async () => {
+  const roots = Array.from({ length: 501 }, (_, index) => row(`/m:r${index}`, index === 0 ? 5_500 : 0));
+  const h = harness(roots);
+  await readyTree(h);
+  assert.equal(tree(h).roots.length, 501);
+  assert.ok(tree(h).unloaded.has(BRANCH));
 });

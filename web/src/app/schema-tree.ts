@@ -44,41 +44,39 @@ export async function crawlTree(api: ApiClient, signal: AbortSignal): Promise<Sc
   const nodes = new Map<string, SchemaNodeRow>();
   const children = new Map<string, string[]>();
   const unloaded = new Set<string>();
-  const queue: SchemaNodeRow[] = [];
+  const queue: string[] = [];
+  let remaining = MAX_TREE_NODES;
 
   const add = (parent: string, rows: SchemaNodeRow[]): void => {
     const paths = children.get(parent) ?? [];
     for (const row of rows) {
       nodes.set(row.path, row);
       paths.push(row.path);
-      if (row.children > 0) {
-        queue.push(row);
+      // Reserve whole branches in tree order, independent of response timing.
+      if (row.children > remaining) {
+        unloaded.add(row.path);
+      } else if (row.children > 0) {
+        remaining -= row.children;
+        queue.push(row.path);
       }
     }
     children.set(parent, paths);
   };
 
   const schemaId = await readTreePages(api, signal, { parent: "/" }, (page) => {
-    add("/", page.nodes);
-    if (page.truncated && nodes.size >= MAX_TREE_NODES) {
-      unloaded.add("/");
+    if (page.offset === 0) {
+      remaining = Math.max(0, MAX_TREE_NODES - page.total);
+      if (page.total > MAX_TREE_NODES) {
+        unloaded.add("/");
+      }
     }
+    add("/", page.nodes);
   });
 
-  // Reserve whole branches in tree order before issuing concurrent requests.
-  let remaining = MAX_TREE_NODES - nodes.size;
   let cursor = 0;
   while (cursor < queue.length) {
-    const batch: string[] = [];
-    for (const row of queue.slice(cursor, cursor + CRAWL_CONCURRENCY)) {
-      cursor++;
-      if (row.children > remaining) {
-        unloaded.add(row.path);
-        continue;
-      }
-      remaining -= row.children;
-      batch.push(row.path);
-    }
+    const batch = queue.slice(cursor, cursor + CRAWL_CONCURRENCY);
+    cursor += batch.length;
     const branches = await Promise.all(batch.map(async (parent) => {
       const rows: SchemaNodeRow[] = [];
       await readTreePages(api, signal, { parent, schemaId }, (page) => rows.push(...page.nodes));
