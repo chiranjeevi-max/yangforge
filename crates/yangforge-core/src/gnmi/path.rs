@@ -449,6 +449,17 @@ pub(super) fn append_key(out: &mut String, name: &str, value: &str) {
     out.push(']');
 }
 
+impl Schema {
+    /// The gNMI schema path without instance keys, empty for non-data nodes.
+    pub fn gnmi_path(&self, id: u32) -> String {
+        let mut path = String::new();
+        for node in self.data_path(id) {
+            append_node(&mut path, self, node);
+        }
+        path
+    }
+}
+
 pub(super) fn append_node(out: &mut String, schema: &Schema, node: u32) {
     if out.is_empty()
         && let Some(module) = schema.module(node)

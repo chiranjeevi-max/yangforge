@@ -404,6 +404,18 @@ fn node_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value,
         .into_iter()
         .filter_map(|key| schema.name(key).map(str::to_string))
         .collect();
+    // A terminal list can be watched as a prefix. Ancestor lists need concrete keys.
+    let mut required_keys = Vec::new();
+    for (step, node) in schema.data_path(id).into_iter().enumerate() {
+        if node == id {
+            break;
+        }
+        for key in schema.key_ids(node) {
+            if let Some(name) = schema.name(key) {
+                required_keys.push(json!({"step":step, "name":name}));
+            }
+        }
+    }
     let type_value = schema
         .type_of(id)
         .map(|type_def| type_json(type_def, &schema.types));
@@ -440,6 +452,7 @@ fn node_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value,
         "path": schema.display_path(id),
         "gnmi_path": schema.gnmi_path(id),
         "identity": schema.identity_path(id),
+        "required_keys": required_keys,
         "name": schema.name(id),
         "kind": schema.kind(id).map(NodeKind::as_str),
         "module": schema.module(id).map(|module| module.name.clone()),

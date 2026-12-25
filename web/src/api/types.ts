@@ -240,6 +240,7 @@ export interface SchemaNodeDetail {
   path: string;
   gnmi_path: string;
   identity: string;
+  required_keys: { step: number; name: string }[];
   name: string;
   kind: NodeKind;
   module: string | null;

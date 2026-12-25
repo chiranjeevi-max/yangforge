@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCompletionIndex, completePath } from "../src/util/path-complete.ts";
+import { buildCompletionIndex, completePath, encodeKeyValue } from "../src/util/path-complete.ts";
 
 function row(gnmiPath, name, kind, keys = [], type = null) {
   return {
@@ -74,4 +74,8 @@ test("key values come from the seeded datastore keys", () => {
 test("subsequence ranking still finds a leaf", () => {
   const hits = completePath(index, "sonic-port:/sonic-port/PORT/PORT_LIST/mt");
   assert.equal(hits[0].label, "mtu");
+});
+
+test("list keys preserve literal colons and escape delimiters and UTF-8", () => {
+  assert.equal(encodeKeyValue("a:b=c/[%]*é"), "a:b=c%2F%5B%25%5D%2A%C3%A9");
 });

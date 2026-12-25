@@ -24,12 +24,14 @@ import { measureText } from "../canvas/text.ts";
 import type { AppState, SchemaTreeData } from "../store/store";
 import { DEFAULT_SUBSCRIPTION } from "../store/store.ts";
 import { segmented } from "../ui/button.ts";
+import { openDialog } from "../ui/dialog.ts";
 import { icon } from "../ui/icon.ts";
 import { announce } from "../ui/live-region.ts";
 import { el, focusWithoutScroll, isTextEntry, on } from "../util/dom.ts";
 import { formatCount, plural } from "../util/fmt.ts";
 import {
   buildCompletionIndex,
+  encodeKeyValue,
   completePath,
   type CompletionIndex,
   type PathCandidate,
@@ -736,12 +738,13 @@ export function createSchemaView(ctx: ViewContext): View {
     }
     if (pathIndex === null || pathIndex.tree !== state.tree.data) {
       const byBareGnmi = new Map<string, string>();
-      for (const row of state.tree.data.nodes.values()) {
+      const complete = buildCompletionIndex(state.tree.data.nodes.values());
+      for (const row of complete.nodes) {
         byBareGnmi.set(stripKeys(row.gnmi_path), row.path);
       }
       pathIndex = {
         tree: state.tree.data,
-        complete: buildCompletionIndex(state.tree.data.nodes.values()),
+        complete,
         byBareGnmi,
       };
     }
@@ -1013,11 +1016,41 @@ export function createSchemaView(ctx: ViewContext): View {
     return item;
   }
 
-  function watchInGnmi(detail: SchemaNodeDetail): void {
+  function watchInGnmi(path: string): void {
     const draft = store.getState().telemetryDraft;
     const first = draft.paths[0] ?? DEFAULT_SUBSCRIPTION;
-    actions.setTelemetryDraft({ paths: [{ ...first, path: detail.gnmi_path }, ...draft.paths.slice(1)] });
+    actions.setTelemetryDraft({ paths: [{ ...first, path }, ...draft.paths.slice(1)] });
     ctx.navigate({ view: "gnmi", target: null });
+  }
+
+  function watchNode(detail: SchemaNodeDetail): void {
+    if (detail.required_keys.length === 0) {
+      watchInGnmi(detail.gnmi_path);
+      return;
+    }
+
+    const steps = detail.gnmi_path.split("/");
+    const form = el("form", { class: "watch-keys" });
+    form.append(el("p", { class: "dialog-note mono", text: detail.gnmi_path }));
+    const fields = detail.required_keys.map(({ step, name }) => {
+      const input = el("input", { class: "input mono", attrs: { required: "", spellcheck: "false" } });
+      const index = step + 1; // The origin precedes the first slash.
+      form.append(el("label", { class: "field" }, [`${steps[index]} / ${name}`, input]));
+      return { index, name, input };
+    });
+    const cancel = el("button", { class: "btn", type: "button", text: "Cancel" });
+    const submit = el("button", { class: "btn btn-primary", type: "submit", text: "Watch in gNMI" });
+    form.append(el("div", { class: "dialog-actions" }, [cancel, submit]));
+    const dialog = openDialog({ title: "List keys", content: form, initialFocus: fields[0]?.input ?? cancel });
+    cancel.addEventListener("click", () => dialog.close());
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      for (const { index, name, input } of fields) {
+        steps[index] += `[${name}=${encodeKeyValue(input.value)}]`;
+      }
+      dialog.close();
+      watchInGnmi(steps.join("/"));
+    });
   }
 
   function renderDetail(detail: SchemaNodeDetail): void {
@@ -1042,10 +1075,11 @@ export function createSchemaView(ctx: ViewContext): View {
       crumbs.append(link);
     });
     const watch = el("button", { class: "btn btn-link spec-watch", type: "button", text: "Watch in gNMI →" });
-    watch.addEventListener("click", () => {
-      watchInGnmi(detail);
-    });
-    crumbRow.append(crumbs, watch);
+    crumbRow.append(crumbs);
+    if (detail.gnmi_path) {
+      watch.addEventListener("click", () => watchNode(detail));
+      crumbRow.append(watch);
+    }
 
     const hero = el("div", { class: "spec-hero" });
     hero.append(el("h2", { class: "spec-name mono", text: detail.name }));
@@ -1068,6 +1102,9 @@ export function createSchemaView(ctx: ViewContext): View {
 
     const paths = el("dl", { class: "spec-paths" });
     for (const [label, value] of [["Display", detail.path], ["gNMI", detail.gnmi_path]] as const) {
+      if (!value) {
+        continue;
+      }
       const row = el("div", { class: "spec-path" });
       // A <dl> row may only hold dt/dd, so the copy action lives in the dd.
       const dd = el("dd", { class: "spec-path-value" });

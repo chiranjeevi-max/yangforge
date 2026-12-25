@@ -35,6 +35,14 @@ const SEED_VALUES: Record<string, readonly string[]> = {
   VLAN_ID: ["100"],
 };
 
+/** Keep the same literal key bytes as the gNMI path renderer. */
+export function encodeKeyValue(value: string): string {
+  return encodeURIComponent(value)
+    .replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replaceAll("%3A", ":")
+    .replaceAll("%3D", "=");
+}
+
 function parseBracketValues(path: string, into: Map<string, Set<string>>): void {
   for (const match of path.matchAll(/\[([^\]=]+)=([^\]]+)\]/g)) {
     const key = match[1];
@@ -72,6 +80,9 @@ export function buildCompletionIndex(nodes: Iterable<SchemaNodeRow>): Completion
     valueSets.set(key, new Set(values));
   }
   for (const node of nodes) {
+    if (!node.gnmi_path) {
+      continue;
+    }
     list.push(node);
     byGnmi.set(node.gnmi_path, node);
     const parent = parentOf(node.gnmi_path);

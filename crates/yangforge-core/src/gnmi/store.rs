@@ -176,7 +176,10 @@ pub fn from_instance(
             continue;
         }
         let key_nodes = schema.key_ids(list);
-        let base = list_path(schema, list)?;
+        let base = schema.gnmi_path(list);
+        if base.is_empty() {
+            return Err(StoreError::MissingList(binding.schema_path.clone()));
+        }
         for name in &binding.key.leaves {
             if !key_nodes
                 .iter()
@@ -233,74 +236,19 @@ pub fn from_instance(
     Ok(store)
 }
 
-fn list_path(schema: &Schema, node: u32) -> Result<String, StoreError> {
-    let mut chain = Vec::new();
-    let mut current = Some(node);
-    let mut guard = 0u32;
-    while let Some(id) = current {
-        guard = guard.saturating_add(1);
-        if guard > 4096 {
-            return Err(StoreError::MissingList(
-                "node chain is too deep".to_string(),
-            ));
-        }
-        let Some(entry) = schema.node(id) else {
-            return Err(StoreError::MissingList("node is absent".to_string()));
-        };
-        chain.push(id);
-        current = if entry.parent == crate::schema::node::NO_NODE {
-            None
-        } else {
-            Some(entry.parent)
-        };
-    }
-    chain.reverse();
-    let mut out = String::new();
-    for id in chain {
-        if !matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
-            append_node(&mut out, schema, id);
-        }
-    }
-    Ok(out)
-}
-
 fn child_path(schema: &Schema, parent: &str, list: u32, leaf: u32) -> Result<String, StoreError> {
-    let mut chain = Vec::new();
-    let mut current = Some(leaf);
-    let mut guard = 0u32;
-    while let Some(id) = current {
-        guard = guard.saturating_add(1);
-        if guard > 4096 {
-            return Err(StoreError::MissingLeaf(
-                "leaf chain is too deep".to_string(),
-            ));
-        }
-        if id == list {
-            break;
-        }
-        if schema.node(id).is_none() {
-            return Err(StoreError::MissingLeaf(
-                "leaf chain names an absent node".to_string(),
-            ));
-        }
-        chain.push(id);
-        current = schema.node(id).and_then(|node| {
-            if node.parent == crate::schema::node::NO_NODE {
-                None
-            } else {
-                Some(node.parent)
-            }
-        });
+    let steps = schema.data_path(leaf);
+    let mut path = parent.to_owned();
+    let mut nodes = steps.into_iter();
+    if !nodes.any(|id| id == list) {
+        return Err(StoreError::MissingLeaf(
+            schema.name(leaf).unwrap_or("").to_owned(),
+        ));
     }
-    chain.reverse();
-    let mut out = parent.to_string();
-    for id in chain {
-        if matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
-            continue;
-        }
-        append_node(&mut out, schema, id);
+    for node in nodes {
+        append_node(&mut path, schema, node);
     }
-    Ok(out)
+    Ok(path)
 }
 
 /// The canonical instance path of a resolved path, using schema names.

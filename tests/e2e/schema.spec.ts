@@ -120,3 +120,22 @@ test("an unknown path shows an inline error with Clear path and Retry", async ({
   await expect(input).toBeFocused();
   expect(issues).toEqual([]);
 });
+
+test("watching a list leaf collects the ancestor keys before subscribing", async ({ page }) => {
+  await gotoView(page, "schema");
+  await waitSchemaReady(page);
+  const input = page.locator("#schema-path-input");
+  await input.fill(ADMIN);
+  await input.press("Enter");
+  await page.locator(".spec-watch").click();
+  const key = page.getByRole("textbox", { name: "PORT_LIST / name" });
+  await expect(key).toBeFocused();
+  await key.fill("Ethernet0");
+  await key.press("Enter");
+  await expect(page.locator(".gnmi-path-name").first()).toHaveAttribute(
+    "title", "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+  );
+  await page.locator(".gnmi-run button").click();
+  await expect(page.locator(".gnmi-run-status")).toContainText("Open");
+  await page.locator(".gnmi-run button").click();
+});
