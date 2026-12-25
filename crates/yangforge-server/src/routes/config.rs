@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use yangforge_core::configdb::{export, project};
+use yangforge_core::configdb::{ProjectionKind, export, project, project_instance};
 use yangforge_core::instance::{FieldValue, Instance, Row, Table};
 use yangforge_core::validate::{Finding, validate as run_validate};
 use yangforge_core::{Schema, ValidationReport};
@@ -356,15 +356,26 @@ pub async fn export(
 
 fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     let instance = if let Some(tables) = body.get("tables") {
+        if let Some(issues) = body.get("issues").and_then(Value::as_array) {
+            for issue in issues {
+                let kind = issue.get("kind").and_then(Value::as_str);
+                if ProjectionKind::LOSSY
+                    .iter()
+                    .any(|k| Some(k.as_str()) == kind)
+                {
+                    return Err(ApiError::validation("cannot export an incomplete import")
+                        .with_details(json!({"class":kind, "pointer":issue.get("pointer")})));
+                }
+            }
+        }
         instance_from_json(tables)?
     } else {
-        let projected = project(
+        project_instance(
             "config_db.json",
             body.to_string().as_bytes(),
             &state.inner.bindings,
         )
-        .map_err(project_api_error)?;
-        projected.instance
+        .map_err(project_api_error)?
     };
     let text = export::to_json(&instance);
     Ok(json!({
@@ -374,6 +385,30 @@ fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         "rows": instance.tables.values().map(|table| table.rows.len()).sum::<usize>(),
         "transport": "sse-sim",
     }))
+}
+
+fn export_field(field: &str, value: &Value) -> Result<FieldValue, ApiError> {
+    if let Some(text) = value.as_str().or_else(|| value.get("scalar")?.as_str()) {
+        return Ok(FieldValue::Scalar(text.to_owned()));
+    }
+    let array = value
+        .as_array()
+        .or_else(|| value.get("array")?.as_array())
+        .ok_or_else(|| {
+            ApiError::invalid(format!(
+                "field `{field}` must be a string, array, or scalar/array object"
+            ))
+        })?;
+    array
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item.as_str().map(str::to_owned).ok_or_else(|| {
+                ApiError::invalid(format!("field `{field}` member {index} must be a string"))
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map(FieldValue::Array)
 }
 
 fn instance_from_json(tables: &Value) -> Result<Instance, ApiError> {
@@ -396,34 +431,12 @@ fn instance_from_json(tables: &Value) -> Result<Instance, ApiError> {
                 .as_object()
                 .ok_or_else(|| ApiError::invalid(format!("row `{key}` must be an object")))?;
             let mut fields = BTreeMap::new();
-            if let Some(field_values) = map.get("fields").and_then(Value::as_object) {
-                for (field, value) in field_values {
-                    let parsed = if let Some(text) = value.as_str() {
-                        FieldValue::Scalar(text.to_string())
-                    } else if let Some(array) = value.as_array() {
-                        FieldValue::Array(
-                            array
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect(),
-                        )
-                    } else if let Some(text) = value.get("scalar").and_then(Value::as_str) {
-                        FieldValue::Scalar(text.to_string())
-                    } else if let Some(array) = value.get("array").and_then(Value::as_array) {
-                        FieldValue::Array(
-                            array
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect(),
-                        )
-                    } else {
-                        return Err(ApiError::invalid(format!(
-                            "field `{field}` must be a string, array, or scalar/array object"
-                        )));
-                    };
-                    fields.insert(field.clone(), parsed);
+            if let Some(values) = map.get("fields") {
+                let values = values.as_object().ok_or_else(|| {
+                    ApiError::invalid(format!("fields for row `{key}` must be an object"))
+                })?;
+                for (field, value) in values {
+                    fields.insert(field.clone(), export_field(field, value)?);
                 }
             }
             let normalized = map

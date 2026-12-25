@@ -495,7 +495,7 @@ export function createDiffView(ctx: ViewContext): View {
       stage.replaceChildren(
         emptyPanel(
           "Plan failed",
-          `${diff.error.code}: ${diff.error.message}. A plan larger than 10,000 operations is refused whole rather than truncated.`,
+          `${diff.error.code}: ${diff.error.message}`,
           [retryCta()],
         ),
       );

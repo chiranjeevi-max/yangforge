@@ -3,4 +3,6 @@
 pub mod export;
 pub mod import;
 
-pub use import::{Coverage, Projected, ProjectionIssue, ProjectionKind, SnapshotError, project};
+pub use import::{
+    Coverage, Projected, ProjectionIssue, ProjectionKind, SnapshotError, project, project_instance,
+};

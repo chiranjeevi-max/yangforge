@@ -319,6 +319,38 @@ async fn import_and_export_round_trip_through_the_canonical_instance() {
 }
 
 #[tokio::test]
+async fn export_refuses_skipped_fields_and_invalid_members() {
+    let test = test_app();
+    let raw = json!({"ACL_TABLE":{"a/b":{"ports":["Ethernet0", 1]}}});
+    let (_, _, imported) = post(
+        &test.app,
+        "/api/config/import",
+        json!({
+            "snapshot":{"inline": raw.to_string()}
+        }),
+    )
+    .await;
+    let path = "/ACL_TABLE/a~1b/ports/1";
+    assert_eq!(imported["issues"][0]["pointer"], path);
+    for input in [raw, imported] {
+        let (status, _, body) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"]["pointer"], path);
+    }
+    for ports in [json!(["Ethernet0", 1]), json!({"array":["Ethernet0", 1]})] {
+        let (status, _, body) = post(
+            &test.app,
+            "/api/config/export",
+            json!({
+                "tables":{"ACL_TABLE":{"rows":{"a/b":{"fields":{"ports":ports}}}}}
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn config_export_keeps_json_member_names_intact() {
     let test = test_app();
     let (status, _, body) = post(

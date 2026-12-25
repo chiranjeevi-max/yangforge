@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::{Mutex, Semaphore, broadcast};
 use yangforge_core::binding::{BindingSet, builtin};
-use yangforge_core::configdb::project;
+use yangforge_core::configdb::project_instance;
 use yangforge_core::gnmi::{
     Clock, Datastore, SetOutcome, SetRequest, StoreValue, Telemetry, TelemetryKind, apply,
     from_instance,
@@ -306,9 +306,9 @@ impl AppState {
                 path: path.display().to_string(),
                 source,
             })?;
-            let projected = project("datastore.json", &bytes, &bindings)
+            let instance = project_instance("datastore.json", &bytes, &bindings)
                 .map_err(|error| ServerError::Datastore(error.to_string()))?;
-            datastore = from_instance(&generation.compiled.schema, &bindings, &projected.instance)
+            datastore = from_instance(&generation.compiled.schema, &bindings, &instance)
                 .map_err(|error| ServerError::Datastore(error.to_string()))?;
         }
         let state_store = load_state(&config, &generation)?;

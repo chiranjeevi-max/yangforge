@@ -4,7 +4,7 @@
 use crate::binding::manifest::Binding;
 use crate::binding::references::{ReferenceValues, reference_values};
 use crate::binding::{BindingSet, find_leaf_under};
-use crate::configdb::import::project;
+use crate::configdb::project_instance;
 use crate::diff::cycle;
 use crate::diff::graph::tarjan;
 use crate::diff::model::{
@@ -18,7 +18,12 @@ use crate::schema::Schema;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn plan_input_error(error: crate::configdb::SnapshotError) -> PlanError {
-    if error.class == "limit_exceeded" {
+    if error.class == "duplicate_key" {
+        PlanError::Ambiguous {
+            at: error.pointer,
+            message: error.message,
+        }
+    } else if error.class == "limit_exceeded" {
         PlanError::LimitExceeded {
             pointer: error.pointer,
             message: error.message,
@@ -38,33 +43,18 @@ pub fn diff(
     bindings: &BindingSet,
     schema: &Schema,
 ) -> Result<Plan, PlanError> {
-    let before = project("before.json", before_bytes, bindings).map_err(plan_input_error)?;
-    let after = project("after.json", after_bytes, bindings).map_err(plan_input_error)?;
-    if before
-        .issues
-        .iter()
-        .chain(after.issues.iter())
-        .any(|issue| issue.kind == crate::configdb::ProjectionKind::DuplicateKey)
-    {
-        return Err(PlanError::Ambiguous {
-            at: "/".to_string(),
-            message: "two rows normalise to one key".to_string(),
-        });
-    }
-    let mut operations = build_operations(&before.instance, &after.instance, bindings);
+    let before =
+        project_instance("before.json", before_bytes, bindings).map_err(plan_input_error)?;
+    let after = project_instance("after.json", after_bytes, bindings).map_err(plan_input_error)?;
+    let mut operations = build_operations(&before, &after, bindings);
     if u64::try_from(operations.len()).unwrap_or(u64::MAX) > MAX_PLAN_OPS {
         return Err(PlanError::TooLarge {
             count: u64::try_from(operations.len()).unwrap_or(u64::MAX),
         });
     }
     operations.sort_by_key(Operation::sort_key);
-    let (mut edges, mut trimmed) = Dependencies::build(
-        schema,
-        bindings,
-        &before.instance,
-        &after.instance,
-        &operations,
-    )?;
+    let (mut edges, mut trimmed) =
+        Dependencies::build(schema, bindings, &before, &after, &operations)?;
     let index: BTreeMap<String, usize> = operations
         .iter()
         .enumerate()
@@ -124,7 +114,7 @@ pub fn diff(
         edges: u32::try_from(edges.len()).unwrap_or(u32::MAX),
         trimmed: u32::try_from(trimmed.len()).unwrap_or(u32::MAX),
     };
-    replay(&before.instance, &after.instance, &ordered_operations)?;
+    replay(&before, &after, &ordered_operations)?;
     Ok(Plan {
         ops: ordered_operations,
         edges,

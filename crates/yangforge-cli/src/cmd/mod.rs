@@ -12,7 +12,7 @@ pub mod validate;
 
 use std::path::{Path, PathBuf};
 use yangforge_core::binding::{BindingSet, builtin};
-use yangforge_core::configdb::project;
+use yangforge_core::configdb::project_instance;
 use yangforge_core::gnmi::{Datastore, StoreValue, from_instance};
 use yangforge_core::{
     CompileError, CompileOptions, Compiled, DiagCode, Diagnostic, LoadUnit, Schema, compile,
@@ -278,15 +278,15 @@ pub fn load_datastore(
         }
         return Ok(store);
     }
-    let projected = project("config_db.json", text.as_bytes(), bindings).map_err(|error| {
-        if error.class == "limit_exceeded" {
-            Failure::limit(error.to_string())
-        } else {
-            Failure::input(error.to_string())
-        }
-    })?;
-    from_instance(schema, bindings, &projected.instance)
-        .map_err(|error| Failure::input(error.to_string()))
+    let instance =
+        project_instance("config_db.json", text.as_bytes(), bindings).map_err(|error| {
+            if error.class == "limit_exceeded" {
+                Failure::limit(error.to_string())
+            } else {
+                Failure::input(error.to_string())
+            }
+        })?;
+    from_instance(schema, bindings, &instance).map_err(|error| Failure::input(error.to_string()))
 }
 
 /// Writes a canonical datastore manifest.

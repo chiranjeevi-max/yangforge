@@ -28,6 +28,9 @@ pub enum ProjectionKind {
 }
 
 impl ProjectionKind {
+    /// Issues for which the projected tree is missing submitted data.
+    pub const LOSSY: [Self; 2] = [Self::InvalidType, Self::DuplicateKey];
+
     /// Stable lower-case name.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -90,7 +93,7 @@ pub struct Projected {
     pub coverage: Coverage,
 }
 
-/// A snapshot that cannot be projected at all.
+/// A snapshot that cannot satisfy the requested projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotError {
     /// Stable class.
@@ -114,6 +117,29 @@ impl fmt::Display for SnapshotError {
 }
 
 impl std::error::Error for SnapshotError {}
+
+/// Projects a snapshot for consumers that cannot represent missing input.
+/// Validation and diagnostic imports use [`project`] to retain every issue.
+pub fn project_instance(
+    source: &str,
+    bytes: &[u8],
+    bindings: &BindingSet,
+) -> Result<Instance, SnapshotError> {
+    let projected = project(source, bytes, bindings)?;
+    if let Some(issue) = projected
+        .issues
+        .into_iter()
+        .find(|issue| ProjectionKind::LOSSY.contains(&issue.kind))
+    {
+        return Err(SnapshotError {
+            class: issue.kind.as_str(),
+            pointer: issue.pointer,
+            span: issue.span,
+            message: issue.message,
+        });
+    }
+    Ok(projected.instance)
+}
 
 /// Parses and projects one config_db document.
 pub fn project(
