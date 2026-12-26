@@ -125,79 +125,45 @@ pub fn load_units(paths: &[PathBuf]) -> Result<Vec<LoadUnit>, Failure> {
     Ok(units)
 }
 
-/// Loads units from a schema directory or a `compile --out` manifest.
-pub fn load_units_from_schema(path: &Path) -> Result<Vec<LoadUnit>, Failure> {
-    if path.is_file()
-        && path
-            .extension()
-            .is_some_and(|extension| extension == "json")
-    {
-        let bytes = std::fs::read(path)
+#[derive(serde::Deserialize)]
+struct SchemaManifest {
+    format: String,
+    #[serde(default)]
+    features: Vec<String>,
+    modules: Vec<ManifestModule>,
+}
+
+#[derive(serde::Deserialize)]
+struct ManifestModule {
+    filename: String,
+    source: String,
+}
+
+/// Loads one or more schema directories or manifests into one schema.
+pub fn load_schema_many(paths: &[impl AsRef<Path>]) -> Result<Schema, Failure> {
+    let mut units = Vec::new();
+    let mut options = CompileOptions::default();
+    for path in paths {
+        let path = path.as_ref();
+        if !path.is_file() || path.extension().is_none_or(|extension| extension != "json") {
+            units.extend(load_units(&[path.to_path_buf()])?);
+            continue;
+        }
+        let manifest: SchemaManifest = serde_json::from_str(&read_snapshot(path)?)
             .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
-        if value.get("format").and_then(|value| value.as_str()) != Some("yangforge.schema.v1") {
+        if manifest.format != "yangforge.schema.v1" {
             return Err(Failure::input(format!(
                 "{} is not a yangforge.schema.v1 manifest",
                 path.display()
             )));
         }
-        let Some(modules) = value.get("modules").and_then(|value| value.as_array()) else {
-            return Err(Failure::input("schema manifest has no `modules`"));
-        };
-        let mut units = Vec::new();
-        for (index, module) in modules.iter().enumerate() {
-            let filename = module
-                .get("filename")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| Failure::input(format!("module {index} has no filename")))?;
-            let source = module
-                .get("source")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| Failure::input(format!("module {index} has no source")))?;
-            units.push(LoadUnit {
-                filename: filename.to_string(),
-                text: source.to_string(),
-            });
-        }
-        return Ok(units);
+        options.features.extend(manifest.features);
+        units.extend(manifest.modules.into_iter().map(|module| LoadUnit {
+            filename: module.filename,
+            text: module.source,
+        }));
     }
-    load_units(&[path.to_path_buf()])
-}
-
-/// Compiles units, mapping limit diagnostics to exit 4.
-pub fn compile_units(units: Vec<LoadUnit>, features: &[String]) -> Result<Compiled, Failure> {
-    compile_units_error(units, features).map_err(compile_failure)
-}
-
-/// Compiles units, keeping the typed compile error for the caller.
-pub fn compile_units_error(
-    units: Vec<LoadUnit>,
-    features: &[String],
-) -> Result<Compiled, CompileError> {
-    let options = CompileOptions {
-        features: features.iter().cloned().collect(),
-    };
-    compile(&units, &options)
-}
-
-/// Compiles a schema path.
-pub fn load_schema(path: &Path, features: &[String]) -> Result<Compiled, Failure> {
-    compile_units(load_units_from_schema(path)?, features)
-}
-
-/// Loads a schema path and returns only its schema.
-pub fn load_schema_only(path: &Path) -> Result<Schema, Failure> {
-    Ok(load_schema(path, &[])?.schema)
-}
-
-/// Loads one or more schema directories or manifests into one schema.
-pub fn load_schema_many(paths: &[PathBuf]) -> Result<Schema, Failure> {
-    let mut units = Vec::new();
-    for path in paths {
-        units.extend(load_units_from_schema(path)?);
-    }
-    Ok(compile_units(units, &[])?.schema)
+    Ok(compile(&units, &options).map_err(compile_failure)?.schema)
 }
 
 fn compile_failure(error: CompileError) -> Failure {
@@ -237,7 +203,7 @@ pub fn is_limit(code: DiagCode) -> bool {
     )
 }
 
-/// Reads a config_db file.
+/// Reads a UTF-8 snapshot or manifest.
 pub fn read_snapshot(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path)
         .map_err(|error| Failure::input(format!("{}: {error}", path.display())))
@@ -306,7 +272,11 @@ pub fn write_datastore(path: &Path, store: &Datastore) -> Result<(), Failure> {
 }
 
 /// Serializes a compile result as the `compile --out` manifest.
-pub fn schema_manifest(compiled: &Compiled, units: &[LoadUnit]) -> Result<String, Failure> {
+pub fn schema_manifest(
+    compiled: &Compiled,
+    units: &[LoadUnit],
+    options: &CompileOptions,
+) -> Result<String, Failure> {
     let modules: Vec<serde_json::Value> = units
         .iter()
         .map(|unit| {
@@ -321,6 +291,7 @@ pub fn schema_manifest(compiled: &Compiled, units: &[LoadUnit]) -> Result<String
         "digest": format!("{:016x}", compiled.schema.digest),
         "nodes": compiled.schema.nodes.len(),
         "types": compiled.schema.types.len(),
+        "features": options.features,
         "modules": modules,
     });
     serde_json::to_string_pretty(&value)

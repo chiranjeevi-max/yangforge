@@ -78,6 +78,57 @@ fn compile_writes_a_manifest_tree_can_read() {
 }
 
 #[test]
+fn schema_manifests_preserve_feature_selection() {
+    let file = temp("features.json");
+    let path = file.to_str().expect("path");
+    let output = run(&[
+        "compile",
+        "fixtures/yang/corpus/valid/features.yang",
+        "--feature",
+        "features:fast-path",
+        "--out",
+        path,
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+
+    let tree_size = || {
+        let output = run(&["tree", path, "--json"]);
+        assert_eq!(code(&output), 0, "{}", text(&output));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("tree")["total"].clone()
+    };
+    assert_eq!(tree_size(), 2);
+
+    let store = temp("feature-store.json");
+    std::fs::write(
+        &store,
+        r#"{"format":"yangforge.datastore.v1","entries":{"features:/c/x":"enabled"}}"#,
+    )
+    .expect("store");
+    let output = run(&[
+        "get",
+        "--schema",
+        path,
+        "--schema",
+        "fixtures/yang/corpus/valid/minimal.yang",
+        "--datastore",
+        store.to_str().expect("path"),
+        "--path",
+        "features:/c/x",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    assert!(text(&output).contains("enabled"));
+
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).expect("file")).expect("manifest");
+    manifest.as_object_mut().expect("object").remove("features");
+    std::fs::write(&file, manifest.to_string()).expect("legacy manifest");
+    assert_eq!(tree_size(), 0);
+    manifest["features"] = serde_json::json!([42]);
+    std::fs::write(&file, manifest.to_string()).expect("bad manifest");
+    assert_eq!(code(&run(&["tree", path])), 1);
+}
+
+#[test]
 fn compile_json_emits_a_json_failure_envelope() {
     let dir = temp("compile-json-bad");
     std::fs::create_dir_all(&dir).expect("module directory");

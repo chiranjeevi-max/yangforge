@@ -1,11 +1,10 @@
 //! `compile`: full compile with node counts and diagnostics.
 
-use crate::cmd::{
-    Failure, compile_failure, compile_units_error, diagnostic_json, load_units, schema_manifest,
-};
+use crate::cmd::{Failure, compile_failure, diagnostic_json, load_units, schema_manifest};
 use crate::output::count;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use yangforge_core::{CompileOptions, compile};
 
 /// Runs `compile`.
 pub fn run(
@@ -19,7 +18,10 @@ pub fn run(
         return Err(Failure::input("compile needs at least one directory"));
     }
     let units = load_units(dirs)?;
-    let compiled = match compile_units_error(units.clone(), features) {
+    let options = CompileOptions {
+        features: features.iter().cloned().collect(),
+    };
+    let compiled = match compile(&units, &options) {
         Ok(compiled) => compiled,
         Err(error) => {
             if json_output {
@@ -40,7 +42,7 @@ pub fn run(
         }
     };
     if let Some(path) = out {
-        let manifest = schema_manifest(&compiled, &units)?;
+        let manifest = schema_manifest(&compiled, &units, &options)?;
         std::fs::write(path, manifest)
             .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
     }
