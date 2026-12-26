@@ -71,6 +71,15 @@ impl Datastore {
         let Some(node) = resolved.node() else {
             return Err(StoreError::RootNotAValue);
         };
+        let value = match (schema.kind(node), value) {
+            (Some(NodeKind::Leaf), value @ StoreValue::Scalar(_))
+            | (Some(NodeKind::LeafList), value @ StoreValue::List(_)) => value,
+            // Earlier datastore manifests stored every leaf as a singleton array.
+            (Some(NodeKind::Leaf), StoreValue::List(mut items)) if items.len() == 1 => {
+                StoreValue::Scalar(items.remove(0))
+            }
+            _ => return Err(StoreError::ValueShape(key)),
+        };
         self.entries.insert(key, Entry { node, value, state });
         Ok(())
     }
@@ -139,6 +148,8 @@ pub enum StoreError {
     MissingLeaf(String),
     /// A path denotes the root, which has no value.
     RootNotAValue,
+    /// The stored value does not match a leaf or leaf-list.
+    ValueShape(String),
     /// A read requested an unknown view.
     BadView(String),
 }
@@ -151,6 +162,9 @@ impl fmt::Display for StoreError {
             Self::MissingList(path) => write!(formatter, "binding list `{path}` is absent"),
             Self::MissingLeaf(name) => write!(formatter, "binding leaf `{name}` is absent"),
             Self::RootNotAValue => formatter.write_str("the root path has no value"),
+            Self::ValueShape(path) => {
+                write!(formatter, "invalid datastore value shape at `{path}`")
+            }
             Self::BadView(view) => write!(formatter, "unknown read view `{view}`"),
         }
     }

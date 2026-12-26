@@ -137,6 +137,33 @@ fn sse_sample_is_reproducible_and_seq_is_monotonic() {
     });
 }
 
+async fn read_events(app: &axum::Router, id: &str, wanted: usize) -> Vec<Value> {
+    collect_events(events_request(app, id, None).await, wanted)
+        .await
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|line| serde_json::from_str(line).expect("event"))
+        .collect()
+}
+
+#[tokio::test]
+async fn sse_preserves_single_element_leaf_lists() {
+    let test = test_app();
+    let path = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/ports";
+    let (status, body) = subscribe(
+        &test.app,
+        json!({"subscription":[{"path":path, "mode":"SAMPLE","sample_interval":"1s"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    post(&test.app, "/api/gnmi/clock", json!({"advance_ms":1000})).await;
+    let events = read_events(&test.app, id, 2).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["value"], json!(["Ethernet0"]));
+    assert_eq!(events[1]["previous"], json!(["Ethernet0"]));
+}
+
 #[test]
 fn sse_on_change_reports_previous_and_value() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");

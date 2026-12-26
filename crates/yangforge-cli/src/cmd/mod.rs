@@ -230,8 +230,14 @@ pub fn load_datastore(
                 StoreValue::List(
                     items
                         .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect(),
+                        .map(|item| {
+                            item.as_str().map(str::to_owned).ok_or_else(|| {
+                                Failure::input(format!(
+                                    "datastore entry `{key}` must contain only strings"
+                                ))
+                            })
+                        })
+                        .collect::<Result<_, _>>()?,
                 )
             } else {
                 return Err(Failure::input(format!(
@@ -259,7 +265,10 @@ pub fn load_datastore(
 pub fn write_datastore(path: &Path, store: &Datastore) -> Result<(), Failure> {
     let mut entries = serde_json::Map::new();
     for (key, entry) in &store.entries {
-        entries.insert(key.clone(), serde_json::json!(entry.value.values()));
+        entries.insert(
+            key.clone(),
+            yangforge_server::gnmi_json::store_value_json(&entry.value),
+        );
     }
     let value = serde_json::json!({
         "format": "yangforge.datastore.v1",

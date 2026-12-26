@@ -5,6 +5,7 @@ use crate::output::Table;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use yangforge_core::gnmi::apply;
+use yangforge_server::gnmi_json::store_value_json;
 
 /// Runs `set`.
 pub fn run(
@@ -41,8 +42,8 @@ pub fn run(
                 "changes": outcome.changes.iter().map(|change| serde_json::json!({
                     "op": change.op,
                     "path": change.path,
-                    "previous": change.previous.as_ref().map(store_json),
-                    "value": change.value.as_ref().map(store_json),
+                    "previous": change.previous.as_ref().map(store_value_json),
+                    "value": change.value.as_ref().map(store_value_json),
                 })).collect::<Vec<_>>(),
                 "unverifiable": outcome.unverifiable,
                 "transport": "sse-sim",
@@ -81,13 +82,6 @@ pub fn run(
         }
     }
     Ok(())
-}
-
-fn store_json(value: &yangforge_core::gnmi::StoreValue) -> serde_json::Value {
-    match value {
-        yangforge_core::gnmi::StoreValue::Scalar(text) => serde_json::json!(text),
-        yangforge_core::gnmi::StoreValue::List(values) => serde_json::json!(values),
-    }
 }
 
 fn set_failure(error: yangforge_core::gnmi::SetError) -> Failure {

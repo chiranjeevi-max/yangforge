@@ -1,13 +1,14 @@
 //! gNMI-shaped Get, Set, and clock endpoints.
 
 use crate::error::ApiError;
+use crate::gnmi_json::{store_value_json, update_value};
 use crate::json_body::JsonBody;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use yangforge_core::gnmi::{Encoding, ReadType, Rendered, StoreValue, get as gnmi_get};
+use yangforge_core::gnmi::{Encoding, ReadType, get as gnmi_get};
 
 /// `POST /api/gnmi/get`.
 pub async fn get(State(state): State<AppState>, body: JsonBody) -> Result<Json<Value>, ApiError> {
@@ -60,26 +61,6 @@ async fn get_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     }))
 }
 
-fn update_value(update: &yangforge_core::gnmi::Update) -> Value {
-    if update.is_list {
-        return Value::Array(update.values.iter().map(rendered_json).collect());
-    }
-    match update.values.as_slice() {
-        [] => Value::Null,
-        [one] => rendered_json(one),
-        many => Value::Array(many.iter().map(rendered_json).collect()),
-    }
-}
-
-fn rendered_json(value: &Rendered) -> Value {
-    match value {
-        Rendered::String(text) => json!(text),
-        Rendered::Number(number) => json!(number),
-        Rendered::Boolean(flag) => json!(flag),
-        Rendered::Empty => json!([null]),
-    }
-}
-
 fn get_error(error: yangforge_core::gnmi::GetError) -> ApiError {
     let status = if error.class == "ambiguous_node" {
         StatusCode::CONFLICT
@@ -125,13 +106,6 @@ pub async fn set(State(state): State<AppState>, body: JsonBody) -> Result<Json<V
         },
         "timestamp_ns": state.now_ns(),
     })))
-}
-
-fn store_value_json(value: &StoreValue) -> Value {
-    match value {
-        StoreValue::Scalar(text) => json!(text),
-        StoreValue::List(values) => json!(values),
-    }
 }
 
 /// `POST /api/gnmi/clock`.

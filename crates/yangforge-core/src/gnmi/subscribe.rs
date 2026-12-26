@@ -329,6 +329,44 @@ fn combine(prefix: Option<&GnmiPath>, path: &GnmiPath) -> Result<GnmiPath, Strin
     Ok(GnmiPath { origin, elems })
 }
 
+/// A rendered subscription value retains the schema shape even for singleton lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventValue {
+    /// One leaf.
+    Scalar(Rendered),
+    /// A leaf-list in data order.
+    List(Vec<Rendered>),
+}
+
+impl super::store::Update {
+    /// Moves a Get result into a subscription without dropping the leaf-list marker.
+    pub fn into_event_value(self) -> (String, Option<EventValue>) {
+        let value = if self.is_list {
+            Some(EventValue::List(self.values))
+        } else {
+            self.values.into_iter().next().map(EventValue::Scalar)
+        };
+        (self.path, value)
+    }
+}
+
+impl EventValue {
+    /// A compact estimate of the encoded value size.
+    pub fn byte_len(&self) -> usize {
+        let values = match self {
+            Self::Scalar(one) => std::slice::from_ref(one),
+            Self::List(items) => items.as_slice(),
+        };
+        values
+            .iter()
+            .map(|item| match item {
+                Rendered::String(text) => text.len(),
+                _ => item.display().len(),
+            })
+            .sum()
+    }
+}
+
 /// One SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -341,9 +379,9 @@ pub struct Event {
     /// `sync`, `update`, or `delete`.
     pub op: &'static str,
     /// Current value, when one exists.
-    pub value: Option<Vec<Rendered>>,
+    pub value: Option<EventValue>,
     /// Previous value, when the event reports a change.
-    pub previous: Option<Vec<Rendered>>,
+    pub previous: Option<EventValue>,
     /// Simulated timestamp in nanoseconds.
     pub ts_ns: u64,
     /// Effective mode spelling.
@@ -355,14 +393,10 @@ pub struct Event {
 impl Event {
     /// A compact estimate of the encoded value size.
     pub fn value_bytes(&self) -> usize {
-        let mut total = self.path.len();
-        for rendered in self.value.iter().flatten() {
-            total = total.saturating_add(rendered.display().len());
-        }
-        for rendered in self.previous.iter().flatten() {
-            total = total.saturating_add(rendered.display().len());
-        }
-        total
+        self.path
+            .len()
+            .saturating_add(self.value.as_ref().map_or(0, EventValue::byte_len))
+            .saturating_add(self.previous.as_ref().map_or(0, EventValue::byte_len))
     }
 }
 

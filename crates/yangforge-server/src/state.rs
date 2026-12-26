@@ -131,7 +131,7 @@ pub struct Subscription {
     /// Whether one SSE reader holds the stream.
     pub reader: std::sync::atomic::AtomicBool,
     /// Last emitted value per event path, for suppression and diffs.
-    pub last_values: BTreeMap<String, Vec<yangforge_core::gnmi::Rendered>>,
+    pub last_values: BTreeMap<String, yangforge_core::gnmi::EventValue>,
     /// Tick of the last emitted event.
     pub last_event_tick: u64,
     /// Tick after which the subscription is expired.

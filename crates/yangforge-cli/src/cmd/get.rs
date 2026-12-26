@@ -34,11 +34,7 @@ pub fn run(
                 "timestamp_ns": notification.timestamp_ns,
                 "update": notification.updates.iter().map(|update| serde_json::json!({
                     "path": update.path,
-                    "value": if update.is_list {
-                        serde_json::Value::Array(update.values.iter().map(rendered_json).collect())
-                    } else {
-                        update.values.first().map(rendered_json).unwrap_or(serde_json::Value::Null)
-                    },
+                    "value": yangforge_server::gnmi_json::update_value(update),
                     "defaulted": update.defaulted,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
@@ -86,13 +82,4 @@ pub fn run(
         );
     }
     Ok(())
-}
-
-fn rendered_json(value: &yangforge_core::gnmi::Rendered) -> serde_json::Value {
-    match value {
-        yangforge_core::gnmi::Rendered::String(text) => serde_json::json!(text),
-        yangforge_core::gnmi::Rendered::Number(number) => serde_json::json!(number),
-        yangforge_core::gnmi::Rendered::Boolean(flag) => serde_json::json!(flag),
-        yangforge_core::gnmi::Rendered::Empty => serde_json::json!([null]),
-    }
 }

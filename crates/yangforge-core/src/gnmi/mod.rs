@@ -28,8 +28,8 @@ pub use store::{
     resolved_canonical,
 };
 pub use subscribe::{
-    Encoding, Event, Mode, PathSubscription, SubscribeError, SubscribeRequest, ValidatedPath,
-    ValidatedRequest, validate_request,
+    Encoding, Event, EventValue, Mode, PathSubscription, SubscribeError, SubscribeRequest,
+    ValidatedPath, ValidatedRequest, validate_request,
 };
 pub use telemetry::{Telemetry, TelemetryError, TelemetryKind};
 pub use value::{Rendered, StoreValue, render_scalar, render_store_value};

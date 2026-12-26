@@ -330,6 +330,38 @@ fn get_and_set_use_the_documented_exit_codes() {
     ]);
     assert_eq!(code(&output), 0, "{}", text(&output));
     assert!(text(&output).contains("9000"));
+
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    let ports = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/ports";
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store).expect("file")).expect("store");
+    assert_eq!(saved["entries"][mtu], "9000");
+    assert_eq!(saved["entries"][ports], serde_json::json!(["Ethernet0"]));
+    let repeat = || {
+        run(&[
+            "set",
+            "--schema",
+            "fixtures/yang/real",
+            "--schema",
+            "fixtures/yang/sonic",
+            "--datastore",
+            store.to_str().expect("path"),
+            "--ops",
+            good.to_str().expect("path"),
+            "--json",
+        ])
+    };
+    for value in [serde_json::json!("9000"), serde_json::json!(["9000"])] {
+        saved["entries"][mtu] = value;
+        std::fs::write(&store, saved.to_string()).expect("store");
+        let output = repeat();
+        assert_eq!(code(&output), 0, "{}", text(&output));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("set");
+        assert_eq!(result["noop"], true, "{result}");
+    }
+    saved["entries"][ports] = serde_json::json!(["Ethernet0", 4]);
+    std::fs::write(&store, saved.to_string()).expect("store");
+    assert_eq!(code(&repeat()), 1);
 }
 
 #[test]

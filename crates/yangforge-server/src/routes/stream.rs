@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use yangforge_core::gnmi::store::subscription_updates;
 use yangforge_core::gnmi::{
-    Change, Encoding, Event, GnmiPath, Mode, PathSubscription, Rendered, SubscribeRequest,
-    Telemetry, ValidatedPath, parse_path, validate_request,
+    Change, Encoding, Event, EventValue, GnmiPath, Mode, PathSubscription, Rendered,
+    SubscribeRequest, Telemetry, ValidatedPath, parse_path, validate_request,
 };
 
 /// The per-subscription ring.
@@ -120,8 +120,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         )
         .into_iter()
         .filter_map(|(_, values)| values)
-        .flatten()
-        .map(|value| value.display().len())
+        .map(|value| value.byte_len())
         .sum::<usize>();
         if bytes > VALUE_LIMIT {
             return Err(ApiError::limit(format!(
@@ -169,9 +168,7 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
                 path,
             );
             for (event_path, values) in events {
-                subscription
-                    .last_values
-                    .insert(event_path.clone(), values.clone().unwrap_or_default());
+                subscription.remember(&event_path, values.as_ref());
                 push_event(
                     &mut subscription,
                     event_path,
@@ -354,7 +351,7 @@ fn current_events(
     telemetry: &BTreeMap<String, Telemetry>,
     now: u64,
     path: &ValidatedPath,
-) -> Vec<(String, Option<Vec<Rendered>>)> {
+) -> Vec<(String, Option<EventValue>)> {
     let schema = &generation.compiled.schema;
     if let Some(point) = telemetry.get(&path.canonical) {
         let sample = point.sample(telemetry_ordinal(now));
@@ -363,7 +360,7 @@ fn current_events(
         } else {
             Rendered::String(sample.to_string())
         };
-        return vec![(path.canonical.clone(), Some(vec![rendered]))];
+        return vec![(path.canonical.clone(), Some(EventValue::Scalar(rendered)))];
     }
     let updates = subscription_updates(
         schema,
@@ -377,8 +374,18 @@ fn current_events(
     }
     updates
         .into_iter()
-        .map(|update| (update.path, Some(update.values)))
+        .map(yangforge_core::gnmi::Update::into_event_value)
         .collect()
+}
+
+impl Subscription {
+    fn remember(&mut self, path: &str, value: Option<&EventValue>) {
+        if let Some(value) = value {
+            self.last_values.insert(path.to_owned(), value.clone());
+        } else {
+            self.last_values.remove(path);
+        }
+    }
 }
 
 struct Emit {
@@ -404,8 +411,8 @@ fn close_rate_limited(subscription: &mut Subscription, pending: u64, window_ms: 
 fn push_event(
     subscription: &mut Subscription,
     path: String,
-    value: Option<Vec<Rendered>>,
-    previous: Option<Vec<Rendered>>,
+    value: Option<EventValue>,
+    previous: Option<EventValue>,
     emit: Emit,
 ) -> bool {
     if subscription.closed.is_some() {
@@ -494,8 +501,7 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
                 let previous = sub.last_values.get(&event_path).cloned();
                 if previous != values {
                     let op = if values.is_some() { "update" } else { "delete" };
-                    sub.last_values
-                        .insert(event_path.clone(), values.clone().unwrap_or_default());
+                    sub.remember(&event_path, values.as_ref());
                     push_event(
                         &mut sub,
                         event_path,
@@ -663,8 +669,7 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                             if path.suppress_redundant && previous == values {
                                 continue;
                             }
-                            sub.last_values
-                                .insert(event_path.clone(), values.clone().unwrap_or_default());
+                            sub.remember(&event_path, values.as_ref());
                             if push_event(
                                 &mut sub,
                                 event_path,
@@ -705,8 +710,7 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                     let events =
                         current_events(&generation, &snapshot, &state.inner.telemetry, now, &path);
                     for (event_path, values) in events {
-                        sub.last_values
-                            .insert(event_path.clone(), values.clone().unwrap_or_default());
+                        sub.remember(&event_path, values.as_ref());
                         push_event(
                             &mut sub,
                             event_path,
@@ -922,8 +926,8 @@ fn event_from_core(event: &Event) -> SseEvent {
         "subscription": event.subscription,
         "path": event.path,
         "op": event.op,
-        "value": event.value.as_ref().map(|values| values_json(values.as_slice())),
-        "previous": event.previous.as_ref().map(|values| values_json(values.as_slice())),
+        "value": event.value.as_ref().map(crate::gnmi_json::event_value),
+        "previous": event.previous.as_ref().map(crate::gnmi_json::event_value),
         "ts_ns": event.ts_ns,
         "mode": event.mode,
         "reason": event.reason,
@@ -943,22 +947,6 @@ fn close_event(close: &StreamClose) -> SseEvent {
         })
         .to_string(),
     )
-}
-
-fn values_json(values: &[Rendered]) -> Value {
-    let rendered: Vec<Value> = values
-        .iter()
-        .map(|value| match value {
-            Rendered::String(text) => json!(text),
-            Rendered::Number(number) => json!(number),
-            Rendered::Boolean(flag) => json!(flag),
-            Rendered::Empty => json!([null]),
-        })
-        .collect();
-    match rendered.as_slice() {
-        [one] => one.clone(),
-        many => Value::Array(many.to_vec()),
-    }
 }
 
 /// `DELETE /api/gnmi/subscribe/{id}`.
