@@ -251,6 +251,12 @@ export function menu(options: MenuOptions): MenuHandle {
       close();
     }));
     panel.hidden = false;
+    panel.style.translate = "";
+    const bounds = panel.getBoundingClientRect();
+    const offset = Math.max(8 - bounds.left, Math.min(0, document.documentElement.clientWidth - 8 - bounds.right));
+    if (offset !== 0) {
+      panel.style.translate = `${String(offset)}px`;
+    }
     button.setAttribute("aria-expanded", "true");
     document.addEventListener("pointerdown", outside, true);
     items()[0]?.focus({ preventScroll: true });

@@ -181,11 +181,14 @@ export function createValidateView(ctx: ViewContext): View {
           ),
         );
       }
+      if (currentRun === null) {
+        return items;
+      }
       items.push(
         menuSep(),
         menuLabel("Export"),
-        menuLink("Findings as JSON", exportHref("findings", "json")),
-        menuLink("Findings as Markdown", exportHref("findings", "markdown")),
+        menuLink("Findings as JSON", exportHref("findings", "json", currentRun)),
+        menuLink("Findings as Markdown", exportHref("findings", "markdown", currentRun)),
       );
       return items;
     },

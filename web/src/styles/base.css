@@ -541,7 +541,7 @@ kbd {
   top: calc(100% + 4px);
   right: 0;
   z-index: var(--z-popover);
-  min-width: 220px;
+  min-width: min(220px, calc(100vw - 16px));
   max-width: min(420px, calc(100vw - 16px));
   max-height: min(420px, 70dvh);
   overflow: auto;

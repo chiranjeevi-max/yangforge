@@ -254,8 +254,9 @@ export type ExportFormat = "json" | "markdown";
  * `GET /api/export` answers an attachment, so the workbench links to it
  * instead of fetching: the browser owns the download and its filename.
  */
-export function exportHref(view: ExportView, format: ExportFormat, planId?: string): string {
-  return `/api/export${queryString({ view, format, plan_id: planId })}`;
+export function exportHref(view: ExportView, format: ExportFormat, id: string): string {
+  const key = view === "plan" ? "plan_id" : "run_id";
+  return `/api/export${queryString({ view, format, [key]: id })}`;
 }
 
 export interface ApiClient {

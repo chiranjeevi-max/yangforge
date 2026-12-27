@@ -340,6 +340,22 @@ impl AppState {
         })
     }
 
+    /// Selects the requested run, or the newest run when no id was supplied.
+    pub(crate) fn validation_run(&self, id: Option<&str>) -> Result<Arc<ValidationRun>, ApiError> {
+        let store = match self.inner.validations.lock() {
+            Ok(store) => store,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match id {
+            Some(id) => store.get(id).cloned().ok_or_else(|| {
+                ApiError::not_found(format!("validation run `{id}` is not retained"))
+            }),
+            None => store.latest().cloned().ok_or_else(|| {
+                ApiError::not_found("no validation run is retained; run /api/config/validate")
+            }),
+        }
+    }
+
     /// The active generation and both stores.
     pub fn snapshot(&self) -> LiveSnapshot {
         match self.inner.snapshot.read() {

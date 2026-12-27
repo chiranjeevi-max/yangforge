@@ -164,16 +164,7 @@ fn findings_inner(
     id: &str,
     query: BTreeMap<String, String>,
 ) -> Result<Value, ApiError> {
-    let run = {
-        let store = match state.inner.validations.lock() {
-            Ok(store) => store,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        store
-            .get(id)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found(format!("validation run `{id}` is not retained")))?
-    };
+    let run = state.validation_run(Some(id))?;
     let class = query.get("class").cloned();
     let severity = query.get("severity").cloned();
     let table = query.get("table").cloned();

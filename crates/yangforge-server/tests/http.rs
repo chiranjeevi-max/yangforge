@@ -792,6 +792,40 @@ async fn a_load_path_escape_is_refused() {
 }
 
 #[tokio::test]
+async fn findings_exports_use_the_requested_run_in_both_formats() {
+    let test = test_app();
+    let (status, _, first) = post(
+        &test.app,
+        "/api/config/validate",
+        json!({"snapshot":"config_db/faults.json"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let run = first["run_id"].as_str().expect("id");
+    let (status, _, _) = post(
+        &test.app,
+        "/api/config/validate",
+        json!({"snapshot":"config_db/clean.json"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, latest) = get(&test.app, "/api/export?view=findings").await;
+    assert_eq!(latest["total"], 4);
+    let uri = format!("/api/export?view=findings&run_id={run}");
+    let (status, _, body) = get(&test.app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 41);
+    let (status, _, body) = get(&test.app, &format!("{uri}&format=markdown")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["text"]
+            .as_str()
+            .expect("markdown")
+            .contains("/PORT/Ethernet1/mtu")
+    );
+}
+
+#[tokio::test]
 async fn export_limits_rows_and_sets_an_attachment() {
     let test = test_app();
     let (status, _, _) = post(
@@ -988,6 +1022,12 @@ async fn retained_runs_evict_the_oldest() {
         ids.push(body["run_id"].as_str().expect("id").to_string());
     }
     let (status, _, _) = get(&app, &format!("/api/config/runs/{}/findings", ids[0])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = get(
+        &app,
+        &format!("/api/export?view=findings&run_id={}", ids[0]),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _, _) = get(&app, &format!("/api/config/runs/{}/findings", ids[2])).await;
     assert_eq!(status, StatusCode::OK);

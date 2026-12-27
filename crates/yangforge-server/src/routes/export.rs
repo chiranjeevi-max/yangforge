@@ -86,15 +86,7 @@ fn build(
     };
     let (rows, total, name) = match view {
         "findings" => {
-            let run = {
-                let store = match state.inner.validations.lock() {
-                    Ok(store) => store,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                store.latest().cloned().ok_or_else(|| {
-                    ApiError::not_found("no validation run is retained; run /api/config/validate")
-                })?
-            };
+            let run = state.validation_run(query.get("run_id").map(String::as_str))?;
             let total = run.report.findings_total;
             let rows: Vec<Value> = run
                 .report

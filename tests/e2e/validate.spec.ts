@@ -8,6 +8,21 @@ async function countOf(page: Page, severity: string): Promise<number> {
   return Number.parseInt(text.replaceAll(",", ""), 10);
 }
 
+test("downloads the visible validation after another run finishes", async ({ page }) => {
+  await gotoView(page, "validate");
+  await waitValidateReady(page);
+  await page.getByRole("button", { name: "Run history and export" }).click();
+  const menu = page.getByRole("group", { name: "Run history and export" });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const link = menu.getByRole("link", { name: "Findings as JSON" });
+  const href = await link.getAttribute("href");
+  expect(href).toContain("run_id=");
+  const newer = await page.request.post("/api/config/validate", { data: { snapshot: "config_db/clean.json" } });
+  expect(newer.ok()).toBeTruthy();
+  const response = await page.request.get(href ?? "");
+  expect(await response.json()).toMatchObject({ total: 41 });
+});
+
 test("finds the faults, filters by severity, reads the range violation, and opens it in Schema", async ({
   page,
 }) => {
