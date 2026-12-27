@@ -365,6 +365,43 @@ fn get_and_set_use_the_documented_exit_codes() {
 }
 
 #[test]
+fn stream_reports_only_changes_under_the_requested_path() {
+    let ops = temp("change.json");
+    let admin = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    std::fs::write(
+        &ops,
+        serde_json::json!({"update":[{"path":admin,"value":"down"},{"path":mtu,"value":9000}]})
+            .to_string(),
+    )
+    .expect("ops");
+    let output = run(&[
+        "stream",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--path",
+        mtu,
+        "--mode",
+        "on_change",
+        "--ops",
+        ops.to_str().expect("path"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let rows: Vec<serde_json::Value> = text(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("row"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1]["path"], mtu);
+    assert_eq!(rows[1]["value"], 9000);
+}
+
+#[test]
 fn stream_emits_the_requested_events() {
     let output = run(&[
         "stream",

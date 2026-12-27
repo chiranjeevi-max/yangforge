@@ -23,12 +23,7 @@ pub fn run(
     let schema = load_schema_many(schema_paths)?;
     let bindings = bindings();
     let store = load_datastore(&schema, &bindings, datastore_path)?;
-    let text = std::fs::read_to_string(ops_path)
-        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
-    let body: Value = serde_json::from_str(&text)
-        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
-    let request = yangforge_server::gnmi_request::parse_set_request(&body)
-        .map_err(|error| Failure::input(error.message))?;
+    let request = read_ops(ops_path)?;
     let (candidate, outcome) = apply(&schema, &store, &request).map_err(set_failure)?;
     if let Some(path) = out {
         write_datastore(path, &candidate)?;
@@ -82,6 +77,15 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+pub(super) fn read_ops(ops_path: &Path) -> Result<yangforge_core::gnmi::SetRequest, Failure> {
+    let text = std::fs::read_to_string(ops_path)
+        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
+    let body: Value = serde_json::from_str(&text)
+        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
+    yangforge_server::gnmi_request::parse_set_request(&body)
+        .map_err(|error| Failure::input(error.message))
 }
 
 fn set_failure(error: yangforge_core::gnmi::SetError) -> Failure {

@@ -112,8 +112,8 @@ pub struct Subscription {
     pub id: String,
     /// Pinned generation.
     pub generation: Arc<Generation>,
-    /// Validated request.
-    pub request: yangforge_core::gnmi::ValidatedRequest,
+    /// Subscription paths in request order, each with its own schedule and history.
+    pub paths: Vec<yangforge_core::gnmi::stream::PathStream>,
     /// Next sequence number.
     pub seq: u64,
     /// Total events ever produced, for the 1,000,000 bound.
@@ -130,14 +130,8 @@ pub struct Subscription {
     pub closed: Option<StreamClose>,
     /// Whether one SSE reader holds the stream.
     pub reader: std::sync::atomic::AtomicBool,
-    /// Last emitted value per event path, for suppression and diffs.
-    pub last_values: BTreeMap<String, yangforge_core::gnmi::EventValue>,
-    /// Tick of the last emitted event.
-    pub last_event_tick: u64,
     /// Tick after which the subscription is expired.
     pub expiry_tick: u64,
-    /// Last emitted interval ordinal per subscription path.
-    pub last_sample_ordinal: BTreeMap<String, u64>,
     /// Wakes the SSE writer.
     pub notify: broadcast::Sender<()>,
 }

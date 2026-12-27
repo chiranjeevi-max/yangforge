@@ -146,6 +146,107 @@ async fn read_events(app: &axum::Router, id: &str, wanted: usize) -> Vec<Value> 
         .collect()
 }
 
+const ALIAS: &str = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/alias";
+const ADMIN: &str = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
+
+async fn advance(app: &axum::Router, ms: u64) {
+    let (status, body) = post(app, "/api/gnmi/clock", json!({"advance_ms":ms})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn samples_start_at_subscription_time_and_keep_separate_intervals() {
+    let test = test_app();
+    advance(&test.app, 5000).await;
+    let (status, body) = subscribe(
+        &test.app,
+        json!({"subscription":[
+            {"path":ALIAS,"mode":"SAMPLE","sample_interval":"1s","updates_only":true},
+            {"path":ALIAS,"mode":"SAMPLE","sample_interval":"2s","updates_only":true}
+        ]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    advance(&test.app, 1000).await;
+    let events = read_events(&test.app, id, 2).await;
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert_eq!(
+            event["ts_ns"],
+            yangforge_core::gnmi::START_NS + 6_000_000_000,
+            "{event}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn updates_only_seeds_the_baseline_without_emitting_sync() {
+    let test = test_app();
+    let (status, body) = subscribe(&test.app, json!({"subscription":[
+        {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"1s"},
+        {"path":ADMIN,"mode":"ON_CHANGE","heartbeat_interval":"1s"},
+        {"path":ALIAS,"mode":"SAMPLE","sample_interval":"1s","updates_only":true,"suppress_redundant":true}
+    ]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    assert_eq!(body["first_seq"], 1);
+    advance(&test.app, 500).await;
+    let (status, _) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":ADMIN,"value":"down"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    advance(&test.app, 500).await;
+    advance(&test.app, 500).await;
+    let events = read_events(&test.app, id, 4).await;
+    let seen: Vec<_> = events
+        .iter()
+        .map(|event| {
+            (
+                event["path"].as_str().expect("path"),
+                event["reason"].as_str().expect("reason"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (ADMIN, "sync"),
+            (ADMIN, "change"),
+            (ALIAS, "heartbeat"),
+            (ADMIN, "heartbeat")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn updates_only_does_not_emit_an_unrelated_set() {
+    let test = test_app();
+    let (_, body) = subscribe(
+        &test.app,
+        json!({"subscription":[
+            {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true}
+        ]}),
+    )
+    .await;
+    let id = body["subscription"].as_str().expect("id");
+    for (path, value) in [(ADMIN, json!("down")), (ALIAS, json!("uplink"))] {
+        let (status, _) = post(
+            &test.app,
+            "/api/gnmi/set",
+            json!({"update":[{"path":path,"value":value}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let events = read_events(&test.app, id, 1).await;
+    assert_eq!(events[0]["value"], "uplink");
+    assert_eq!(events[0]["previous"], "e0");
+}
+
 #[tokio::test]
 async fn sse_preserves_single_element_leaf_lists() {
     let test = test_app();

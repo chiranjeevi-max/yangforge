@@ -11,6 +11,7 @@ pub mod path;
 pub mod set;
 mod set_validate;
 pub mod store;
+pub mod stream;
 pub mod subscribe;
 pub mod telemetry;
 pub mod value;
