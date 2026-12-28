@@ -78,7 +78,10 @@ the `range_violation` at `/PORT/Ethernet1/mtu`. The stage shows `99999` under
 ACTUAL VALUE beside the ALLOWED CONSTRAINT `1..9216` and highlights the line
 from the supplied JSON, as in the screenshot at the top. Select
 **Open in Schema →** to inspect the `uint16` leaf that defines the range.
-**Paste / Drop JSON** validates a snapshot you supply instead of a fixture.
+Select **Watch in gNMI →** and enter `Ethernet0` for the port name. Select
+**Start** in gNMI to watch that port’s MTU.
+
+To validate your own snapshot, use **Paste / Drop JSON** on **Validate**.
 
 Validation reports unsupported checks as `unverifiable` and names unmapped
 tables and unknown fields; it never counts them as passed or failed.
@@ -140,7 +143,8 @@ the supported `must` and `when` expressions.
 ## HTTP API
 
 With the server running, use `curl` and `jq` to run the same validation and
-fetch its range findings.
+fetch its range findings. Use the same run ID to export the full report,
+up to 2,000 rows.
 
 ```bash
 api=http://127.0.0.1:4400/api
@@ -153,6 +157,8 @@ run_id=$(
 curl -fsS \
   "$api/config/runs/$run_id/findings?class=range_violation" |
   jq '.findings[] | {pointer, line, schema_path}'
+curl -fsS "$api/export?view=findings&format=json&run_id=$run_id" |
+  jq '{total, exported, truncated}'
 ```
 
 For telemetry, `POST /api/gnmi/subscribe` returns a `subscription` ID.
