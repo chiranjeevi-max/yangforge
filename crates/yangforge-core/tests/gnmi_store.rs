@@ -62,6 +62,33 @@ fn store() -> Datastore {
 }
 
 #[test]
+fn datastore_cardinality_follows_the_schema_without_losing_values() {
+    let schema = sonic_schema();
+    let bindings = bindings();
+    let load = |bytes: &[u8]| {
+        let projected = project("config_db.json", bytes, &bindings).expect("snapshot");
+        from_instance(&schema, &bindings, &projected.instance)
+    };
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    let ports = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/ports";
+    let bad = load(br#"{"PORT":{"Ethernet0":{"mtu":["9000","9100"]}}}"#);
+    assert!(
+        bad.expect_err("two values on a scalar leaf")
+            .to_string()
+            .contains(mtu)
+    );
+    let store = load(
+        br#"{"ACL_TABLE":{"DATAACL":{"ports":"Ethernet0"}},"PORT":{"Ethernet0":{"mtu":["9000"]}}}"#,
+    )
+    .expect("single values");
+    assert_eq!(
+        store.get(ports).expect("ports").value,
+        StoreValue::List(vec!["Ethernet0".to_owned()])
+    );
+    assert_eq!(store.get(mtu).expect("mtu").value.scalar(), Some("9000"));
+}
+
+#[test]
 fn a_clean_snapshot_projects_into_gnmi_paths() {
     let schema = sonic_schema();
     let store = store();

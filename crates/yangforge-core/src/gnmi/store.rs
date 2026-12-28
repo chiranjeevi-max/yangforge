@@ -71,15 +71,7 @@ impl Datastore {
         let Some(node) = resolved.node() else {
             return Err(StoreError::RootNotAValue);
         };
-        let value = match (schema.kind(node), value) {
-            (Some(NodeKind::Leaf), value @ StoreValue::Scalar(_))
-            | (Some(NodeKind::LeafList), value @ StoreValue::List(_)) => value,
-            // Earlier datastore manifests stored every leaf as a singleton array.
-            (Some(NodeKind::Leaf), StoreValue::List(mut items)) if items.len() == 1 => {
-                StoreValue::Scalar(items.remove(0))
-            }
-            _ => return Err(StoreError::ValueShape(key)),
-        };
+        let value = value_for_node(schema, node, &key, value)?;
         self.entries.insert(key, Entry { node, value, state });
         Ok(())
     }
@@ -172,6 +164,24 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+fn value_for_node(
+    schema: &Schema,
+    node: u32,
+    path: &str,
+    value: StoreValue,
+) -> Result<StoreValue, StoreError> {
+    match (schema.kind(node), value) {
+        (Some(NodeKind::Leaf), value @ StoreValue::Scalar(_))
+        | (Some(NodeKind::LeafList), value @ StoreValue::List(_)) => Ok(value),
+        (Some(NodeKind::LeafList), StoreValue::Scalar(text)) => Ok(StoreValue::List(vec![text])),
+        // Earlier datastore manifests stored every leaf as a singleton array.
+        (Some(NodeKind::Leaf), StoreValue::List(mut items)) if items.len() == 1 => {
+            Ok(StoreValue::Scalar(items.remove(0)))
+        }
+        _ => Err(StoreError::ValueShape(path.to_owned())),
+    }
+}
+
 /// Builds a configuration datastore from a projected config_db instance.
 pub fn from_instance(
     schema: &Schema,
@@ -236,11 +246,12 @@ pub fn from_instance(
                     FieldValue::Scalar(text) => StoreValue::Scalar(text.clone()),
                     FieldValue::Array(items) => StoreValue::List(items.clone()),
                 };
+                let value = value_for_node(schema, leaf, &path, store_value)?;
                 store.entries.insert(
                     path,
                     Entry {
                         node: leaf,
-                        value: store_value,
+                        value,
                         state: false,
                     },
                 );
