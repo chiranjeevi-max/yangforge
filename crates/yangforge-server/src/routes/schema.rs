@@ -10,9 +10,9 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
-use yangforge_core::LoadUnit;
 use yangforge_core::gnmi::parse_path;
 use yangforge_core::schema::node::NodeKind;
+use yangforge_core::{LoadUnit, TypeError};
 
 /// `GET /api/schema`.
 pub async fn summary(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -249,7 +249,7 @@ async fn compile_inner(state: AppState, body: Value) -> Result<Value, ApiError> 
         }
     };
     let schema = &generation.compiled.schema;
-    state.install_generation(generation.clone()).await;
+    state.install_generation(generation.clone()).await?;
     Ok(json!({
         "schema_id": generation.id,
         "generation": generation.id,
@@ -412,7 +412,13 @@ fn node_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value,
         }
         for key in schema.key_ids(node) {
             if let Some(name) = schema.name(key) {
-                required_keys.push(json!({"step":step, "name":name}));
+                let allow_empty = schema.type_of(key).is_none_or(|ty| {
+                    matches!(
+                        ty.parse("", &schema.types),
+                        Ok(_) | Err(TypeError::Unsupported { .. })
+                    )
+                });
+                required_keys.push(json!({"step": step, "name": name, "allow_empty": allow_empty}));
             }
         }
     }

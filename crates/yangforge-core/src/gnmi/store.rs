@@ -107,18 +107,24 @@ impl Datastore {
             .filter(move |(key, _)| key_matches_prefix(key, prefix))
     }
 
-    /// Re-resolves stored node ids against a new schema generation.
-    ///
-    /// An entry whose path no longer resolves is dropped rather than rendered
-    /// against a stale node id.
-    pub fn rebase(&mut self, schema: &Schema) {
-        self.entries.retain(|key, entry| {
+    /// Re-resolves surviving entries without changing the live store on failure.
+    pub fn rebased(&self, schema: &Schema) -> Result<Self, StoreError> {
+        let mut rebased = Self::new();
+        for (key, entry) in &self.entries {
             let Some(node) = stored_node(schema, key) else {
-                return false;
+                continue;
             };
-            entry.node = node;
-            true
-        });
+            let value = value_for_node(schema, node, key, entry.value.clone())?;
+            rebased.entries.insert(
+                key.clone(),
+                Entry {
+                    node,
+                    value,
+                    state: entry.state,
+                },
+            );
+        }
+        Ok(rebased)
     }
 }
 

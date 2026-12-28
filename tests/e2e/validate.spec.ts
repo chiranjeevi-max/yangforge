@@ -23,6 +23,27 @@ test("downloads the visible validation after another run finishes", async ({ pag
   expect(await response.json()).toMatchObject({ total: 41 });
 });
 
+test("a keyboard snapshot change closes the previous run's export menu", async ({ page }) => {
+  await gotoView(page, "validate");
+  await waitValidateReady(page);
+  const more = page.getByRole("button", { name: "Run history and export" });
+  const link = page.getByRole("link", { name: "Findings as JSON" });
+  await more.click();
+  const previous = await link.getAttribute("href");
+  const snapshot = page.getByLabel("Snapshot", { exact: true });
+  await snapshot.focus();
+  const validated = page.waitForResponse((response) => response.url().endsWith("/api/config/validate"));
+  await snapshot.press("c");
+  const { run_id } = await (await validated).json();
+  await expect(snapshot).toHaveValue("clean.json");
+  await waitValidateReady(page);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  const current = await link.getAttribute("href");
+  expect(current).not.toBe(previous);
+  expect(current).toContain(`run_id=${run_id}`);
+});
+
 test("finds the faults, filters by severity, reads the range violation, and opens it in Schema", async ({
   page,
 }) => {

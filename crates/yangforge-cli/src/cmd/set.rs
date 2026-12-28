@@ -88,7 +88,7 @@ pub(super) fn read_ops(ops_path: &Path) -> Result<yangforge_core::gnmi::SetReque
         .map_err(|error| Failure::input(error.message))
 }
 
-fn set_failure(error: yangforge_core::gnmi::SetError) -> Failure {
+pub(super) fn set_failure(error: yangforge_core::gnmi::SetError) -> Failure {
     match error.class {
         "read_only" | "key_delete" | "key_conflict" | "path_wildcard" => {
             Failure::refused(error.to_string())

@@ -251,7 +251,7 @@ export function createValidateView(ctx: ViewContext): View {
   // ---- rendering ------------------------------------------------------------
   let active = false;
   let autoRan = false;
-  let lastRun = "";
+  let lastRun: string | null = null;
   let lastClassKey = "";
   let lastTableKey = "";
   let lastValidate: AppState["validate"] | null = null;
@@ -294,10 +294,14 @@ export function createValidateView(ctx: ViewContext): View {
       button.setAttribute("aria-pressed", String(state.validateFilter.severity === item.severity));
     }
     validateButton.disabled = state.validate.status === "loading";
-    if (ready !== null && ready.response.run_id !== lastRun) {
-      lastRun = ready.response.run_id;
-      strict = ready.response.strict;
-      strictSwitch.set(strict);
+    const runId = ready?.response.run_id ?? null;
+    if (runId !== lastRun) {
+      more.close();
+      lastRun = runId;
+      if (ready !== null) {
+        strict = ready.response.strict;
+        strictSwitch.set(strict);
+      }
     }
   }
 

@@ -121,6 +121,47 @@ test("an unknown path shows an inline error with Clear path and Retry", async ({
   expect(issues).toEqual([]);
 });
 
+test("Watch keeps an explicitly empty string key in a composite path", async ({ page }) => {
+  await gotoView(page, "schema");
+  await waitSchemaReady(page);
+  const input = page.locator("#schema-path-input");
+  await input.fill("/pg:sonic-bgp-peergroup/BGP_PEER_GROUP/BGP_PEER_GROUP_LIST/peer_group_name");
+  await input.press("Enter");
+  await expect(page.locator(".spec-name")).toHaveText("peer_group_name");
+  await page.locator(".spec-watch").click();
+  await page.getByRole("textbox", { name: "BGP_PEER_GROUP_LIST / vrf_name" }).fill("default");
+  await page.getByRole("textbox", { name: "BGP_PEER_GROUP_LIST / peer_group_name" }).press("Enter");
+  await expect(page.locator(".gnmi-path-name").first()).toHaveAttribute(
+    "title",
+    "sonic-bgp-peergroup:/sonic-bgp-peergroup/BGP_PEER_GROUP/BGP_PEER_GROUP_LIST[vrf_name=default][peer_group_name=]/peer_group_name",
+  );
+  await page.locator(".gnmi-run button").click();
+  await expect(page.locator(".gnmi-run-status")).toContainText("Open");
+  await page.locator(".gnmi-run button").click();
+});
+
+test("Watch uses the loaded tree when older node details omit ancestor keys", async ({ page }) => {
+  await page.route("**/api/schema/node?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    delete json.required_keys;
+    await route.fulfill({ response, json });
+  });
+  await gotoView(page, "schema");
+  await waitSchemaReady(page);
+  const input = page.locator("#schema-path-input");
+  await input.fill(ADMIN);
+  await input.press("Enter");
+  await expect(page.locator(".spec-name")).toHaveText("admin_status");
+  await page.locator(".spec-watch").click();
+  const key = page.getByRole("textbox", { name: "PORT_LIST / name" });
+  await key.fill("Ethernet0");
+  await key.press("Enter");
+  await expect(page.locator(".gnmi-path-name").first()).toHaveAttribute(
+    "title", "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status",
+  );
+});
+
 test("watching a list leaf collects the ancestor keys before subscribing", async ({ page }) => {
   await gotoView(page, "schema");
   await waitSchemaReady(page);
@@ -130,6 +171,7 @@ test("watching a list leaf collects the ancestor keys before subscribing", async
   await page.locator(".spec-watch").click();
   const key = page.getByRole("textbox", { name: "PORT_LIST / name" });
   await expect(key).toBeFocused();
+  await expect(key).toHaveAttribute("required", "");
   await key.fill("Ethernet0");
   await key.press("Enter");
   await expect(page.locator(".gnmi-path-name").first()).toHaveAttribute(

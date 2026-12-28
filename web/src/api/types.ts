@@ -235,12 +235,18 @@ export interface SchemaConstraint {
   column: number;
 }
 
+export interface SchemaPathKey {
+  step: number;
+  name: string;
+  allow_empty?: boolean;
+}
+
 export interface SchemaNodeDetail {
   schema_id: number;
   path: string;
   gnmi_path: string;
   identity: string;
-  required_keys: { step: number; name: string }[];
+  required_keys?: SchemaPathKey[];
   name: string;
   kind: NodeKind;
   module: string | null;

@@ -107,8 +107,7 @@ pub fn run(
         && let Some(ops_path) = ops
     {
         let request = super::set::read_ops(ops_path)?;
-        let (candidate, _) = apply(&schema, &store, &request)
-            .map_err(|error| Failure::findings(error.to_string()))?;
+        let (candidate, _) = apply(&schema, &store, &request).map_err(super::set::set_failure)?;
         emit(
             &mut stream,
             &candidate,

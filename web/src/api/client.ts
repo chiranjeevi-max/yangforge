@@ -471,6 +471,7 @@ const CLOSE_CODES: ReadonlySet<string> = new Set([
   "stream_expired",
   "cancelled",
   "stream_consumed",
+  "incompatible_value_shape",
   "subscription_too_large",
 ]);
 

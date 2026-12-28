@@ -792,6 +792,40 @@ async fn a_load_path_escape_is_refused() {
 }
 
 #[tokio::test]
+async fn stale_validation_links_cannot_target_a_restarted_server() {
+    let old = test_app();
+    let new = test_app();
+    let validate = |file: &str| json!({"snapshot":format!("config_db/{file}.json")});
+    let (_, _, first) = post(&old.app, "/api/config/validate", validate("faults")).await;
+    let (status, _, _) = post(&new.app, "/api/config/validate", validate("clean")).await;
+    assert_eq!(status, StatusCode::OK);
+    let run = first["run_id"].as_str().expect("old run");
+    for uri in [
+        format!("/api/config/runs/{run}/findings"),
+        format!("/api/export?view=findings&run_id={run}"),
+        format!("/api/export?view=findings&run_id={run}&format=markdown"),
+    ] {
+        assert_eq!(get(&new.app, &uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_late_stop_cannot_cancel_a_new_servers_subscription() {
+    let old = test_app();
+    let new = test_app();
+    let request = json!({"subscription":[{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/alias","mode":"ON_CHANGE"}]});
+    let (_, _, first) = post(&old.app, "/api/gnmi/subscribe", request.clone()).await;
+    let (_, _, second) = post(&new.app, "/api/gnmi/subscribe", request).await;
+    for (response, cancelled) in [(first, false), (second, true)] {
+        let id = response["subscription"].as_str().expect("subscription");
+        let uri = format!("/api/gnmi/subscribe/{id}");
+        let (status, _, reply) = call(&new.app, Method::DELETE, &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply["cancelled"], cancelled);
+    }
+}
+
+#[tokio::test]
 async fn findings_exports_use_the_requested_run_in_both_formats() {
     let test = test_app();
     let (status, _, first) = post(

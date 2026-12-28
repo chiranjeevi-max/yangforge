@@ -301,9 +301,14 @@ start and skip boundaries at or before subscription creation. A Set resets
 the heartbeat only on paths whose values changed. A leaf-list stays a JSON
 array in Get, sync, update, and previous values, including for a single item.
 
-Existing subscriptions retain their original generation. Datastore-backed
-samples use that schema with the stores from the current snapshot after an
-install.
+Schema replacement checks retained configuration and state before publishing
+either store. A leaf-list can become a leaf only if it contains exactly one
+value. A failed conversion returns 422 with the path and leaves the current
+generation active.
+
+Existing subscriptions read the current stores through their original schema.
+If a later Set puts zero or multiple items at a path the pinned schema treats
+as a leaf, the stream closes with `incompatible_value_shape`.
 
 The browser owns a subscription from Start until Stop or a terminal event.
 Stop closes its reader and cancels its server id, including an id returned
@@ -316,11 +321,22 @@ The clock starts at 2026-01-01T00:00:00Z (`1767225600000000000` ns) and advances
 
 ### 8.6 Stream bounds
 
+Each subscription has a 2 MiB budget for previous values across all its
+paths, including overlapping watches and `updates_only` baselines. The estimate
+counts path and string bytes, inline keys and values, and list elements.
+It excludes map and allocator overhead. Exceeding the budget returns 413 at
+creation or closes a live stream with `subscription_too_large`. Closing a
+stream releases its path histories independently of the replay ring.
+
 At most 256 paths per subscription, 64 subscriptions per process, and one SSE reader per subscription id (a second is `stream_consumed`). A subscription whose path resolves to more than 8 KiB of values is refused `subscription_too_large` with the measured size. Each subscription keeps a 1,024-event ring for the inspector and reports `history_start_seq`; the ring never silently drops an event that the SSE writer has not sent. A reconnect carrying `Last-Event-ID` replays from the ring; a gap closes with `stream_gap` and the exact missing sequence range. The per-subscription channel holds 1,024 events; overflow closes the stream with `stream_overflow` and the exact dropped count. Sample emissions draw from one process-wide token bucket that refills at 2,000 events per simulated second and is capped at a 2,000-event burst; an advance whose due samples exceed the bucket closes the heaviest sample subscriptions with `stream_rate_limit`, naming the pending count, rather than queuing without a bound. One million events per subscription ends it with `stream_event_limit`. A subscription past its `expiry_tick` is closed with `stream_expired`. Closed, expired, and cancelled subscriptions release their slots, so the 64-subscription cap is live rather than cumulative, and the cap check and insert share one lock scope.
 
 ## 9. HTTP API and CLI
 
 ### 9.1 Request policy, from day one
+
+Validation, plan and subscription IDs are opaque and scoped to one server
+instance. After a restart, an old findings URL returns 404 and cancelling
+an old subscription returns `cancelled: false`.
 
 Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed responses. `Host` must be `127.0.0.1:4400`, `localhost:4400`, or `server:4400`; `--allowed-host <authority>` appends one exact authority for the e2e port, and the loopback names for `--port` remain accepted. No CORS headers are sent. Every body-bearing `POST`/`PUT`/`PATCH` must be `application/json`; a bodyless `POST` is allowed but still passes the origin checks. A present `Origin` must be a loopback origin or an allowed host; `Sec-Fetch-Site: cross-site` is refused before a handler runs. Bodies cap at 8 MiB through a custom extractor that returns the JSON envelope, not a framework text rejection; path parameters are parsed by hand. A load path resolves inside `fixtures/` or an explicit `--allow-path`, and `..` or a symlink escape is refused. Inline module source is capped at 1 MiB per module and 8 MiB per request and is never written to disk. Errors are `{"error":{"code","message","details","request_id"}}`: `INVALID_REQUEST` 400, `NOT_FOUND` 404, `AMBIGUOUS_NODE` 409, `BUSY` 503, `FORBIDDEN` 403, `LIMIT_EXCEEDED` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `COMPILE_ERROR`/`VALIDATION_FAILED` 422, `PLAN_BLOCKED` 409, `INTERNAL` 500.
 
@@ -365,14 +381,18 @@ A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix we
 | `stream --schema <dir> --datastore <json> --path <p> --mode on_change\|sample --interval 1s --events 20 [--clock-step 1s]` | deterministic offline stream |
 | `serve [--port 4400] [--bind 127.0.0.1] [--static-dir web/dist]` | HTTP server |
 
-The `yangforge.schema.v1` manifest written by `compile --out` includes the
-module sources and enabled `features`. Loading several manifests combines
-their selections. Older files without `features` enable none.
+`compile --out` saves the module sources as `yangforge.schema.v1` when no
+features are enabled. With enabled features it writes `yangforge.schema.v2`,
+which requires a nonempty `features` list. Older readers reject v2. Loading
+several manifests combines their selections across both versions.
+
 The `yangforge.datastore.v1` manifest written by `set --out` stores lexical
 strings for leaves and arrays of strings for leaf-lists. The reader accepts
 older singleton arrays for scalar leaves and rejects arrays that would lose
 values. Offline `stream` uses the same path validation and change detection as
-Subscribe. Its JSON output preserves the types used by Get.
+Subscribe. Its JSON output preserves the types used by Get. Both `stream --ops`
+and `set` exit with 1 for invalid paths, 2 for invalid values and 3 for
+refused operations.
 
 Global flags: `--json`, `--limit`, `--no-color`, `--quiet`, `--max-bytes`. `--schema` and `--strict` are per-command options, because only the commands that read a schema or promote warnings take them. `--json` forces the JSON renderer for every one-shot command and overrides `--format`; `--limit` caps printed table rows; `--max-bytes` caps every input file a command reads. Exit codes: `0` success; `1` usage, I/O, parse, or compile failure; `2` findings at or above `--fail-on` or a blocked plan; `3` refused (path outside the allowlist, read-only write, unsupported statement); `4` a section 11 bound exceeded.
 
@@ -412,7 +432,9 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 - **Schema** (32/68): the header holds the bounded path autocomplete, Module and Kind filters, and [Spec | Split | Graph]. The left pane is a pyang-style virtualized tree. It hides the default `rw` and shows `ro`, `key`, and `*` with right-aligned types. The initial crawl reserves space for roots first, then loads whole branches up to 6,000 nodes. Expand a deferred branch to load its children. If the schema has more than 6,000 roots, `More roots` fetches up to 500 more per click. The tree rejects pages from a different schema generation. The Spec stage shows the breadcrumb, `Watch in gNMI →`, description, copyable display and gNMI paths, type and restrictions, constraints (supported, or unverifiable with the reason), and the SONiC binding. A bad path offers `Clear path` and `Retry`.
   **Watch in gNMI** requests the ancestor list keys from the node detail's
   `required_keys` in schema order. Each `step` is a zero-based data path
-  index. A list at the end of the path can be watched as a prefix.
+  index. The form requires a nonempty value only when `allow_empty` is false.
+  With older servers, Watch reads ancestor keys from the schema tree.
+  A list at the end of the path can be watched as a prefix.
 - **Diff** (46/54): the header holds Before ⇄ After pickers, inline paste, the verdict (`✓ Replay converges` or `✕ Blocked`), an `ops · deps · trimmed` popover for `satisfied_by_existing` edges, Plan, and the `/api/export?view=plan` menu. The left pane groups ops by phase (DETACH, CREATE, UPDATE, DELETE), marks dependencies ↑ and dependents ↓, and ends with a create/update/delete tally. The stage shows the placement reason, a unified field diff, clickable MUST RUN AFTER / REQUIRED BY rows, and trimmed edges. A blocked plan shows its class, message, cycle members, and refusing edges, with `Validate After Snapshot →`.
 - **gNMI** (32/68): the composer holds up to 256 subscription paths, each with a SAMPLE/ON_CHANGE/TARGET_DEFINED mode and an interval, plus advanced heartbeat, suppress_redundant, and updates_only. Start and Stop show the stream state. Below them is a [Subscribe | Get | Set] tab group. Get offers ALL, CONFIG, and STATE. Set always carries the notice that it checks types, keys, and mandatory leaves only. The stage holds the manual clock bar, a 150 px canvas rail with one lane per path (hollow square for sync, amber for update, red for delete, a selection frame, and the playhead), the event log with the 1,024-event ring and paused auto-scroll, and a delta strip showing `previous → value`.
 
@@ -434,6 +456,7 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 | validation / diff runs retained | 16 / 8 | oldest evicted, 404 afterwards |
 | compile / validate-or-diff concurrency | 2 / 4 | `BUSY` 503; a timed-out task holds its permit |
 | API body / SSE event / subscription paths | 8 MiB / 8 KiB / 256 | 413 / `subscription_too_large` / refused |
+| retained path history per subscription | 2 MiB | 413 or `subscription_too_large` on growth |
 | subscriptions / ring / channel | 64 / 1,024 / 1,024 | typed stream close with exact dropped count |
 | stream rate / events per subscription | 2,000/s / 1,000,000 | `stream_rate_limit` / `stream_event_limit` |
 | canvas drawn nodes / labels | 4,000 / 200 per frame | deterministic stride, `sampled` readout |

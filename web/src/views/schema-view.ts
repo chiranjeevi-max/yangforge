@@ -5,7 +5,7 @@
  * kind filters, and the [Spec | Split | Graph] mode.
  */
 
-import type { NodeKind, SchemaConstraint, SchemaNodeDetail } from "../api/types";
+import type { NodeKind, SchemaConstraint, SchemaNodeDetail, SchemaPathKey } from "../api/types";
 import { onThemeChange } from "../app/theme.ts";
 import { createCameraController, type CameraController } from "../canvas/camera.ts";
 import { createCanvasHost, type CanvasHost } from "../canvas/dpr.ts";
@@ -1023,17 +1023,32 @@ export function createSchemaView(ctx: ViewContext): View {
     ctx.navigate({ view: "gnmi", target: null });
   }
 
+  // Older node responses omit key metadata. The tree still lists keys in schema order.
+  function ancestorKeys(steps: string[]): SchemaPathKey[] {
+    const rows = indexFor(store.getState())?.complete.byGnmi;
+    const keys: SchemaPathKey[] = [];
+    for (let index = 1; index < steps.length - 1; index += 1) {
+      const parent = rows?.get(steps.slice(0, index + 1).join("/"));
+      for (const name of parent?.keys ?? []) {
+        keys.push({ step: index - 1, name });
+      }
+    }
+    return keys;
+  }
+
   function watchNode(detail: SchemaNodeDetail): void {
-    if (detail.required_keys.length === 0) {
+    const steps = detail.gnmi_path.split("/");
+    const keys = detail.required_keys ?? ancestorKeys(steps);
+    if (keys.length === 0) {
       watchInGnmi(detail.gnmi_path);
       return;
     }
 
-    const steps = detail.gnmi_path.split("/");
     const form = el("form", { class: "watch-keys" });
     form.append(el("p", { class: "dialog-note mono", text: detail.gnmi_path }));
-    const fields = detail.required_keys.map(({ step, name }) => {
-      const input = el("input", { class: "input mono", attrs: { required: "", spellcheck: "false" } });
+    const fields = keys.map(({ step, name, allow_empty }) => {
+      const input = el("input", { class: "input mono", attrs: { spellcheck: "false" } });
+      input.required = allow_empty === false;
       const index = step + 1; // The origin precedes the first slash.
       form.append(el("label", { class: "field" }, [`${steps[index]} / ${name}`, input]));
       return { index, name, input };

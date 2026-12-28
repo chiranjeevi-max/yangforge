@@ -901,15 +901,134 @@ fn a_missing_subscription_answers_404() {
     });
 }
 
+fn probe_schema(fields: &str) -> Value {
+    json!({"modules":[{"name":"probe.yang","source":format!(
+        r#"module probe {{ yang-version 1.1; namespace "urn:probe"; prefix p; container ports {{ {fields} }} }}"#
+    )}]})
+}
+
+#[tokio::test]
+async fn replacing_a_leaf_list_with_a_leaf_preserves_the_original_generation_on_failure() {
+    let test = test_app();
+    let path = "probe:/ports/labels";
+    let (status, original) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf-list labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{original}");
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":path,"value":["a","b"]}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, error) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["error"]["code"], "COMPILE_ERROR");
+    assert_eq!(error["error"]["details"]["path"], path);
+    let (_, read) = post(&test.app, "/api/gnmi/get", json!({"path":path})).await;
+    assert_eq!(read["schema_id"], original["schema_id"]);
+    assert_eq!(
+        read["notification"][0]["update"][0]["value"],
+        json!(["a", "b"])
+    );
+    let (_, sub) = subscribe(
+        &test.app,
+        json!({"subscription":[{"path":path,"mode":"ON_CHANGE"}]}),
+    )
+    .await;
+    let events = read_events(&test.app, sub["subscription"].as_str().expect("id"), 1).await;
+    assert_eq!(events[0]["value"], json!(["a", "b"]));
+}
+
+#[tokio::test]
+async fn pinned_leaf_stream_closes_when_a_new_list_cannot_be_rendered_as_a_scalar() {
+    let test = test_app();
+    let path = "probe:/ports/labels";
+    let (status, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, live) = subscribe(
+        &test.app,
+        json!({"subscription":[{"path":path, "mode":"ON_CHANGE", "updates_only":true}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    let (status, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf-list labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":path,"value":["a","b"]}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = live["subscription"].as_str().expect("id");
+    let text = collect_events(events_request(&test.app, id, None).await, 1).await;
+    assert!(
+        text.starts_with("event: incompatible_value_shape"),
+        "{text}"
+    );
+    assert!(text.contains(path), "{text}");
+}
+
+#[tokio::test]
+async fn updates_only_history_is_bounded_before_sync_and_after_set() {
+    let test = test_app();
+    let path = "probe:/ports/labels";
+    let (status, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf-list labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let watch = json!({"path":path, "mode":"ON_CHANGE", "updates_only":true});
+    let request = json!({"subscription":vec![watch.clone();256]});
+    let (status, live) = subscribe(&test.app, request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    let values: Vec<_> = (0..400).map(|i| i.to_string()).collect();
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":path,"value":values}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, rejected) = subscribe(&test.app, request).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        rejected["error"]["details"]["class"],
+        "subscription_too_large"
+    );
+    let id = live["subscription"].as_str().expect("id");
+    let text = collect_events(events_request(&test.app, id, None).await, 257).await;
+    assert!(text.contains("event: subscription_too_large"));
+    let (status, _) = subscribe(&test.app, json!({"subscription":[watch]})).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn samples_use_the_pinned_schema_after_nodes_are_renumbered() {
     let test = test_app();
     let path = "probe:/ports/mtu";
-    let module = |fields: &str| {
-        json!({"modules":[{"name":"probe.yang","source":format!(
-            r#"module probe {{ yang-version 1.1; namespace "urn:probe"; prefix p; container ports {{ {fields} }} }}"#
-        )}]})
-    };
     let mut ids = Vec::new();
     for (fields, value) in [
         ("leaf mtu { type uint32; }", "9100"),
@@ -918,7 +1037,7 @@ async fn samples_use_the_pinned_schema_after_nodes_are_renumbered() {
             "9000",
         ),
     ] {
-        let (status, body) = post(&test.app, "/api/schema/compile", module(fields)).await;
+        let (status, body) = post(&test.app, "/api/schema/compile", probe_schema(fields)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let (status, body) = post(
             &test.app,

@@ -125,6 +125,9 @@ pub fn load_units(paths: &[PathBuf]) -> Result<Vec<LoadUnit>, Failure> {
     Ok(units)
 }
 
+const SCHEMA_V1: &str = "yangforge.schema.v1";
+const SCHEMA_V2: &str = "yangforge.schema.v2";
+
 #[derive(serde::Deserialize)]
 struct SchemaManifest {
     format: String,
@@ -151,11 +154,21 @@ pub fn load_schema_many(paths: &[impl AsRef<Path>]) -> Result<Schema, Failure> {
         }
         let manifest: SchemaManifest = serde_json::from_str(&read_snapshot(path)?)
             .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
-        if manifest.format != "yangforge.schema.v1" {
-            return Err(Failure::input(format!(
-                "{} is not a yangforge.schema.v1 manifest",
-                path.display()
-            )));
+        match manifest.format.as_str() {
+            SCHEMA_V2 if manifest.features.is_empty() => {
+                return Err(Failure::input(format!(
+                    "{}: {SCHEMA_V2} requires enabled features",
+                    path.display()
+                )));
+            }
+            SCHEMA_V1 | SCHEMA_V2 => {}
+            _ => {
+                return Err(Failure::input(format!(
+                    "{}: unsupported schema format `{}`",
+                    path.display(),
+                    manifest.format
+                )));
+            }
         }
         options.features.extend(manifest.features);
         units.extend(manifest.modules.into_iter().map(|module| LoadUnit {
@@ -296,7 +309,7 @@ pub fn schema_manifest(
         })
         .collect();
     let value = serde_json::json!({
-        "format": "yangforge.schema.v1",
+        "format": if options.features.is_empty() { SCHEMA_V1 } else { SCHEMA_V2 },
         "digest": format!("{:016x}", compiled.schema.digest),
         "nodes": compiled.schema.nodes.len(),
         "types": compiled.schema.types.len(),

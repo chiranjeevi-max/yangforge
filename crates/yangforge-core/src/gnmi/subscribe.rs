@@ -351,6 +351,19 @@ impl super::store::Update {
 }
 
 impl EventValue {
+    pub(super) fn heap_bytes(&self) -> usize {
+        let string_bytes = |value: &Rendered| match value {
+            Rendered::String(text) => text.len(),
+            _ => 0,
+        };
+        match self {
+            Self::Scalar(value) => string_bytes(value),
+            Self::List(items) => {
+                size_of_val(items.as_slice()) + items.iter().map(string_bytes).sum::<usize>()
+            }
+        }
+    }
+
     /// A compact estimate of the encoded value size.
     pub fn byte_len(&self) -> usize {
         let values = match self {

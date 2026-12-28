@@ -85,7 +85,13 @@ test("a reconnect resumes after events already queued for the next frame", async
   }
 });
 
-for (const code of ["stream_event_limit", "stream_expired", "cancelled"]) {
+for (const code of [
+  "stream_event_limit",
+  "stream_expired",
+  "cancelled",
+  "incompatible_value_shape",
+  "subscription_too_large",
+]) {
   test(`${code} delivers pending updates without reconnecting`, async (context) => {
     const { frames, timers } = mockScheduler(context);
     const terminal = `event: ${code}\ndata: ${JSON.stringify({ code, message: "done" })}\n\n`;

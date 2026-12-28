@@ -55,11 +55,7 @@ async fn create_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             ));
         }
     };
-    let sequence = state
-        .inner
-        .diff_seq
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let id = format!("D-{sequence}");
+    let id = state.resource_id('D');
     let run = Arc::new(DiffRun {
         id: id.clone(),
         plan: plan.clone(),

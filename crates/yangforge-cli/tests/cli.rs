@@ -72,6 +72,9 @@ fn compile_writes_a_manifest_tree_can_read() {
         out.to_str().expect("path"),
     ]);
     assert_eq!(code(&output), 0, "{}", text(&output));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out).expect("file")).expect("manifest");
+    assert_eq!(saved["format"], "yangforge.schema.v1");
     let output = run(&["tree", out.to_str().expect("path"), "--depth", "2"]);
     assert_eq!(code(&output), 0, "{}", text(&output));
     assert!(text(&output).contains("PORT"), "{}", text(&output));
@@ -120,7 +123,11 @@ fn schema_manifests_preserve_feature_selection() {
 
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).expect("file")).expect("manifest");
+    assert_eq!(manifest["format"], "yangforge.schema.v2");
     manifest.as_object_mut().expect("object").remove("features");
+    std::fs::write(&file, manifest.to_string()).expect("incomplete v2 manifest");
+    assert_eq!(code(&run(&["tree", path])), 1);
+    manifest["format"] = serde_json::json!("yangforge.schema.v1");
     std::fs::write(&file, manifest.to_string()).expect("legacy manifest");
     assert_eq!(tree_size(), 0);
     manifest["features"] = serde_json::json!([42]);
@@ -362,6 +369,40 @@ fn get_and_set_use_the_documented_exit_codes() {
     saved["entries"][ports] = serde_json::json!(["Ethernet0", 4]);
     std::fs::write(&store, saved.to_string()).expect("store");
     assert_eq!(code(&repeat()), 1);
+}
+
+#[test]
+fn stream_and_set_classify_failures_the_same_way() {
+    let file = temp("stream-failure.json");
+    let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
+    for (ops, expected) in [
+        (serde_json::json!({"delete":[format!("{port}/name")]}), 3),
+        (
+            serde_json::json!({"update":[{"path":format!("{port}/mtu"),"value":99999}]}),
+            2,
+        ),
+        (serde_json::json!({"delete":[format!("{port}/unknown")]}), 1),
+    ] {
+        std::fs::write(&file, ops.to_string()).expect("operations");
+        for cmd in ["set", "stream"] {
+            let mut args = vec![
+                cmd,
+                "--schema",
+                "fixtures/yang/real",
+                "--schema",
+                "fixtures/yang/sonic",
+                "--datastore",
+                "fixtures/config_db/clean.json",
+                "--ops",
+                file.to_str().expect("path"),
+            ];
+            if cmd == "stream" {
+                args.extend(["--mode", "on_change", "--path", port]);
+            }
+            let output = run(&args);
+            assert_eq!(code(&output), expected, "{cmd}: {}", text(&output));
+        }
+    }
 }
 
 #[test]

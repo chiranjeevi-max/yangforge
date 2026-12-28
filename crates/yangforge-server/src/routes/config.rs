@@ -44,11 +44,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
             ));
         }
     };
-    let sequence = state
-        .inner
-        .validation_seq
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let id = format!("V-{sequence}");
+    let id = state.resource_id('V');
     let run = Arc::new(ValidationRun {
         id: id.clone(),
         report: report.clone(),

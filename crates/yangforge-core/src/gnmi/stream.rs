@@ -47,6 +47,7 @@ pub struct PathStream {
     /// The path resolved against the pinned schema.
     pub path: ValidatedPath,
     values: BTreeMap<String, EventValue>,
+    history_bytes: usize,
     last_sample: u64,
     last_event_ns: u64,
 }
@@ -57,6 +58,7 @@ impl PathStream {
         let mut stream = Self {
             path,
             values: BTreeMap::new(),
+            history_bytes: 0,
             last_sample: 0,
             last_event_ns: now_ns,
         };
@@ -95,6 +97,11 @@ impl PathStream {
             .is_some_and(|ms| now_ns.saturating_sub(self.last_event_ns) / 1_000_000 >= ms)
     }
 
+    /// Bytes for retained keys and values, excluding map and allocator overhead.
+    pub fn history_bytes(&self) -> usize {
+        self.history_bytes
+    }
+
     /// Compare a complete read of this path with its previous read.
     pub fn observe(
         &mut self,
@@ -103,10 +110,15 @@ impl PathStream {
         current: impl IntoIterator<Item = (String, Option<EventValue>)>,
     ) -> Vec<PathEvent> {
         let mut previous = std::mem::take(&mut self.values);
+        self.history_bytes = 0;
         let mut events = Vec::new();
         let suppress = trigger == Trigger::Change
             || (trigger == Trigger::Sample && self.path.suppress_redundant);
         for (path, value) in current {
+            if let Some(value) = &value {
+                self.history_bytes +=
+                    size_of::<(String, EventValue)>() + path.len() + value.heap_bytes();
+            }
             let old = previous.remove(&path);
             let skip =
                 (trigger == Trigger::Sync && self.path.updates_only) || (suppress && old == value);
