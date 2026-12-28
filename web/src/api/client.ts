@@ -389,8 +389,8 @@ export function createApiClient(): ApiClient {
         method: "DELETE",
         ...(signal === undefined ? {} : { signal }),
       });
+      const payload: unknown = await response.json().catch(() => null);
       if (!response.ok && response.status !== 404) {
-        const payload: unknown = await response.json().catch(() => null);
         throw errorFromResponse(response.status, response.statusText, payload);
       }
     },
@@ -468,6 +468,8 @@ const CLOSE_CODES: ReadonlySet<string> = new Set([
   "stream_overflow",
   "stream_rate_limit",
   "stream_event_limit",
+  "stream_expired",
+  "cancelled",
   "stream_consumed",
   "subscription_too_large",
 ]);

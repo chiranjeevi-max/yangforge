@@ -17,6 +17,27 @@ async function stop(page: Page): Promise<void> {
   await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
 }
 
+test("Stop cancels a delayed subscription before the reader opens", async ({ page }) => {
+  await gotoView(page, "gnmi");
+  const pending = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  await page.route("**/api/gnmi/subscribe", async (route) => {
+    const response = await route.fetch();
+    pending.resolve((await response.json()).subscription);
+    await resume.promise;
+    await route.fulfill({ response });
+  });
+  await page.locator(".gnmi-run").getByRole("button", { name: "Start", exact: true }).click();
+  const id = await pending.promise;
+  await stop(page);
+  const cancelled = page.waitForResponse((response) =>
+    response.url().endsWith(`/api/gnmi/subscribe/${id}`) && response.request().method() === "DELETE",
+  );
+  resume.resolve();
+  expect(await (await cancelled).json()).toMatchObject({ cancelled: true });
+  await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
+});
+
 test("gNMI controls highlight the selected RPC and options", async ({ page }) => {
   await gotoView(page, "gnmi");
   const rpc = page.getByRole("group", { name: "gNMI RPC" });
