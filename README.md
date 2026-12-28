@@ -143,8 +143,9 @@ the supported `must` and `when` expressions.
 ## HTTP API
 
 With the server running, use `curl` and `jq` to run the same validation and
-fetch its range findings. Use the same run ID to export the full report,
-up to 2,000 rows.
+fetch its range findings. Use the run-specific export URL below for up to
+2,000 rows. Older servers ignore a run ID passed to the generic export URL
+and may return the latest report.
 
 ```bash
 api=http://127.0.0.1:4400/api

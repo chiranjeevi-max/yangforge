@@ -485,7 +485,10 @@ export function createActions(deps: ActionDeps): AppActions {
       await afterCompile(result, plural(features.length, "feature", "features"));
     } catch (error) {
       const view = errorView(error);
-      note(`recompile failed: ${view.message}`, "error");
+      dispatch({ type: "features/error", message: view.message });
+      if (!store.getState().modulesOpen) {
+        note(`recompile failed: ${view.message}`, "error");
+      }
     } finally {
       dispatch({ type: "compile/busy", busy: false });
     }

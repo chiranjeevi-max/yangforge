@@ -115,6 +115,11 @@ impl PathStream {
         let suppress = trigger == Trigger::Change
             || (trigger == Trigger::Sample && self.path.suppress_redundant);
         for (path, value) in current {
+            // An empty read carries a null placeholder for the watched path.
+            // Leave prior values for the deletion pass, even for an exact leaf.
+            if trigger == Trigger::Heartbeat && value.is_none() && !previous.is_empty() {
+                continue;
+            }
             if let Some(value) = &value {
                 self.history_bytes +=
                     size_of::<(String, EventValue)>() + path.len() + value.heap_bytes();
@@ -147,7 +152,7 @@ impl PathStream {
                 },
             });
         }
-        if trigger == Trigger::Change {
+        if matches!(trigger, Trigger::Change | Trigger::Heartbeat) {
             events.extend(previous.into_iter().map(|(path, old)| PathEvent {
                 path,
                 op: "delete",

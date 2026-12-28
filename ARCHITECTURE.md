@@ -298,7 +298,9 @@ Each requested path has its own sample ordinal, heartbeat deadline, and
 previous values. The initial read seeds this history even when `updates_only`
 suppresses its sync. Sample intervals follow the simulated clock from its
 start and skip boundaries at or before subscription creation. A Set resets
-the heartbeat only on paths whose values changed. A leaf-list stays a JSON
+the heartbeat only on paths whose values changed. If a heartbeat observes
+a deletion before the Set notification, it emits the delete with the previous
+value. The later notification does not repeat it. A leaf-list stays a JSON
 array in Get, sync, update, and previous values, including for a single item.
 
 Schema replacement checks retained configuration and state before publishing
@@ -348,7 +350,7 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | --- | --- | --- |
 | GET | `/api/health` | `{status, version, uptime_s, schema_id}` |
 | GET | `/api/schema` | modules, revisions, node and type counts, feature set, strong `ETag` |
-| POST | `/api/schema/compile` | `{modules:[{name,source\|path}], features[], discard_unresolved?}`; generation id, diagnostics, counts |
+| POST | `/api/schema/replace` (also `/api/schema/compile`) | `{modules:[{name,source\|path}], features[], discard_unresolved?}`; generation id, diagnostics, counts |
 | GET | `/api/schema/tree?module=&parent=&offset=&limit=` | paged node rows with kind, type, config, keys |
 | GET | `/api/schema/node?path=` | one node: restrictions, leafref target, must/when support, description |
 | GET | `/api/schema/search?q=&limit=` | ranked path completions for the editor |
@@ -365,8 +367,12 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/api/gnmi/subscribe/{id}/events` | SSE, `text/event-stream`, no compression |
 | DELETE | `/api/gnmi/subscribe/{id}` | cancel; idempotent |
 | POST | `/api/gnmi/clock` | advance the simulated clock when `--clock-manual` |
-| GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown` | attachment capped at 2,000 rows with total/exported/truncated. Optional `run_id` selects findings and `plan_id` selects a plan. An unknown or evicted id returns 404. Omitting the id selects the latest retained result. |
+| GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown` | attachment capped at 2,000 rows with total/exported/truncated. Findings default to the latest run. Use `/api/config/runs/{id}/export` for a specific report. An optional `plan_id` selects a plan or returns 404 if it is no longer available. |
 | GET | `/`, `/assets/*` | Vite production build from `web/dist` |
+
+Replace saved findings links that pass `run_id` in the query string. Older
+servers ignore it and can return a different report. The run-specific route
+returns 404 on those servers. Do not retry against the generic export route.
 
 A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
 
@@ -388,6 +394,26 @@ A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix we
 features are enabled. With enabled features it writes `yangforge.schema.v2`,
 which requires a nonempty `features` list. Older readers reject v2. Loading
 several manifests combines their selections across both versions.
+
+Some earlier v1 manifests include enabled features. An older CLI ignores
+those selections and can reject the entire datastore when one path depends
+on a feature. Keep the original manifest, datastore and matching CLI
+together. Before a rollback, write a separate v2 copy using the current
+CLI and the same sources and `--feature` flags. If only the v1 manifest is
+available, copy its module sources and selections unchanged into a new file.
+
+```bash
+(
+  set -o noclobber
+  jq -e 'select(.format == "yangforge.schema.v1" and (.features | length > 0))
+    | .format = "yangforge.schema.v2"' schema.json > schema-v2.json &&
+    yangforge tree schema-v2.json --json
+)
+```
+
+Check that the expected feature paths appear in the tree. The v2 marker
+makes older readers reject the schema up front. Continue using the
+feature-aware CLI to read the datastore.
 
 The `yangforge.datastore.v1` manifest written by `set --out` stores lexical
 strings for leaves and arrays of strings for leaf-lists. The reader accepts
@@ -424,7 +450,7 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 
 **Shell.** The top bar holds the fork mark and `yangforge`, the tabs Validate, Schema, Diff, and gNMI, and on the right the Modules trigger (`sonic · N modules`, with a dot while feature edits are unsaved), the `⌘K` button, and the Light/Dark toggle. There is no side rail and no mute button. The status bar shows a health dot, `schema <short digest> · local sim`, `● SSE open · N paths` only while a stream is open, the simulated clock (which opens gNMI), and `? Shortcuts`. Metrics that belong to one view stay in that view's footer. The body never scrolls on desktop: the root is `100dvh` with `overflow: hidden`, and every pane scrolls internally. Splits are resizable by pointer or by arrow keys on the handle, and the fraction persists per view. At 900 px and below the split stacks, and there is no horizontal overflow at 390 px.
 
-**Modules sheet.** `#/modules`, `g m`, or the trigger opens a 720 px right drawer over the current workspace. It is modal: the chrome is inert, focus is trapped, Escape closes it, and focus returns to the opener. The header gives the module, node, excluded, and unapplied-deviation counts, along with `+ Paste / Upload .yang`, `Recompile (N)` (the primary action while edits are pending), and `Reset pending`. Each module lists its `if-feature` checkboxes. Recompiling sends `POST /api/schema/compile` with an empty `modules` array and the drafted `features`. A pasted module is compiled as `[{name, source}]`, which replaces the compiled set, and the dialog says so. Diagnostics carry line and column. Unapplied deviations use the unverifiable rule, and `Filter in Schema →` scopes the tree.
+**Modules sheet.** `#/modules`, `g m`, or the trigger opens a 720 px right drawer over the current workspace. It is modal: the chrome is inert, focus is trapped, Escape closes it, and focus returns to the opener. The header gives the module, node, excluded, and unapplied-deviation counts, along with `+ Paste / Upload .yang`, `Recompile (N)` (the primary action while edits are pending), and `Reset pending`. Each module lists its `if-feature` checkboxes. Recompiling sends `POST /api/schema/replace` with an empty `modules` array and the drafted `features`. Both feature edits and pasted modules use this route so older servers that ignore `discard_unresolved` return 404. The browser keeps the draft and never retries on `/api/schema/compile`. A pasted module is compiled as `[{name, source}]`, which replaces the compiled set, and the dialog says so. Diagnostics carry line and column. Unapplied deviations use the unverifiable rule, and `Filter in Schema →` scopes the tree.
 
 **Schema canvas.** Deterministic layered layout: `x = depth * 200`, `y = leaf ordinal * 26` from an in-order walk, internal nodes at the midpoint of their children, node box 176x20. The layout is pure and golden-tested, so the canvas and the DOM mirror cannot disagree. Colours come from a `CanvasPalette` that reads the `--canvas-*` tokens on mount and on every theme change, so the draw loop names no colour literal. Backing store `css * min(devicePixelRatio, 2)`, `setTransform(dpr,0,0,dpr,0,0)`, hairlines at `Math.round(x) + 0.5`, one dirty-flag `requestAnimationFrame`, no allocation in the draw loop, no `shadowBlur`. The connector chain from the selected node to its root is drawn in `--canvas-edge-active`. Mandatory and list nodes are not given a colour. Camera `{x,y,scale}` clamps to `[0.1, 4]`. Culling uses per-depth arrays sorted by `y` and two binary searches. LOD: below 0.3, one aggregate row per depth with node counts; 0.3..0.6, 2 px marks, no edges or labels; 0.6..1.0, boxes and edges, with labels only for the selected and hovered node; at or above 1.0, labels for at most 200 visible nodes. The frame budget is 4,000 drawn nodes; above it the painter takes every `k`-th node and reports `sampled <drawn> of <visible>`. Hit-testing is a 64 px spatial hash. Every canvas is `aria-hidden`. A virtualized DOM tree (`role="tree"`) is the keyboard and screen-reader surface.
 

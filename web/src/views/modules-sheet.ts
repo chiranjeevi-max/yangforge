@@ -39,7 +39,8 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
   close.append(icon("close"));
   const tools = el("div", { class: "ms-tools" });
   tools.append(paste, recompile, reset, close);
-  head.append(titles, tools);
+  const error = el("p", { class: "dialog-error", role: "alert", hidden: true });
+  head.append(titles, tools, error);
 
   const body = el("div", { class: "ms-body" });
   root.append(head, body);
@@ -228,6 +229,11 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
     recompile.setAttribute("aria-busy", String(state.compiling));
     reset.disabled = state.featureDraft === null || state.compiling;
     paste.disabled = state.compiling;
+    const message = state.featureError ?? "";
+    error.hidden = state.compiling || message === "";
+    if (error.textContent !== message) {
+      error.textContent = message;
+    }
     root.setAttribute("aria-busy", String(state.compiling));
   }
 

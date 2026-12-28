@@ -114,7 +114,7 @@ pub async fn summary(State(state): State<AppState>, headers: HeaderMap) -> Respo
     response
 }
 
-/// `POST /api/schema/compile`.
+/// `POST /api/schema/replace` and the original `POST /api/schema/compile`.
 pub async fn compile(
     State(state): State<AppState>,
     body: JsonBody,

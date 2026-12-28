@@ -159,6 +159,7 @@ export interface AppState {
   schemaFilter: SchemaFilter;
   /** Pending enabled features; null while the sheet has no unsaved edits. */
   featureDraft: ReadonlySet<string> | null;
+  featureError: string | null;
   compiling: boolean;
   validate: LoadState<ValidateData>;
   validateFilter: ValidateFilter;
@@ -181,6 +182,7 @@ export type Action =
   | { type: "schema/ready"; data: SchemaSummary }
   | { type: "schema/error"; error: ErrorView }
   | { type: "features/draft"; draft: ReadonlySet<string> | null }
+  | { type: "features/error"; message: string }
   | { type: "compile/busy"; busy: boolean }
   | { type: "tree/loading" }
   | { type: "tree/ready"; data: SchemaTreeData; expanded: ReadonlySet<string> }
@@ -263,6 +265,7 @@ export function initialise(seed: StoreSeed = {}): AppState {
     selection: EMPTY_SELECTION,
     schemaFilter: { module: null, kind: null },
     featureDraft: null,
+    featureError: null,
     compiling: false,
     validate: { status: "idle" },
     validateFilter: { severity: null, class: null, table: null, offset: 0 },
@@ -385,7 +388,9 @@ export function reduce(state: AppState, action: Action): AppState {
     case "schema/error":
       return { ...state, schema: failed(action.error) };
     case "features/draft":
-      return { ...state, featureDraft: action.draft };
+      return { ...state, featureDraft: action.draft, featureError: null };
+    case "features/error":
+      return { ...state, featureError: action.message };
     case "compile/busy":
       return state.compiling === action.busy ? state : { ...state, compiling: action.busy };
     case "tree/loading":

@@ -181,6 +181,65 @@ async fn samples_start_at_subscription_time_and_keep_separate_intervals() {
 }
 
 #[tokio::test]
+async fn a_heartbeat_between_publication_and_notification_delivers_each_delete_once() {
+    let test = test_app();
+    let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
+    let (status, body) = subscribe(
+        &test.app,
+        json!({"subscription":[
+            {"path":port,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"1s"},
+            {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"1s"}
+        ]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+
+    // Hold back the change notification until the heartbeat has read the new store.
+    let subscriptions = &test.state.inner.subscriptions;
+    let sub = subscriptions
+        .lock()
+        .expect("subscriptions")
+        .remove(id)
+        .expect("watch");
+    let (status, result) = post(&test.app, "/api/gnmi/set", json!({"delete":[ALIAS]})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    subscriptions
+        .lock()
+        .expect("subscriptions")
+        .insert(id.to_owned(), sub.clone());
+    advance(&test.app, 1000).await;
+    yangforge_server::routes::stream::notify_change(
+        &test.state,
+        &[yangforge_core::gnmi::Change {
+            op: "delete",
+            path: ALIAS.to_owned(),
+            previous: Some(yangforge_core::gnmi::StoreValue::Scalar("e0".into())),
+            value: None,
+        }],
+    );
+
+    let count = sub.lock().expect("subscription").ring.len();
+    let events = read_events(&test.app, id, count).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event["path"] == ADMIN && event["reason"] == "heartbeat")
+    );
+    let alias: Vec<_> = events
+        .iter()
+        .filter(|event| event["path"] == ALIAS)
+        .collect();
+    assert_eq!(alias.len(), 2, "{alias:?}");
+    for event in alias {
+        assert_eq!(event["reason"], "heartbeat");
+        assert_eq!(event["op"], "delete");
+        assert_eq!(event["previous"], "e0");
+        assert!(event["value"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn updates_only_seeds_the_baseline_without_emitting_sync() {
     let test = test_app();
     let (status, body) = subscribe(&test.app, json!({"subscription":[

@@ -292,12 +292,20 @@ export function createApiClient(): ApiClient {
       });
     },
 
-    compile(body, signal) {
-      return requestData<CompileResponse>("/api/schema/compile", {
-        method: "POST",
-        jsonBody: body,
-        ...(signal === undefined ? {} : { signal }),
-      });
+    async compile(body, signal) {
+      // Older servers accept /compile but ignore discard_unresolved.
+      try {
+        return await requestData<CompileResponse>("/api/schema/replace", {
+          method: "POST",
+          jsonBody: body,
+          ...(signal === undefined ? {} : { signal }),
+        });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          error.message = "This server cannot protect stored paths. Update the server before compiling.";
+        }
+        throw error;
+      }
     },
 
     getSchema(options = {}) {

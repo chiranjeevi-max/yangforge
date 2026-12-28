@@ -214,7 +214,11 @@ async fn schema_replacement_protects_config_and_state_paths_by_default() {
             "name":"probe.yang",
             "source":r#"module probe { namespace "urn:probe"; prefix p; leaf name { type string; } }"#
         }]});
-        let (status, _, body) = post(&test.app, "/api/schema/compile", request.clone()).await;
+        let (status, _, _) = post(&test.app, "/api/schema/compile", request.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        request["discard_unresolved"] = json!(false);
+        let (status, _, body) = post(&test.app, "/api/schema/replace", request.clone()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         let detail = &body["error"]["details"];
         assert_eq!(detail["class"], "unresolved_stored_path");
@@ -229,7 +233,7 @@ async fn schema_replacement_protects_config_and_state_paths_by_default() {
         assert_eq!(active.state_store, previous.state_store);
 
         request["discard_unresolved"] = json!(true);
-        let (status, _, body) = post(&test.app, "/api/schema/compile", request).await;
+        let (status, _, body) = post(&test.app, "/api/schema/replace", request).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let active = test.state.snapshot();
         assert!(active.datastore.entries.is_empty());

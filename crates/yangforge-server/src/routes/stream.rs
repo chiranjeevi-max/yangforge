@@ -546,9 +546,11 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
 /// subscriptions are closed with `stream_rate_limit` before any of their
 /// samples are produced, so the bound is global rather than per subscription.
 pub fn on_clock_advance(state: &AppState, now: u64) {
-    let snapshot = state.snapshot();
     let elapsed = elapsed_ms(now);
     let mut map = lock_subscriptions(state);
+    // Read after taking the lock so a tick cannot replay a pre-Set snapshot
+    // after the change notification has already advanced the path histories.
+    let snapshot = state.snapshot();
     reap_subscriptions(&mut map, state.tick(), false);
     let mut budget = match state.inner.stream_budget.lock() {
         Ok(budget) => budget,

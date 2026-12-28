@@ -21,6 +21,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/schema", get(schema::summary))
         .route("/api/schema/compile", post(schema::compile))
+        .route("/api/schema/replace", post(schema::compile))
         .route("/api/schema/tree", get(schema::tree))
         .route("/api/schema/node", get(schema::node))
         .route("/api/schema/search", get(schema::search))
