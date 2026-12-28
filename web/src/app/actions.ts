@@ -240,7 +240,6 @@ export function createActions(deps: ActionDeps): AppActions {
   let findingsAbort: AbortController | null = null;
   let diffAbort: AbortController | null = null;
   let clockAbort: AbortController | null = null;
-
   let telemetryAbort: AbortController | null = null;
   let pendingFocus: string | null = null;
 
@@ -629,14 +628,13 @@ export function createActions(deps: ActionDeps): AppActions {
         encoding: "JSON",
       };
       await openTelemetry(api, request, controller.signal, (subscription, health) => {
-        const nowNs = health?.clock.now_ns ?? 0;
         dispatch({
           type: "telemetry/ready",
           session: {
             subscription,
             streamStatus: "connecting",
             events: [],
-            clockNs: nowNs,
+            clockNs: health?.clock.now_ns ?? 0,
             clockTick: health?.clock.tick ?? 0,
             manual: health?.clock.manual ?? true,
             dropped: 0,
@@ -650,25 +648,22 @@ export function createActions(deps: ActionDeps): AppActions {
           onEvents(events) {
             dispatch({ type: "telemetry/events", events: [...events] });
           },
-          onStatus: (streamStatus) => {
+          onStatus(streamStatus) {
             dispatch({ type: "telemetry/status", status: streamStatus });
             if (streamStatus === "open") {
               deps.announce(`telemetry ${subscription.subscription} open on ${count}`);
             }
           },
-          onClose: (close) => {
+          onClose(close) {
             stopTelemetry(false);
             dispatch({ type: "telemetry/close", close });
             note(`stream closed: ${close.code}`, "error");
           },
-          onOverflow: (dropped) => {
+          onOverflow(dropped) {
             dispatch({ type: "telemetry/overflow", dropped });
             if (!droppedAnnounced) {
               droppedAnnounced = true;
-              deps.announce(
-                `event buffer full; dropped ${String(dropped)} oldest events`,
-                true,
-              );
+              deps.announce(`event buffer full; dropped ${String(dropped)} oldest events`, true);
             }
           },
         };

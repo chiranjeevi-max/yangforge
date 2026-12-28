@@ -1074,9 +1074,9 @@ export function createSchemaView(ctx: ViewContext): View {
       });
       crumbs.append(link);
     });
-    const watch = el("button", { class: "btn btn-link spec-watch", type: "button", text: "Watch in gNMI →" });
     crumbRow.append(crumbs);
     if (detail.gnmi_path) {
+      const watch = el("button", { class: "btn btn-link spec-watch", type: "button", text: "Watch in gNMI →" });
       watch.addEventListener("click", () => watchNode(detail));
       crumbRow.append(watch);
     }

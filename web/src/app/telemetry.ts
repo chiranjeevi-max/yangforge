@@ -1,6 +1,14 @@
 import type { ApiClient, StreamCallbacks } from "../api/client";
 import type { HealthInfo, SubscribeRequest, SubscribeResponse } from "../api/types";
 
+function onAbort(signal: AbortSignal, release: () => void): void {
+  if (signal.aborted) {
+    release();
+  } else {
+    signal.addEventListener("abort", release, { once: true });
+  }
+}
+
 /** Own the server subscription and its reader from Start through Stop. */
 export async function openTelemetry(
   api: ApiClient,
@@ -12,24 +20,13 @@ export async function openTelemetry(
   // Let the POST finish even after Stop so we can release the id it allocates.
   const subscription = await api.subscribe(request);
   const id = subscription.subscription;
-  const cancel = (): void => {
-    void api.cancelSubscription(id).catch(() => {
-      // Expired subscriptions may already have been reaped.
-    });
-  };
-  if (signal.aborted) {
-    cancel();
-    return;
-  }
-  signal.addEventListener("abort", cancel, { once: true });
+  onAbort(signal, () => {
+    void api.cancelSubscription(id).catch(() => undefined);
+  });
   const info = await health;
-  if (signal.aborted) {
-    return;
-  }
+  signal.throwIfAborted();
   const callbacks = ready(subscription, info);
-  if (signal.aborted) {
-    return;
-  }
+  signal.throwIfAborted();
   const reader = api.openStream(id, {
     onEvents(events) {
       if (!signal.aborted) callbacks.onEvents(events);
@@ -44,9 +41,5 @@ export async function openTelemetry(
       if (!signal.aborted) callbacks.onOverflow(dropped);
     },
   });
-  if (signal.aborted) {
-    reader.close();
-  } else {
-    signal.addEventListener("abort", () => reader.close(), { once: true });
-  }
+  onAbort(signal, () => reader.close());
 }

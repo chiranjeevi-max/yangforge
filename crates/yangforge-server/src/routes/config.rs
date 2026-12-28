@@ -347,17 +347,19 @@ pub async fn export(
 
 fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
     let instance = if let Some(tables) = body.get("tables") {
-        if let Some(issues) = body.get("issues").and_then(Value::as_array) {
-            for issue in issues {
-                let kind = issue.get("kind").and_then(Value::as_str);
-                if ProjectionKind::LOSSY
+        if let Some(issues) = body.get("issues").and_then(Value::as_array)
+            && let Some(issue) = issues.iter().find(|issue| {
+                ProjectionKind::LOSSY
                     .iter()
-                    .any(|k| Some(k.as_str()) == kind)
-                {
-                    return Err(ApiError::validation("cannot export an incomplete import")
-                        .with_details(json!({"class":kind, "pointer":issue.get("pointer")})));
-                }
-            }
+                    .any(|kind| issue["kind"] == kind.as_str())
+            })
+        {
+            return Err(
+                ApiError::validation("cannot export an incomplete import").with_details(json!({
+                    "class": issue.get("kind"),
+                    "pointer": issue.get("pointer"),
+                })),
+            );
         }
         instance_from_json(tables)?
     } else {

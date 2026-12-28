@@ -253,7 +253,9 @@ export function menu(options: MenuOptions): MenuHandle {
     panel.hidden = false;
     panel.style.translate = "";
     const bounds = panel.getBoundingClientRect();
-    const offset = Math.max(8 - bounds.left, Math.min(0, document.documentElement.clientWidth - 8 - bounds.right));
+    const gutter = 8;
+    const rightSpace = document.documentElement.clientWidth - gutter - bounds.right;
+    const offset = Math.max(gutter - bounds.left, Math.min(0, rightSpace));
     if (offset !== 0) {
       panel.style.translate = `${String(offset)}px`;
     }
