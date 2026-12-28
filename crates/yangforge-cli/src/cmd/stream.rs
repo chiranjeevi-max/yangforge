@@ -103,17 +103,25 @@ pub fn run(
                 }
             }
         }
-    } else if !emit(&mut stream, &store, clock.now_ns(), Trigger::Sync)
-        && let Some(ops_path) = ops
-    {
-        let request = super::set::read_ops(ops_path)?;
-        let (candidate, _) = apply(&schema, &store, &request).map_err(super::set::set_failure)?;
-        emit(
-            &mut stream,
-            &candidate,
-            clock.advance_ms(clock_ms),
-            Trigger::Change,
-        );
+    } else {
+        let candidate = if let Some(ops_path) = ops {
+            let request = super::set::read_ops(ops_path)?;
+            let (candidate, _) =
+                apply(&schema, &store, &request).map_err(super::set::set_failure)?;
+            Some(candidate)
+        } else {
+            None
+        };
+        if !emit(&mut stream, &store, clock.now_ns(), Trigger::Sync)
+            && let Some(candidate) = candidate
+        {
+            emit(
+                &mut stream,
+                &candidate,
+                clock.advance_ms(clock_ms),
+                Trigger::Change,
+            );
+        }
     }
     if !json_output {
         print!("{}", table.render());

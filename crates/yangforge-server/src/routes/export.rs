@@ -2,7 +2,7 @@
 
 use crate::error::ApiError;
 use crate::state::AppState;
-use axum::extract::{Query, State};
+use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -13,6 +13,17 @@ use yangforge_core::schema::node::NodeKind;
 use yangforge_core::validate::Finding;
 
 const EXPORT_LIMIT: usize = 2_000;
+
+/// A run-specific URL fails closed on older servers that ignore `run_id`.
+pub async fn findings(
+    RoutePath(id): RoutePath<String>,
+    state: State<AppState>,
+    Query(mut query): Query<BTreeMap<String, String>>,
+) -> Response {
+    query.insert("view".into(), "findings".into());
+    query.insert("run_id".into(), id);
+    export(state, Query(query)).await
+}
 
 /// `GET /api/export`.
 pub async fn export(

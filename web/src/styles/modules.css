@@ -38,6 +38,15 @@
   overflow-wrap: anywhere;
 }
 
+.discard-paths {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: 16px;
+  cursor: pointer;
+}
+
 .modules-sheet .ms-tools {
   display: flex;
   flex-wrap: wrap;

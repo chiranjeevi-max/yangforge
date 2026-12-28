@@ -255,8 +255,10 @@ export type ExportFormat = "json" | "markdown";
  * instead of fetching: the browser owns the download and its filename.
  */
 export function exportHref(view: ExportView, format: ExportFormat, id: string): string {
-  const key = view === "plan" ? "plan_id" : "run_id";
-  return `/api/export${queryString({ view, format, [key]: id })}`;
+  if (view === "findings") {
+    return `/api/config/runs/${encodeURIComponent(id)}/export${queryString({ format })}`;
+  }
+  return `/api/export${queryString({ view, format, plan_id: id })}`;
 }
 
 export interface ApiClient {

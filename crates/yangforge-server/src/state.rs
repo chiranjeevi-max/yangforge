@@ -15,7 +15,7 @@ use yangforge_core::binding::{BindingSet, builtin};
 use yangforge_core::configdb::project_instance;
 use yangforge_core::gnmi::{
     Clock, Datastore, SetOutcome, SetRequest, StoreError, StoreValue, Telemetry, TelemetryKind,
-    apply, from_instance,
+    UnresolvedPaths, apply, from_instance,
 };
 use yangforge_core::{CompileOptions, Compiled, LoadUnit, Plan, ValidationReport, compile};
 
@@ -432,20 +432,25 @@ impl AppState {
     /// built against the previous generation into the new one. Readers see
     /// either the old generation with its stores or the new one with its
     /// stores, never a mixture.
-    pub async fn install_generation(&self, generation: Arc<Generation>) -> Result<(), ApiError> {
+    pub async fn install_generation(
+        &self,
+        generation: Arc<Generation>,
+        unresolved: UnresolvedPaths,
+    ) -> Result<(), ApiError> {
         let _writer = self.inner.writer.lock().await;
         let current = self.snapshot();
         let rebase = |store: &Datastore| {
-            store.rebased(&generation.compiled.schema).map_err(|error| {
-                let failure = ApiError::compile(error.to_string());
-                match error {
-                    StoreError::ValueShape(path) => failure.with_details(serde_json::json!({
-                        "class": "incompatible_value_shape",
-                        "path": path,
-                    })),
-                    _ => failure,
-                }
-            })
+            store
+                .rebased(&generation.compiled.schema, unresolved)
+                .map_err(|error| {
+                    let failure = ApiError::compile(error.to_string());
+                    let (class, path) = match error {
+                        StoreError::UnresolvedPath(path) => ("unresolved_stored_path", path),
+                        StoreError::ValueShape(path) => ("incompatible_value_shape", path),
+                        _ => return failure,
+                    };
+                    failure.with_details(serde_json::json!({"class": class, "path": path}))
+                })
         };
         let datastore = rebase(&current.datastore)?;
         let state_store = rebase(&current.state_store)?;

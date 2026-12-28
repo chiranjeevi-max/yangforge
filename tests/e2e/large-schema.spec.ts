@@ -66,6 +66,7 @@ test("a generated 7,100-node schema caps the crawl, loads children lazily, bound
       body: JSON.stringify({
         modules: [{ name: "stress-large.yang", source: largeModule() }],
         features: [],
+        discard_unresolved: true,
       }),
     });
     expect(compileResponse.ok).toBeTruthy();

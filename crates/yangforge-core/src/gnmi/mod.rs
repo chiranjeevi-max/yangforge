@@ -25,8 +25,8 @@ pub use set::{
     Change, SetError, SetOutcome, SetRequest, SetUpdate, SetValue, apply, apply_in_place,
 };
 pub use store::{
-    Datastore, Entry, GetError, Notification, ReadType, StoreError, Update, from_instance, get,
-    resolved_canonical,
+    Datastore, Entry, GetError, Notification, ReadType, StoreError, UnresolvedPaths, Update,
+    from_instance, get, resolved_canonical,
 };
 pub use subscribe::{
     Encoding, Event, EventValue, Mode, PathSubscription, SubscribeError, SubscribeRequest,

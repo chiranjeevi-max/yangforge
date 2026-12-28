@@ -902,7 +902,7 @@ fn a_missing_subscription_answers_404() {
 }
 
 fn probe_schema(fields: &str) -> Value {
-    json!({"modules":[{"name":"probe.yang","source":format!(
+    json!({"discard_unresolved":true,"modules":[{"name":"probe.yang","source":format!(
         r#"module probe {{ yang-version 1.1; namespace "urn:probe"; prefix p; container ports {{ {fields} }} }}"#
     )}]})
 }

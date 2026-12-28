@@ -16,7 +16,7 @@ test("downloads the visible validation after another run finishes", async ({ pag
   await expect(menu).toBeInViewport({ ratio: 1 });
   const link = menu.getByRole("link", { name: "Findings as JSON" });
   const href = await link.getAttribute("href");
-  expect(href).toContain("run_id=");
+  expect(href).toMatch(/^\/api\/config\/runs\/[^/]+\/export\?format=json$/);
   const newer = await page.request.post("/api/config/validate", { data: { snapshot: "config_db/clean.json" } });
   expect(newer.ok()).toBeTruthy();
   const response = await page.request.get(href ?? "");
@@ -41,7 +41,7 @@ test("a keyboard snapshot change closes the previous run's export menu", async (
   await more.click();
   const current = await link.getAttribute("href");
   expect(current).not.toBe(previous);
-  expect(current).toContain(`run_id=${run_id}`);
+  expect(current).toBe(`/api/config/runs/${run_id}/export?format=json`);
 });
 
 test("finds the faults, filters by severity, reads the range violation, and opens it in Schema", async ({

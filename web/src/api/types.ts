@@ -170,6 +170,7 @@ export interface CompileModule {
 
 export interface CompileRequest {
   modules: CompileModule[];
+  discard_unresolved?: boolean;
   features: string[];
 }
 

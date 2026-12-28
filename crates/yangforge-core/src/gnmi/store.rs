@@ -29,6 +29,15 @@ pub struct Entry {
     pub state: bool,
 }
 
+/// What to do with stored paths absent from a replacement schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedPaths {
+    /// Reject the replacement and identify the first missing path.
+    Reject,
+    /// Drop only paths that no longer resolve.
+    Discard,
+}
+
 /// The flat datastore.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Datastore {
@@ -108,11 +117,18 @@ impl Datastore {
     }
 
     /// Re-resolves surviving entries without changing the live store on failure.
-    pub fn rebased(&self, schema: &Schema) -> Result<Self, StoreError> {
+    pub fn rebased(
+        &self,
+        schema: &Schema,
+        unresolved: UnresolvedPaths,
+    ) -> Result<Self, StoreError> {
         let mut rebased = Self::new();
         for (key, entry) in &self.entries {
             let Some(node) = stored_node(schema, key) else {
-                continue;
+                if unresolved == UnresolvedPaths::Discard {
+                    continue;
+                }
+                return Err(StoreError::UnresolvedPath(key.clone()));
             };
             let value = value_for_node(schema, node, key, entry.value.clone())?;
             rebased.entries.insert(
@@ -146,6 +162,8 @@ pub enum StoreError {
     MissingLeaf(String),
     /// A path denotes the root, which has no value.
     RootNotAValue,
+    /// A stored path would disappear on schema replacement.
+    UnresolvedPath(String),
     /// The stored value does not match a leaf or leaf-list.
     ValueShape(String),
     /// A read requested an unknown view.
@@ -160,6 +178,12 @@ impl fmt::Display for StoreError {
             Self::MissingList(path) => write!(formatter, "binding list `{path}` is absent"),
             Self::MissingLeaf(name) => write!(formatter, "binding leaf `{name}` is absent"),
             Self::RootNotAValue => formatter.write_str("the root path has no value"),
+            Self::UnresolvedPath(path) => {
+                write!(
+                    formatter,
+                    "replacement schema cannot resolve stored path `{path}`"
+                )
+            }
             Self::ValueShape(path) => {
                 write!(formatter, "invalid datastore value shape at `{path}`")
             }

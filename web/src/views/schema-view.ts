@@ -24,7 +24,7 @@ import { measureText } from "../canvas/text.ts";
 import type { AppState, SchemaTreeData } from "../store/store";
 import { DEFAULT_SUBSCRIPTION } from "../store/store.ts";
 import { segmented } from "../ui/button.ts";
-import { openDialog } from "../ui/dialog.ts";
+import { type DialogHandle, openDialog } from "../ui/dialog.ts";
 import { icon } from "../ui/icon.ts";
 import { announce } from "../ui/live-region.ts";
 import { el, focusWithoutScroll, isTextEntry, on } from "../util/dom.ts";
@@ -1036,6 +1036,8 @@ export function createSchemaView(ctx: ViewContext): View {
     return keys;
   }
 
+  let watchDialog: DialogHandle | null = null;
+
   function watchNode(detail: SchemaNodeDetail): void {
     const steps = detail.gnmi_path.split("/");
     const keys = detail.required_keys ?? ancestorKeys(steps);
@@ -1056,7 +1058,15 @@ export function createSchemaView(ctx: ViewContext): View {
     const cancel = el("button", { class: "btn", type: "button", text: "Cancel" });
     const submit = el("button", { class: "btn btn-primary", type: "submit", text: "Watch in gNMI" });
     form.append(el("div", { class: "dialog-actions" }, [cancel, submit]));
-    const dialog = openDialog({ title: "List keys", content: form, initialFocus: fields[0]?.input ?? cancel });
+    const dialog = openDialog({
+      title: "List keys",
+      content: form,
+      initialFocus: fields[0]?.input ?? cancel,
+      onClose() {
+        watchDialog = null;
+      },
+    });
+    watchDialog = dialog;
     cancel.addEventListener("click", () => dialog.close());
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1310,6 +1320,7 @@ export function createSchemaView(ctx: ViewContext): View {
     },
     deactivate() {
       active = false;
+      watchDialog?.close();
       closeOptions();
     },
   };

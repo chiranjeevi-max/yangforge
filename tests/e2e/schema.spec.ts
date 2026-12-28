@@ -121,6 +121,23 @@ test("an unknown path shows an inline error with Clear path and Retry", async ({
   expect(issues).toEqual([]);
 });
 
+test("Back closes the Watch dialog when leaving Schema", async ({ page }) => {
+  await gotoView(page, "validate");
+  await gotoView(page, "schema");
+  await waitSchemaReady(page);
+  const input = page.locator("#schema-path-input");
+  await input.fill(ADMIN);
+  await input.press("Enter");
+  await expect(page.locator(".spec-name")).toHaveText("admin_status");
+  await page.locator(".spec-watch").click();
+  const dialog = page.getByRole("dialog", { name: "List keys" });
+  await expect(dialog).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/validate$/);
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Run history and export" }).click();
+});
+
 test("Watch keeps an explicitly empty string key in a composite path", async ({ page }) => {
   await gotoView(page, "schema");
   await waitSchemaReady(page);

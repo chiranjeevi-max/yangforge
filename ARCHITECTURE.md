@@ -302,9 +302,11 @@ the heartbeat only on paths whose values changed. A leaf-list stays a JSON
 array in Get, sync, update, and previous values, including for a single item.
 
 Schema replacement checks retained configuration and state before publishing
-either store. A leaf-list can become a leaf only if it contains exactly one
-value. A failed conversion returns 422 with the path and leaves the current
-generation active.
+either store. A stored path missing from the new schema returns 422 with
+`unresolved_stored_path` and leaves the current generation active. Callers
+can opt into dropping those paths with `discard_unresolved: true`. The module
+paste dialog leaves this option unchecked. A leaf-list can become a leaf
+only if it contains exactly one value, even when discarding missing paths.
 
 Existing subscriptions read the current stores through their original schema.
 If a later Set puts zero or multiple items at a path the pinned schema treats
@@ -346,12 +348,13 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | --- | --- | --- |
 | GET | `/api/health` | `{status, version, uptime_s, schema_id}` |
 | GET | `/api/schema` | modules, revisions, node and type counts, feature set, strong `ETag` |
-| POST | `/api/schema/compile` | `{modules:[{name,source\|path}], features[]}`; generation id, diagnostics, counts |
+| POST | `/api/schema/compile` | `{modules:[{name,source\|path}], features[], discard_unresolved?}`; generation id, diagnostics, counts |
 | GET | `/api/schema/tree?module=&parent=&offset=&limit=` | paged node rows with kind, type, config, keys |
 | GET | `/api/schema/node?path=` | one node: restrictions, leafref target, must/when support, description |
 | GET | `/api/schema/search?q=&limit=` | ranked path completions for the editor |
 | POST | `/api/config/validate` | `{snapshot: path\|inline, strict?}`; run id, summary, coverage; findings paged through the run route |
 | GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts; `severity=unverifiable` selects the unverifiable classes before paging, and `total` counts the filtered rows; `unverifiable_hidden` counts the retained unverifiable findings the filters exclude |
+| GET | `/api/config/runs/{id}/export?format=json\|markdown` | attachment for the selected run, 404 on an unknown run or an older server that lacks this route |
 | POST | `/api/config/import` | config_db to canonical instance JSON with row provenance |
 | POST | `/api/config/export` | canonical tree to config_db; canonical key and field order |
 | POST | `/api/diff` | `{before, after}`; plan id, status, ops, edges, counts |
@@ -392,7 +395,8 @@ older singleton arrays for scalar leaves and rejects arrays that would lose
 values. Offline `stream` uses the same path validation and change detection as
 Subscribe. Its JSON output preserves the types used by Get. Both `stream --ops`
 and `set` exit with 1 for invalid paths, 2 for invalid values and 3 for
-refused operations.
+refused operations. In `on_change` mode, `--events` limits output only. The CLI
+validates supplied operations even if sync fills the limit.
 
 Global flags: `--json`, `--limit`, `--no-color`, `--quiet`, `--max-bytes`. `--schema` and `--strict` are per-command options, because only the commands that read a schema or promote warnings take them. `--json` forces the JSON renderer for every one-shot command and overrides `--format`; `--limit` caps printed table rows; `--max-bytes` caps every input file a command reads. Exit codes: `0` success; `1` usage, I/O, parse, or compile failure; `2` findings at or above `--fail-on` or a blocked plan; `3` refused (path outside the allowlist, read-only write, unsupported statement); `4` a section 11 bound exceeded.
 
@@ -428,7 +432,7 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 
 **Views.**
 
-- **Validate** (36/64): the header holds a fixture selector, `Paste / Drop JSON` (submits `{snapshot:{inline}}`), clickable `● errors ▲ warnings ? unverifiable` counts, Strict, Validate, and a `⋯` menu with run history and `GET /api/export?view=findings&run_id={id}` as JSON or Markdown. The left pane filters by text, table, and class, and shows two-line rows with real offset pagination plus an expandable coverage line. The stage shows the diagnosis header, the pointer, ACTUAL VALUE / ALLOWED CONSTRAINT / SCHEMA NODE, and a source viewer that highlights the failing line. For an inline snapshot the viewer shows the whole pasted document. For a disk fixture it shows the finding's server-side excerpt: there is no fixture-source endpoint, so `--allow-path` stays the only file boundary.
+- **Validate** (36/64): the header holds a fixture selector, `Paste / Drop JSON` (submits `{snapshot:{inline}}`), clickable `● errors ▲ warnings ? unverifiable` counts, Strict, Validate, and a `⋯` menu with run history and `GET /api/config/runs/{id}/export` as JSON or Markdown. The left pane filters by text, table, and class, and shows two-line rows with real offset pagination plus an expandable coverage line. The stage shows the diagnosis header, the pointer, ACTUAL VALUE / ALLOWED CONSTRAINT / SCHEMA NODE, and a source viewer that highlights the failing line. For an inline snapshot the viewer shows the whole pasted document. For a disk fixture it shows the finding's server-side excerpt: there is no fixture-source endpoint, so `--allow-path` stays the only file boundary.
 - **Schema** (32/68): the header holds the bounded path autocomplete, Module and Kind filters, and [Spec | Split | Graph]. The left pane is a pyang-style virtualized tree. It hides the default `rw` and shows `ro`, `key`, and `*` with right-aligned types. The initial crawl reserves space for roots first, then loads whole branches up to 6,000 nodes. Expand a deferred branch to load its children. If the schema has more than 6,000 roots, `More roots` fetches up to 500 more per click. The tree rejects pages from a different schema generation. The Spec stage shows the breadcrumb, `Watch in gNMI →`, description, copyable display and gNMI paths, type and restrictions, constraints (supported, or unverifiable with the reason), and the SONiC binding. A bad path offers `Clear path` and `Retry`.
   **Watch in gNMI** requests the ancestor list keys from the node detail's
   `required_keys` in schema order. Each `step` is a zero-based data path

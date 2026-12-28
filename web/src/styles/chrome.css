@@ -290,6 +290,7 @@ dialog::backdrop {
 }
 
 .dialog-error {
+  overflow-wrap: anywhere;
   font: 400 var(--fs-mono) / 18px var(--mono);
   color: var(--critical);
 }

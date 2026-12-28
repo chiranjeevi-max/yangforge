@@ -15,18 +15,20 @@ change the HTTP API.
 
 - Diff, datastore loading, and configuration export reject snapshots that
   lose values or rows during import. Validate still reports the source location.
-- Schema uses the root module for gNMI paths, skips choices and cases, and
-  accepts empty keys where the schema allows them, and can open watches
-  against servers that omit key metadata.
+- Schema uses the root module for gNMI paths and skips choices and cases.
+  Watch accepts valid empty keys, reads missing key metadata from the tree,
+  and closes its dialog when leaving Schema.
 - Saved schemas with enabled features use a version that older readers reject.
 - Datastore files and telemetry keep scalar leaves distinct from leaf-lists,
   including lists with a single member. Schema replacement rejects changes
-  that would discard retained list values.
+  that would discard retained list values. Removing stored paths requires
+  an explicit opt-in.
 - Subscription paths track their own samples, changes, and heartbeats within
   a shared history limit of 2 MiB per subscription. Offline streams report
   changes under the requested path and use the same exit codes as Set.
-- Findings downloads use the displayed validation run. The export menu closes
-  when the run changes and stays inside the viewport on narrow screens.
+- Findings downloads use a run-specific URL so older servers cannot return
+  a different report. The export menu closes when the run changes and stays
+  inside the viewport on narrow screens.
 - Stop cancels pending subscriptions. The browser stops reconnecting when
   the server closes a stream. After a restart, old IDs cannot select a new
   report, plan, or subscription.

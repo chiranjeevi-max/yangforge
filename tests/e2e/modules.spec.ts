@@ -21,6 +21,36 @@ async function firstFeature(page: Page) {
   return { module, label, box: label.locator("input.check") };
 }
 
+test("pasting a module requires an explicit choice to discard stored paths", async ({ page }) => {
+  await gotoView(page, "schema");
+  await openSheet(page);
+  await page.getByRole("button", { name: "+ Paste / Upload .yang" }).click();
+  const dialog = page.getByRole("dialog", { name: "Compile a .yang module" });
+  const discard = dialog.getByRole("checkbox", { name: /Discard stored/ });
+  await expect(discard).not.toBeChecked();
+  await dialog.getByRole("textbox", { name: /File name/ }).fill("probe.yang");
+  await dialog.locator("textarea").fill('module probe { namespace "urn:probe"; prefix p; }');
+  const compile = dialog.getByRole("button", { name: "Compile", exact: true });
+  // Keep the shared test server on its fixture schema.
+  const path = "sonic-acl:/sonic-acl/ACL_RULE/ACL_RULE_LIST[ACL_TABLE_NAME=DATA][RULE_NAME=RULE_1]/ACL_TABLE_NAME";
+  await page.route("**/api/schema/compile", (route) =>
+    route.fulfill({
+      status: 422,
+      json: { error: { code: "COMPILE_ERROR", request_id: "R-1", message: `Unresolved stored path ${path}` } },
+    }),
+  );
+  for (const choice of [false, true]) {
+    await discard.setChecked(choice);
+    const request = page.waitForRequest("**/api/schema/compile");
+    await compile.click();
+    expect((await request).postDataJSON()).toMatchObject({ discard_unresolved: choice });
+    await expect(compile).toBeEnabled();
+    await expect(dialog.getByRole("alert")).toContainText(path);
+    const body = dialog.locator(".dialog-body");
+    expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
 test("the sheet lists modules and diagnostics, stages a feature edit, and resets it", async ({
   page,
 }) => {

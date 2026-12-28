@@ -397,7 +397,7 @@ fn stream_and_set_classify_failures_the_same_way() {
                 file.to_str().expect("path"),
             ];
             if cmd == "stream" {
-                args.extend(["--mode", "on_change", "--path", port]);
+                args.extend(["--mode", "on_change", "--path", port, "--events", "1"]);
             }
             let output = run(&args);
             assert_eq!(code(&output), expected, "{cmd}: {}", text(&output));
@@ -416,7 +416,7 @@ fn stream_reports_only_changes_under_the_requested_path() {
             .to_string(),
     )
     .expect("ops");
-    let output = run(&[
+    let mut args = vec![
         "stream",
         "--schema",
         "fixtures/yang/real",
@@ -431,7 +431,8 @@ fn stream_reports_only_changes_under_the_requested_path() {
         "--ops",
         ops.to_str().expect("path"),
         "--json",
-    ]);
+    ];
+    let output = run(&args);
     assert_eq!(code(&output), 0, "{}", text(&output));
     let rows: Vec<serde_json::Value> = text(&output)
         .lines()
@@ -440,6 +441,14 @@ fn stream_reports_only_changes_under_the_requested_path() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1]["path"], mtu);
     assert_eq!(rows[1]["value"], 9000);
+
+    args.extend(["--events", "1"]);
+    let limited = run(&args);
+    assert_eq!(code(&limited), 0, "{}", text(&limited));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&limited.stdout).expect("one event"),
+        rows[0]
+    );
 }
 
 #[test]

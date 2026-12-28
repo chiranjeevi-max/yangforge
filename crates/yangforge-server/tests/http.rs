@@ -18,17 +18,16 @@ struct TestApp {
 }
 
 fn test_app() -> TestApp {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    test_app_with_static(manifest.join("../../web/dist"))
+    test_app_with_config(test_config())
 }
 
-fn test_app_with_static(static_dir: PathBuf) -> TestApp {
+fn test_config() -> Config {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixtures = manifest.join("../../fixtures");
-    let config = Config {
+    Config {
         bind: "127.0.0.1".parse().expect("bind"),
         port: 4400,
-        static_dir,
+        static_dir: manifest.join("../../web/dist"),
         fixtures_root: fixtures.clone(),
         allow_paths: Vec::new(),
         schema_dirs: vec![fixtures.join("yang/real"), fixtures.join("yang/sonic")],
@@ -37,7 +36,10 @@ fn test_app_with_static(static_dir: PathBuf) -> TestApp {
         clock_manual: true,
         clock_rate: 1.0,
         max_retained_runs: None,
-    };
+    }
+}
+
+fn test_app_with_config(config: Config) -> TestApp {
     let state = AppState::load(config).expect("state");
     let app = router(state.clone());
     TestApp { state, app }
@@ -191,6 +193,48 @@ async fn compile_rebuilds_the_active_generation_and_keeps_the_previous_on_failur
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"]["code"], json!("COMPILE_ERROR"));
     assert_eq!(test.state.generation().id, generation);
+}
+
+#[tokio::test]
+async fn schema_replacement_protects_config_and_state_paths_by_default() {
+    for state_only in [false, true] {
+        let mut config = test_config();
+        if state_only {
+            config.datastore = None;
+        }
+        let test = test_app_with_config(config);
+        let previous = test.state.snapshot();
+        let protected = if state_only {
+            &previous.state_store
+        } else {
+            &previous.datastore
+        };
+        assert!(!protected.entries.is_empty());
+        let mut request = json!({"modules":[{
+            "name":"probe.yang",
+            "source":r#"module probe { namespace "urn:probe"; prefix p; leaf name { type string; } }"#
+        }]});
+        let (status, _, body) = post(&test.app, "/api/schema/compile", request.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let detail = &body["error"]["details"];
+        assert_eq!(detail["class"], "unresolved_stored_path");
+        assert!(
+            protected
+                .entries
+                .contains_key(detail["path"].as_str().expect("path"))
+        );
+        let active = test.state.snapshot();
+        assert_eq!(active.generation.id, previous.generation.id);
+        assert_eq!(active.datastore, previous.datastore);
+        assert_eq!(active.state_store, previous.state_store);
+
+        request["discard_unresolved"] = json!(true);
+        let (status, _, body) = post(&test.app, "/api/schema/compile", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let active = test.state.snapshot();
+        assert!(active.datastore.entries.is_empty());
+        assert!(active.state_store.entries.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -802,6 +846,7 @@ async fn stale_validation_links_cannot_target_a_restarted_server() {
     let run = first["run_id"].as_str().expect("old run");
     for uri in [
         format!("/api/config/runs/{run}/findings"),
+        format!("/api/config/runs/{run}/export"),
         format!("/api/export?view=findings&run_id={run}"),
         format!("/api/export?view=findings&run_id={run}&format=markdown"),
     ] {
@@ -845,11 +890,11 @@ async fn findings_exports_use_the_requested_run_in_both_formats() {
     assert_eq!(status, StatusCode::OK);
     let (_, _, latest) = get(&test.app, "/api/export?view=findings").await;
     assert_eq!(latest["total"], 4);
-    let uri = format!("/api/export?view=findings&run_id={run}");
+    let uri = format!("/api/config/runs/{run}/export");
     let (status, _, body) = get(&test.app, &uri).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"], 41);
-    let (status, _, body) = get(&test.app, &format!("{uri}&format=markdown")).await;
+    let (status, _, body) = get(&test.app, &format!("{uri}?format=markdown")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         body["text"]
@@ -1005,7 +1050,10 @@ async fn the_spa_answers_503_until_the_build_exists() {
     let missing =
         std::env::temp_dir().join(format!("yangforge-missing-static-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing);
-    let test = test_app_with_static(missing);
+    let test = test_app_with_config(Config {
+        static_dir: missing,
+        ..test_config()
+    });
     let (status, _, body) = get(&test.app, "/").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"]["code"], json!("UI_NOT_BUILT"));

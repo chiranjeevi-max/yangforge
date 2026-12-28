@@ -157,7 +157,7 @@ run_id=$(
 curl -fsS \
   "$api/config/runs/$run_id/findings?class=range_violation" |
   jq '.findings[] | {pointer, line, schema_path}'
-curl -fsS "$api/export?view=findings&format=json&run_id=$run_id" |
+curl -fsS "$api/config/runs/$run_id/export?format=json" |
   jq '{total, exported, truncated}'
 ```
 

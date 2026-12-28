@@ -85,7 +85,7 @@ export interface AppActions {
   loadChildren(parent: string): void;
   setFeatureDraft(features: ReadonlySet<string> | null): void;
   recompile(): void;
-  compileInline(name: string, source: string): Promise<CompileResponse | null>;
+  compileInline(name: string, source: string, discardUnresolved: boolean): Promise<CompileResponse | null>;
   setModulesOpen(open: boolean): void;
   openRoute(route: Route): void;
   focusPath(path: string): void;
@@ -491,7 +491,11 @@ export function createActions(deps: ActionDeps): AppActions {
     }
   };
 
-  const compileInline = async (name: string, source: string): Promise<CompileResponse | null> => {
+  const compileInline = async (
+    name: string,
+    source: string,
+    discardUnresolved: boolean,
+  ): Promise<CompileResponse | null> => {
     // The paste replaces the module set, so only its own features still
     // resolve. The compiler requires the file stem to name the module.
     const module = name.replace(/\.yang$/, "").split("@")[0] ?? "";
@@ -501,7 +505,11 @@ export function createActions(deps: ActionDeps): AppActions {
       .sort();
     dispatch({ type: "compile/busy", busy: true });
     try {
-      const result = await api.compile({ modules: [{ name, source }], features });
+      const result = await api.compile({
+        modules: [{ name, source }],
+        features,
+        discard_unresolved: discardUnresolved,
+      });
       await afterCompile(result, name);
       return result;
     } catch (error) {
@@ -756,9 +764,7 @@ export function createActions(deps: ActionDeps): AppActions {
       void recompile();
     },
 
-    compileInline(name, source) {
-      return compileInline(name, source);
-    },
+    compileInline,
 
     setModulesOpen(open) {
       dispatch({ type: "modules/open", open });

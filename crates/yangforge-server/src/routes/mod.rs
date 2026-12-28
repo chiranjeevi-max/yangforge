@@ -26,6 +26,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/schema/search", get(schema::search))
         .route("/api/config/validate", post(config::validate))
         .route("/api/config/runs/{id}/findings", get(config::findings))
+        .route("/api/config/runs/{id}/export", get(export::findings))
         .route("/api/config/import", post(config::import))
         .route("/api/config/export", post(config::export))
         .route("/api/diff", post(diff::create))

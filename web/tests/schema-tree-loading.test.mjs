@@ -143,8 +143,10 @@ test("a pasted module compiles with only its own enabled features", async () => 
   await h.actions.compileInline(
     "example@2024-01-01.yang",
     "module example {\n  // feature gone;\n  feature local { description \"x\"; }\n  leaf a { if-feature gone; type string; }\n}",
+    false,
   );
   assert.deepEqual(h.api.compiled.features, ["example:local"]);
+  assert.equal(h.api.compiled.discard_unresolved, false);
 });
 
 test("declared features ignore comments and if-feature references", () => {

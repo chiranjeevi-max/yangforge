@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
-use yangforge_core::gnmi::parse_path;
+use yangforge_core::gnmi::{UnresolvedPaths, parse_path};
 use yangforge_core::schema::node::NodeKind;
 use yangforge_core::{LoadUnit, TypeError};
 
@@ -123,6 +123,11 @@ pub async fn compile(
 }
 
 async fn compile_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
+    let unresolved = match body.get("discard_unresolved") {
+        None | Some(Value::Bool(false)) => UnresolvedPaths::Reject,
+        Some(Value::Bool(true)) => UnresolvedPaths::Discard,
+        Some(_) => return Err(ApiError::invalid("`discard_unresolved` must be a boolean")),
+    };
     let mut features: BTreeSet<String> = BTreeSet::new();
     if let Some(array) = body.get("features").and_then(Value::as_array) {
         for item in array {
@@ -249,7 +254,9 @@ async fn compile_inner(state: AppState, body: Value) -> Result<Value, ApiError> 
         }
     };
     let schema = &generation.compiled.schema;
-    state.install_generation(generation.clone()).await?;
+    state
+        .install_generation(generation.clone(), unresolved)
+        .await?;
     Ok(json!({
         "schema_id": generation.id,
         "generation": generation.id,
