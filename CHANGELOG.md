@@ -16,6 +16,8 @@ change the HTTP API.
 - Diff, datastore loading, and configuration export reject snapshots with
   incomplete row keys, extra key tokens, duplicate normalized keys or invalid
   field values. Validate still reports the source location.
+- Configuration export preserves raw tables named `tables` alongside other
+  tables. It rejects requests that mix raw data with an imported tree.
 - Schema uses the root module for gNMI paths and skips choices and cases.
   Watch accepts valid empty keys, reads missing key metadata from the tree,
   and closes its dialog when leaving Schema.

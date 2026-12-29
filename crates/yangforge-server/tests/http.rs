@@ -462,6 +462,10 @@ async fn export_rejects_repeated_json_names_before_decoding_the_tree() {
             "/PORT/Ethernet0/mtu",
         ),
         (
+            r#"{"tables":{"PORT":{"rows":{"Eth/0~x":{},"Eth/0~x":{}}}}}"#,
+            "/tables/PORT/rows/Eth~10~0x",
+        ),
+        (
             r#"{"tables":{"PORT":{"rows":{"Ethernet0":{"fields":{"mtu":"1500","mtu":"9100"}}}}}}"#,
             "/tables/PORT/rows/Ethernet0/fields/mtu",
         ),
@@ -514,6 +518,68 @@ async fn raw_and_wrapped_exports_apply_defaults_and_preserve_unknown_data() {
                 "CUSTOM":{"a/b~c":{"ports":["a","b"]}}
             })
         );
+    }
+}
+
+#[tokio::test]
+async fn export_preserves_raw_tables_named_like_import_metadata() {
+    let test = test_app();
+    for raw in [
+        json!({"PORT":{"Ethernet0":{"mtu":"1500"}}, "tables":{}}),
+        json!({"tables":{"row":{"rows":"raw column", "fields":["a"]}}}),
+        json!({"tables":{"PORT":{}}, "format":{}, "issues":{}}),
+    ] {
+        let (status, _, imported) = post(
+            &test.app,
+            "/api/config/import",
+            json!({"snapshot":{"inline":raw.to_string()}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{imported}");
+        for input in [raw.clone(), json!({"tables":imported["tables"]}), imported] {
+            let (status, _, result) = post(&test.app, "/api/config/export", input).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            let output: Value = serde_json::from_str(result["content"].as_str().expect("content"))
+                .expect("snapshot");
+            assert_eq!(output, raw);
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_distinguishes_an_empty_instance_from_one_empty_table() {
+    let test = test_app();
+    for (input, expected) in [
+        (json!({"tables":{}}), json!({})),
+        (
+            json!({"format":"yangforge.instance.v1","tables":{}}),
+            json!({}),
+        ),
+        (
+            json!({"tables":{"tables":{"rows":{}}}}),
+            json!({"tables":{}}),
+        ),
+    ] {
+        let (status, _, result) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let output: Value =
+            serde_json::from_str(result["content"].as_str().expect("content")).expect("snapshot");
+        assert_eq!(output, expected);
+    }
+}
+
+#[tokio::test]
+async fn export_rejects_unwrapped_data_next_to_an_import() {
+    let test = test_app();
+    for input in [
+        json!({"tables":{"PORT":{"rows":{}}}, "VLAN":{"Vlan2":{"vlanid":"2"}}}),
+        json!({"tables":{"PORT":{"rows":{}}}, "coverage":{"row":{"field":"lost"}}}),
+        json!({"tables":{"PORT":{"rows":{}, "Ethernet0":{"alias":"lost"}}}}),
+        json!({"tables":{"PORT":{"rows":{"Ethernet0":{"fields":{}, "alias":"lost"}}}}}),
+        json!({"tables":{}, "format":"yangforge.instance.v2"}),
+    ] {
+        let (status, _, result) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
     }
 }
 

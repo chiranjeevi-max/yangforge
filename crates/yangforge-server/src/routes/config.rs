@@ -16,6 +16,8 @@ use yangforge_core::json::{JsonKind, JsonMember, JsonValue, parse};
 use yangforge_core::validate::{Finding, validate as run_validate};
 use yangforge_core::{BindingSet, Schema, ValidationReport};
 
+const INSTANCE_FORMAT: &str = "yangforge.instance.v1";
+
 /// `POST /api/config/validate`.
 pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiError> {
     let snapshot_value = snapshot(&body)?;
@@ -273,7 +275,7 @@ pub async fn import(State(state): State<AppState>, body: JsonBody) -> Result<Res
         let projected =
             project("config_db.json", text.as_bytes(), bindings).map_err(project_api_error)?;
         Ok::<Value, ApiError>(json!({
-            "format": "yangforge.instance.v1",
+            "format": INSTANCE_FORMAT,
             "tables": instance_tables(&projected.instance),
             "coverage": {
                 "tables_total": projected.coverage.tables_total,
@@ -358,13 +360,7 @@ pub async fn export(
             }))
         })?;
         drop(bytes);
-        if let Some(mut tables) = take_member(&mut doc.root, "tables") {
-            if let Some(issues) = doc.root.get("issues") {
-                check_import_issues(issues)?;
-            }
-            unwrap_tables(&mut tables)?;
-            doc.root = tables;
-        }
+        unwrap_import(&mut doc.root)?;
         let instance = project_document(doc, bindings)
             .and_then(|projected| projected.into_instance())
             .map_err(project_api_error)?;
@@ -377,6 +373,54 @@ pub async fn export(
         }))
     })
     .await
+}
+
+// In raw config_db, `tables` is a valid table name and `rows` can be a
+// string or a string array. Only a wrapped table has a `rows` object.
+fn unwrap_import(root: &mut JsonValue) -> Result<(), ApiError> {
+    let JsonKind::Object(members) = &mut root.kind else {
+        return Ok(());
+    };
+    let Some(index) = members.iter().position(|member| member.name == "tables") else {
+        return Ok(());
+    };
+    let tables = &members[index].value;
+    let wrapped = match tables.as_object() {
+        Some([]) => members.len() == 1,
+        Some(items) => items.iter().any(|item| {
+            item.value
+                .get("rows")
+                .and_then(JsonValue::as_object)
+                .is_some()
+        }),
+        None => false,
+    };
+    if !wrapped
+        && members
+            .iter()
+            .all(|member| member.value.as_object().is_some())
+    {
+        return Ok(());
+    }
+
+    let mut tables = members.swap_remove(index).value;
+    for member in members {
+        match member.name.as_str() {
+            "format" if member.value.as_str() == Some(INSTANCE_FORMAT) => {}
+            "transport" if member.value.as_str() == Some("sse-sim") => {}
+            "coverage"
+                if member.value.as_object().is_some_and(|counts| {
+                    counts
+                        .iter()
+                        .all(|count| matches!(count.value.kind, JsonKind::Number(_)))
+                }) => {}
+            "issues" => check_import_issues(&member.value)?,
+            name => return Err(ApiError::invalid(format!("invalid import member `{name}`"))),
+        }
+    }
+    unwrap_tables(&mut tables)?;
+    *root = tables;
+    Ok(())
 }
 
 fn check_import_issues(issues: &JsonValue) -> Result<(), ApiError> {
@@ -414,6 +458,7 @@ fn take_member(value: &mut JsonValue, name: &str) -> Option<JsonValue> {
 fn unwrap_object<'a>(
     member: &'a mut JsonMember,
     key: &str,
+    metadata: &[&str],
 ) -> Result<&'a mut [JsonMember], ApiError> {
     let Some(inner) = take_member(&mut member.value, key) else {
         return Err(ApiError::invalid(format!(
@@ -421,6 +466,16 @@ fn unwrap_object<'a>(
             member.name
         )));
     };
+    if let Some(extra) = member.value.as_object().and_then(|fields| {
+        fields
+            .iter()
+            .find(|field| !metadata.contains(&field.name.as_str()))
+    }) {
+        return Err(ApiError::invalid(format!(
+            "unexpected `{}` alongside `{key}` in `{}`",
+            extra.name, member.name
+        )));
+    }
     member.value = inner;
     match &mut member.value.kind {
         JsonKind::Object(children) => Ok(children),
@@ -435,11 +490,12 @@ fn unwrap_tables(value: &mut JsonValue) -> Result<(), ApiError> {
         return Err(ApiError::invalid("`tables` must be an object"));
     };
     for table in tables {
-        for row in unwrap_object(table, "rows")? {
+        for row in unwrap_object(table, "rows", &[])? {
             if matches!(row.value.as_object(), Some([])) {
                 continue;
             }
-            for field in unwrap_object(row, "fields")? {
+            let metadata = ["key_text", "normalized", "pointer", "span", "field_spans"];
+            for field in unwrap_object(row, "fields", &metadata)? {
                 unwrap_field(&field.name, &mut field.value)?;
             }
         }

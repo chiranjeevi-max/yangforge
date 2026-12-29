@@ -372,7 +372,7 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts; `severity=unverifiable` selects the unverifiable classes before paging, and `total` counts the filtered rows; `unverifiable_hidden` counts the retained unverifiable findings the filters exclude |
 | GET | `/api/config/runs/{id}/export?format=json\|markdown` | attachment for the selected run, 404 on an unknown run or an older server that lacks this route |
 | POST | `/api/config/import` | config_db to canonical instance JSON with row provenance |
-| POST | `/api/config/export` | canonical tree to config_db; canonical key and field order |
+| POST | `/api/config/export` | raw snapshot or imported tree to config_db with canonical key and field order |
 | POST | `/api/diff` | `{before, after}`; plan id, status, ops, edges, counts |
 | GET | `/api/diff/{id}` | plan header, paged operations, findings |
 | POST | `/api/gnmi/get` | `{path[], type, encoding}`; notifications |
@@ -383,6 +383,29 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | POST | `/api/gnmi/clock` | advance the simulated clock when `--clock-manual` |
 | GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown` | attachment capped at 2,000 rows with total/exported/truncated. Findings default to the latest run. Use `/api/config/runs/{id}/export` for a specific report. An optional `plan_id` selects a plan or returns 404 if it is no longer available. |
 | GET | `/`, `/assets/*` | Vite production build from `web/dist` |
+
+#### Configuration export
+
+`POST /api/config/export` accepts a raw config_db snapshot, a
+`yangforge.instance.v1` import response or its `{"tables": ...}` wrapper.
+A raw table may be named `tables`. An object-valued `rows` inside a wrapped
+table identifies an instance tree. Mixing raw data with an instance tree
+returns 400. The legacy input `{"tables": {}}` means an empty instance.
+To preserve a single empty table named `tables`, submit its import response.
+
+The base of an RFC 6901 error pointer depends on when export fails.
+
+- A repeated JSON name returns 400 with `duplicate_json_key`. The pointer
+  follows the request body, including wrapper members, for example
+  `/tables/PORT/rows/Ethernet0/fields/mtu`.
+- An invalid row key returns 422. Its pointer follows the config_db snapshot
+  for either input form. An extra key token under `PORT` gives
+  `/PORT/Ethernet0|extra`. An issue carried over from import keeps its
+  original snapshot pointer.
+
+When present, line and column refer to the submitted JSON, starting at 1.
+
+#### Saving findings before rollback
 
 Replace saved findings links that pass `run_id` in the query string. Older
 servers ignore it and can return a different report. The run-specific route
@@ -403,6 +426,8 @@ fields, even below the 2,000-row export limit.
    total means findings are missing from the saved pages. Keep the input
    snapshot, schema sources, enabled features and validation settings to
    reproduce the run.
+
+#### Server limits
 
 A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once with a 15 s budget each. Validation, diff, import and export share 4 slots with a 10 s budget per request. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
 
