@@ -25,8 +25,9 @@ change the HTTP API.
   an explicit opt-in. The workbench refuses to replace the schema on servers
   that lack this protection.
 - Subscription paths track their own samples, changes, and heartbeats within
-  a shared history limit of 2 MiB per subscription. A heartbeat that sees a
-  deletion before the Set notification delivers it once. Offline streams report
+  a shared history limit of 2 MiB per subscription. Overlapping watches emit
+  each changed path once per Set. A heartbeat that sees a deletion before
+  the Set notification delivers it once. Offline streams report
   changes under the requested path and use the same exit codes as Set.
 - Findings downloads use a run-specific URL so older servers cannot return
   a different report. The export menu closes when the run changes and stays

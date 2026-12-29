@@ -517,6 +517,8 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
         if sub.closed.is_some() {
             continue;
         }
+        let multiple_paths = sub.paths.len() > 1;
+        let mut emitted = BTreeSet::new();
         sub.visit_paths(|sub, stream| {
             if stream.path.mode != Mode::OnChange {
                 return Ok(());
@@ -528,7 +530,12 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
                 now,
                 &stream.path,
             )?;
+            // Advance each watch's history and heartbeat before combining
+            // changes that share a canonical path in this Set.
             for event in sub.observe(stream, Trigger::Change, now, values)? {
+                if multiple_paths && !emitted.insert(event.path.clone()) {
+                    continue;
+                }
                 if !push_event(sub, event, stream.path.mode, Trigger::Change, now) {
                     break;
                 }

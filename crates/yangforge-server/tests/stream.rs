@@ -282,6 +282,69 @@ async fn updates_only_seeds_the_baseline_without_emitting_sync() {
 }
 
 #[tokio::test]
+async fn overlapping_watches_share_set_events_but_keep_their_heartbeat_deadlines() {
+    let test = test_app();
+    let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
+    let watch = json!({"path":port, "mode":"ON_CHANGE", "updates_only":true});
+    let mut paths = vec![watch; 255];
+    paths.push(json!({
+        "path":ALIAS, "mode":"ON_CHANGE", "updates_only":true, "heartbeat_interval":"1s"
+    }));
+    let (status, body) = subscribe(&test.app, json!({"subscription":paths})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    advance(&test.app, 500).await;
+    let updates = json!([
+        {"path":ALIAS,"value":"uplink"},
+        {"path":ADMIN,"value":"down"},
+        {"path":format!("{port}/mtu"),"value":9000},
+        {"path":format!("{port}/speed"),"value":40000},
+        {"path":format!("{port}/fec"),"value":"none"}
+    ]);
+    let (status, body) = post(&test.app, "/api/gnmi/set", json!({"update":updates})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    advance(&test.app, 500).await;
+    advance(&test.app, 500).await;
+    let (status, body) = post(&test.app, "/api/gnmi/set", json!({"delete":[ALIAS]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    {
+        let subscriptions = test
+            .state
+            .inner
+            .subscriptions
+            .lock()
+            .expect("subscriptions");
+        let sub = subscriptions
+            .get(id)
+            .expect("watch")
+            .lock()
+            .expect("subscription");
+        assert!(sub.closed.is_none(), "{:?}", sub.closed);
+        assert_eq!(sub.seq, 7);
+    }
+    let events = read_events(&test.app, id, 7).await;
+    assert_eq!(events.len(), 7);
+    for update in updates.as_array().expect("updates") {
+        assert!(
+            events[..5]
+                .iter()
+                .any(|event| event["path"] == update["path"] && event["value"] == update["value"]),
+            "{update}"
+        );
+    }
+    assert_eq!(events[5]["path"], ALIAS);
+    assert_eq!(events[5]["reason"], "heartbeat");
+    assert_eq!(
+        events[5]["ts_ns"],
+        yangforge_core::gnmi::START_NS + 1_500_000_000
+    );
+    assert_eq!(events[6]["op"], "delete");
+    assert_eq!(events[6]["path"], ALIAS);
+    assert_eq!(events[6]["previous"], "uplink");
+}
+
+#[tokio::test]
 async fn updates_only_does_not_emit_an_unrelated_set() {
     let test = test_app();
     let (_, body) = subscribe(

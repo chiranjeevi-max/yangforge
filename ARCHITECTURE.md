@@ -298,10 +298,13 @@ Each requested path has its own sample ordinal, heartbeat deadline, and
 previous values. The initial read seeds this history even when `updates_only`
 suppresses its sync. Sample intervals follow the simulated clock from its
 start and skip boundaries at or before subscription creation. A Set resets
-the heartbeat only on paths whose values changed. If a heartbeat observes
-a deletion before the Set notification, it emits the delete with the previous
-value. The later notification does not repeat it. A leaf-list stays a JSON
-array in Get, sync, update, and previous values, including for a single item.
+the heartbeat only on paths whose values changed. For each Set, an
+`ON_CHANGE` subscription emits one event per changed canonical path, even
+when several watches match. Each watch still updates its own history and
+heartbeat deadline. If a heartbeat observes a deletion before the Set
+notification, it emits the delete with the previous value. The later
+notification does not repeat it. A leaf-list stays a JSON array in Get,
+sync, update, and previous values, including for a single item.
 
 Schema replacement checks retained configuration and state before publishing
 either store. A stored path missing from the new schema returns 422 with
@@ -373,6 +376,7 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 Replace saved findings links that pass `run_id` in the query string. Older
 servers ignore it and can return a different report. The run-specific route
 returns 404 on those servers. Do not retry against the generic export route.
+Save the report before rollback if you need it after the in-memory run is gone.
 
 A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
 
@@ -406,14 +410,21 @@ available, copy its module sources and selections unchanged into a new file.
 (
   set -o noclobber
   jq -e 'select(.format == "yangforge.schema.v1" and (.features | length > 0))
-    | .format = "yangforge.schema.v2"' schema.json > schema-v2.json &&
-    yangforge tree schema-v2.json --json
+    | .format = "yangforge.schema.v2"' schema.json > schema-v2.json
 )
 ```
 
-Check that the expected feature paths appear in the tree. The v2 marker
-makes older readers reject the schema up front. Continue using the
-feature-aware CLI to read the datastore.
+Check each expected feature path explicitly. The default tree view can
+omit deep nodes and truncate long listings. This example checks the leaf
+enabled by `features:fast-path` in `fixtures/yang/corpus/valid/features.yang`.
+Substitute the display path for each expected node in your schema.
+
+```bash
+yangforge tree schema-v2.json --path /f:c/x --json
+```
+
+A missing path exits with code 1. Switch to the verified v2 copy and keep
+the feature-aware CLI to read the datastore. Older readers reject v2 up front.
 
 The `yangforge.datastore.v1` manifest written by `set --out` stores lexical
 strings for leaves and arrays of strings for leaf-lists. The reader accepts
