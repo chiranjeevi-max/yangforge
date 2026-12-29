@@ -611,6 +611,8 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
         if sub.closed.is_some() {
             continue;
         }
+        let multiple_paths = sub.paths.len() > 1;
+        let mut deleted = BTreeSet::new();
         sub.visit_paths(|sub, stream| {
             let mode = stream.path.mode;
             if stream.heartbeat_due(now) {
@@ -622,6 +624,10 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
                     &stream.path,
                 )?;
                 for event in sub.observe(stream, Trigger::Heartbeat, now, values)? {
+                    if multiple_paths && event.op == "delete" && !deleted.insert(event.path.clone())
+                    {
+                        continue;
+                    }
                     if !push_event(sub, event, mode, Trigger::Heartbeat, now) {
                         return Ok(());
                     }
@@ -648,6 +654,16 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
             }
             Ok(())
         });
+        // A heartbeat can see a committed deletion before notify_change runs.
+        // Advance overlapping watches even if their own heartbeat wasn't due.
+        if !deleted.is_empty() {
+            for stream in &mut sub.paths {
+                if stream.path.mode == Mode::OnChange {
+                    stream.acknowledge_deletes(&deleted, now);
+                }
+            }
+            sub.history_bytes = sub.paths.iter().map(PathStream::history_bytes).sum();
+        }
     }
     budget.tokens = available;
 }

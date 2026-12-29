@@ -181,14 +181,26 @@ async fn samples_start_at_subscription_time_and_keep_separate_intervals() {
 }
 
 #[tokio::test]
-async fn a_heartbeat_between_publication_and_notification_delivers_each_delete_once() {
+async fn simultaneous_heartbeats_deliver_an_overlapping_delete_once() {
+    check_heartbeat_delete("1s", "1s").await;
+}
+
+#[tokio::test]
+async fn staggered_heartbeats_deliver_an_overlapping_delete_once() {
+    check_heartbeat_delete("1s", "2s").await;
+    check_heartbeat_delete("2s", "1s").await;
+}
+
+async fn check_heartbeat_delete(subtree_interval: &str, leaf_interval: &str) {
     let test = test_app();
     let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
     let (status, body) = subscribe(
         &test.app,
         json!({"subscription":[
-            {"path":port,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"1s"},
-            {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"1s"}
+            {"path":port,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":subtree_interval},
+            {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":leaf_interval},
+            {"path":ADMIN,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"2s"},
+            {"path":ALIAS,"mode":"SAMPLE","updates_only":true,"sample_interval":"2s"}
         ]}),
     )
     .await;
@@ -219,24 +231,34 @@ async fn a_heartbeat_between_publication_and_notification_delivers_each_delete_o
         }],
     );
 
-    let count = sub.lock().expect("subscription").ring.len();
+    let count = {
+        let sub = sub.lock().expect("subscription");
+        let next_tick = test.state.now_ns() + 1_000_000_000;
+        let [subtree, leaf, admin, sample] = sub.paths.as_slice() else {
+            panic!("expected all four watches");
+        };
+        assert_eq!(subtree.heartbeat_due(next_tick), subtree_interval == "1s");
+        assert_eq!(leaf.heartbeat_due(next_tick), leaf_interval == "1s");
+        assert!(admin.heartbeat_due(next_tick));
+        assert!(sample.history_bytes() > 0);
+        sub.ring.len()
+    };
     let events = read_events(&test.app, id, count).await;
-    assert!(
+    assert_eq!(
         events
             .iter()
-            .any(|event| event["path"] == ADMIN && event["reason"] == "heartbeat")
+            .any(|event| event["path"] == ADMIN && event["reason"] == "heartbeat"),
+        subtree_interval == "1s"
     );
     let alias: Vec<_> = events
         .iter()
         .filter(|event| event["path"] == ALIAS)
         .collect();
-    assert_eq!(alias.len(), 2, "{alias:?}");
-    for event in alias {
-        assert_eq!(event["reason"], "heartbeat");
-        assert_eq!(event["op"], "delete");
-        assert_eq!(event["previous"], "e0");
-        assert!(event["value"].is_null());
-    }
+    assert_eq!(alias.len(), 1, "{alias:?}");
+    assert_eq!(alias[0]["reason"], "heartbeat");
+    assert_eq!(alias[0]["op"], "delete");
+    assert_eq!(alias[0]["previous"], "e0");
+    assert!(alias[0]["value"].is_null());
 }
 
 #[tokio::test]
@@ -322,6 +344,8 @@ async fn overlapping_watches_share_set_events_but_keep_their_heartbeat_deadlines
             .expect("subscription");
         assert!(sub.closed.is_none(), "{:?}", sub.closed);
         assert_eq!(sub.seq, 7);
+        let alias = sub.paths.last().expect("alias watch");
+        assert_eq!(alias.history_bytes(), 0);
     }
     let events = read_events(&test.app, id, 7).await;
     assert_eq!(events.len(), 7);

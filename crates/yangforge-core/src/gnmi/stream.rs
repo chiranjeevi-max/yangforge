@@ -1,7 +1,7 @@
 //! Timing and value history for one validated subscription path.
 
 use super::{EventValue, START_NS, ValidatedPath, due_ordinal};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A read of the path's current values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,6 +50,10 @@ pub struct PathStream {
     history_bytes: usize,
     last_sample: u64,
     last_event_ns: u64,
+}
+
+fn entry_bytes(path: &str, value: &EventValue) -> usize {
+    size_of::<(String, EventValue)>() + path.len() + value.heap_bytes()
 }
 
 impl PathStream {
@@ -102,6 +106,18 @@ impl PathStream {
         self.history_bytes
     }
 
+    /// Apply deletions that an overlapping watch already delivered on this tick.
+    pub fn acknowledge_deletes(&mut self, deleted: &BTreeSet<String>, now_ns: u64) {
+        self.values.retain(|path, value| {
+            if !deleted.contains(path) {
+                return true;
+            }
+            self.history_bytes -= entry_bytes(path, value);
+            self.last_event_ns = now_ns;
+            false
+        });
+    }
+
     /// Compare a complete read of this path with its previous read.
     pub fn observe(
         &mut self,
@@ -121,8 +137,7 @@ impl PathStream {
                 continue;
             }
             if let Some(value) = &value {
-                self.history_bytes +=
-                    size_of::<(String, EventValue)>() + path.len() + value.heap_bytes();
+                self.history_bytes += entry_bytes(&path, value);
             }
             let old = previous.remove(&path);
             let skip =

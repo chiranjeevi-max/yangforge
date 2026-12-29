@@ -301,10 +301,11 @@ start and skip boundaries at or before subscription creation. A Set resets
 the heartbeat only on paths whose values changed. For each Set, an
 `ON_CHANGE` subscription emits one event per changed canonical path, even
 when several watches match. Each watch still updates its own history and
-heartbeat deadline. If a heartbeat observes a deletion before the Set
-notification, it emits the delete with the previous value. The later
-notification does not repeat it. A leaf-list stays a JSON array in Get,
-sync, update, and previous values, including for a single item.
+heartbeat deadline. If a heartbeat sees a deletion first, the subscription
+emits one delete with the previous value and clears it from all matching
+`ON_CHANGE` watches. Neither another heartbeat nor the Set notification
+repeats the deletion. A leaf-list stays a JSON array in Get, sync, update,
+and previous values, including for a single item.
 
 Schema replacement checks retained configuration and state before publishing
 either store. A stored path missing from the new schema returns 422 with
@@ -376,7 +377,14 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 Replace saved findings links that pass `run_id` in the query string. Older
 servers ignore it and can return a different report. The run-specific route
 returns 404 on those servers. Do not retry against the generic export route.
-Save the report before rollback if you need it after the in-memory run is gone.
+
+To save a report before rollback, download `GET /api/config/runs/{id}/export?format=json`.
+The export includes up to 2,000 findings. If `truncated` is true, save the
+unfiltered pages from `GET /api/config/runs/{id}/findings?offset=0&limit=500`
+for the same run. Start at zero and increase `offset` by `returned` after
+each page until you reach `retained_matching`. The run retains at most
+20,000 findings. If `findings_total` exceeds `retained_matching`, keep the
+input snapshot, schema and validation settings so you can reproduce the run.
 
 A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
 
@@ -409,8 +417,9 @@ available, copy its module sources and selections unchanged into a new file.
 ```bash
 (
   set -o noclobber
-  jq -e 'select(.format == "yangforge.schema.v1" and (.features | length > 0))
-    | .format = "yangforge.schema.v2"' schema.json > schema-v2.json
+  manifest=$(jq -e 'select(.format == "yangforge.schema.v1" and (.features | length > 0))
+    | .format = "yangforge.schema.v2"' schema.json) &&
+    printf '%s\n' "$manifest" > schema-v2.json
 )
 ```
 
