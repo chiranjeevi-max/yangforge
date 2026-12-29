@@ -49,6 +49,11 @@ fn skipped_values_cannot_turn_into_creates_or_deletes() {
     let schema = Schema::empty();
     for (bad, location) in [
         (r#"{"PORT":null}"#, "/PORT"),
+        (r#"{"PORT":{"Eth/0~a|extra":{}}}"#, "/PORT/Eth~10~0a|extra"),
+        (
+            r#"{"VLAN_MEMBER":{"Ethernet0":{}}}"#,
+            "/VLAN_MEMBER/Ethernet0",
+        ),
         (r#"{"PORT":{"Ethernet0":[]}}"#, "/PORT/Ethernet0"),
         (
             r#"{"PORT":{"Ethernet0":{"mtu":9000}}}"#,

@@ -385,7 +385,13 @@ async fn export_refuses_skipped_fields_and_invalid_members() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["error"]["details"]["pointer"], path);
     }
-    for ports in [json!(["Ethernet0", 1]), json!({"array":["Ethernet0", 1]})] {
+    for ports in [
+        json!(["Ethernet0", 1]),
+        json!({"array":["Ethernet0", 1]}),
+        json!({"array":["Ethernet0"],"scalar":"Ethernet0"}),
+        json!({"scalar":["Ethernet0"]}),
+        json!({"array":"Ethernet0"}),
+    ] {
         let (status, _, body) = post(
             &test.app,
             "/api/config/export",
@@ -395,6 +401,119 @@ async fn export_refuses_skipped_fields_and_invalid_members() {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn export_checks_row_keys_even_without_import_diagnostics() {
+    let test = test_app();
+    for (raw, class, pointer) in [
+        (
+            json!({"PORT":{"Eth/0~a|extra":{"alias":"bad"}}}),
+            "key_shape",
+            "/PORT/Eth~10~0a|extra",
+        ),
+        (
+            json!({"VLAN_MEMBER":{"Ethernet0":{"tagging_mode":"tagged"}}}),
+            "missing_key",
+            "/VLAN_MEMBER/Ethernet0",
+        ),
+        (
+            json!({"BGP_NEIGHBOR":{"10.0.0.1":{}, "default|10.0.0.1":{}}}),
+            "duplicate_key",
+            "/BGP_NEIGHBOR/default|10.0.0.1",
+        ),
+    ] {
+        let snapshot = json!({"snapshot":{"inline":raw.to_string()}});
+        let (status, _, imported) = post(&test.app, "/api/config/import", snapshot.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(imported["issues"][0]["kind"], class);
+        let (status, _, report) = post(&test.app, "/api/config/validate", snapshot).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            report["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|f| f["class"] == class && f["pointer"] == pointer),
+            "{report}"
+        );
+        let mut tables = json!({"tables":imported["tables"]});
+        if class == "duplicate_key" {
+            // Diagnostic import only retains one row at a colliding key.
+            tables["tables"]["BGP_NEIGHBOR"]["rows"]["10.0.0.1"] = json!({});
+        }
+        for input in [tables, raw, imported] {
+            let (status, _, body) = post(&test.app, "/api/config/export", input).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(body["error"]["details"]["pointer"], pointer);
+            assert_eq!(body["error"]["details"]["class"], class);
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_rejects_repeated_json_names_before_decoding_the_tree() {
+    let test = test_app();
+    for (body, pointer) in [
+        (r#"{"PORT":{"Eth/0":{},"Eth/0":{}}}"#, "/PORT/Eth~10"),
+        (
+            r#"{"PORT":{"Ethernet0":{"mtu":"1500","mtu":"9100"}}}"#,
+            "/PORT/Ethernet0/mtu",
+        ),
+        (
+            r#"{"tables":{"PORT":{"rows":{"Ethernet0":{"fields":{"mtu":"1500","mtu":"9100"}}}}}}"#,
+            "/tables/PORT/rows/Ethernet0/fields/mtu",
+        ),
+    ] {
+        let request = Request::post("/api/config/export")
+            .header(header::HOST, "127.0.0.1:4400")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("request");
+        let response = test.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let error: Value = serde_json::from_slice(&bytes).expect("error");
+        assert_eq!(error["error"]["details"]["class"], "duplicate_json_key");
+        assert_eq!(error["error"]["details"]["pointer"], pointer);
+    }
+}
+
+#[tokio::test]
+async fn raw_and_wrapped_exports_apply_defaults_and_preserve_unknown_data() {
+    let test = test_app();
+    let raw = json!({
+        "BGP_NEIGHBOR":{"10.0.0.1":{"asn":"600","other":"1"}},
+        "CUSTOM":{"a/b~c":{"ports":["a","b"]}}
+    });
+    let wrapped = json!({"tables":{
+        "BGP_NEIGHBOR":{"rows":{"10.0.0.1":{"fields":{"asn":{"scalar":"600"},"other":"1"}}}},
+        "CUSTOM":{"rows":{"a/b~c":{"fields":{"ports":{"array":["a","b"]}}}}}
+    }});
+    let (_, _, imported) = post(
+        &test.app,
+        "/api/config/import",
+        json!({"snapshot":{"inline":raw.to_string()}}),
+    )
+    .await;
+    for input in [raw, wrapped, imported] {
+        let (status, _, body) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let snapshot: Value =
+            serde_json::from_str(body["content"].as_str().expect("content")).expect("snapshot");
+        assert_eq!(
+            snapshot,
+            json!({
+                "BGP_NEIGHBOR":{"default|10.0.0.1":{"asn":"600","other":"1"}},
+                "CUSTOM":{"a/b~c":{"ports":["a","b"]}}
+            })
+        );
     }
 }
 
@@ -1078,6 +1197,14 @@ async fn the_concurrency_pools_are_bounded() {
         permits.push(test.state.acquire_work().expect("work permit"));
     }
     assert!(test.state.acquire_work().is_err());
+    for (route, input) in [
+        ("/api/config/import", json!({"snapshot":{"inline":"{}"}})),
+        ("/api/config/export", json!({})),
+    ] {
+        let (status, _, body) = post(&test.app, route, input).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "BUSY");
+    }
     permits.clear();
     assert!(test.state.acquire_work().is_ok());
 }

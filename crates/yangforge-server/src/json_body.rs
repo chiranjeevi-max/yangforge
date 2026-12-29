@@ -1,7 +1,7 @@
 //! A JSON body extractor with a custom envelope and an 8 MiB cap.
 
 use crate::error::ApiError;
-use axum::body::to_bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::{FromRequest, Request};
 use axum::http::header;
 use serde_json::Value;
@@ -13,7 +13,10 @@ pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// checks when it needs fields.
 pub struct JsonBody(pub Value);
 
-impl<S> FromRequest<S> for JsonBody
+/// Bounded request bytes for handlers that need the original JSON member spans.
+pub struct JsonBytes(pub Bytes);
+
+impl<S> FromRequest<S> for JsonBytes
 where
     S: Send + Sync,
 {
@@ -34,13 +37,22 @@ where
         let bytes = to_bytes(body, MAX_BODY_BYTES)
             .await
             .map_err(|_| ApiError::limit(format!("request body exceeds {MAX_BODY_BYTES} bytes")))?;
-        if bytes.is_empty() {
-            return Ok(Self(Value::Null));
-        }
-        if !declared_json {
+        if !bytes.is_empty() && !declared_json {
             return Err(ApiError::media_type(
                 "a body-bearing request must be application/json",
             ));
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl<S: Send + Sync> FromRequest<S> for JsonBody {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let JsonBytes(bytes) = JsonBytes::from_request(request, state).await?;
+        if bytes.is_empty() {
+            return Ok(Self(Value::Null));
         }
         serde_json::from_slice(&bytes)
             .map(Self)

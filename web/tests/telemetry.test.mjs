@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { createApiClient } from "../src/api/client.ts";
 import { createActions } from "../src/app/actions.ts";
 import { createStore } from "../src/store/store.ts";
 
@@ -77,3 +78,75 @@ test("a replacement session ignores late failures, events and close callbacks", 
   assert.equal(session.dropped, 0);
   assert.deepEqual(session.events, []);
 });
+
+function cancellationHarness(t, respond) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const session = harness();
+  session.api.cancelSubscription = createApiClient().cancelSubscription;
+  const attempts = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.method, "DELETE");
+    attempts.push(url);
+    return respond(attempts.length, options.signal);
+  });
+  const tick = async (ms) => {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  return { ...session, attempts, tick };
+}
+
+test("a late Stop retry cannot cancel a replacement stream", async (t) => {
+  const { actions, pending, attempts, tick, telemetry } = cancellationHarness(t, (n) => {
+    if (n === 1) throw new TypeError("offline");
+    return Response.json({ cancelled: true });
+  });
+  actions.startTelemetry();
+  actions.stopTelemetry();
+  actions.startTelemetry();
+  pending[1].resolve({ subscription: "B", paths: [] });
+  pending[0].resolve({ subscription: "A", paths: [] });
+  await setImmediate();
+  assert.equal(attempts.length, 1);
+  await tick(250);
+  await tick(10_000);
+  assert.deepEqual(attempts, ["/api/gnmi/subscribe/A", "/api/gnmi/subscribe/A"]);
+  assert.equal(telemetry().data.subscription.subscription, "B");
+});
+
+test("Stop times out stalled requests and bounds transient retries", async (t) => {
+  const { actions, pending, attempts, tick } = cancellationHarness(t, (n, signal) => {
+    if (n === 1) {
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    if (n === 2) return Response.json({}, { status: 503 });
+    throw new TypeError("offline");
+  });
+  actions.startTelemetry();
+  pending[0].resolve({ subscription: "A", paths: [] });
+  await setImmediate();
+  actions.stopTelemetry();
+  actions.stopTelemetry();
+  await tick(3_000);
+  await tick(250);
+  await tick(1_000);
+  await tick(60_000);
+  assert.deepEqual(attempts, Array(3).fill("/api/gnmi/subscribe/A"));
+});
+
+for (const status of [200, 403, 404]) {
+  test(`Stop does not retry a DELETE that returned ${status}`, async (t) => {
+    const { actions, pending, attempts, tick } = cancellationHarness(t, () =>
+      Response.json({ cancelled: false }, { status }),
+    );
+    actions.startTelemetry();
+    pending[0].resolve({ subscription: "A", paths: [] });
+    await setImmediate();
+    actions.stopTelemetry();
+    await setImmediate();
+    await tick(60_000);
+    assert.equal(attempts.length, 1);
+  });
+}

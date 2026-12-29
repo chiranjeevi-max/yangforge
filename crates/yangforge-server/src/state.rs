@@ -221,7 +221,7 @@ pub struct Inner {
     pub clock_notify: broadcast::Sender<u64>,
     /// Two compile permits.
     pub compile_pool: Arc<Semaphore>,
-    /// Four validate-or-diff permits.
+    /// Shared permits for validation, diff, import and export.
     pub work_pool: Arc<Semaphore>,
     /// The writer shared by Set and schema installs.
     writer: Arc<Mutex<()>>,
@@ -419,11 +419,13 @@ impl AppState {
             .map_err(|_| ApiError::busy("two compiles are already running"))
     }
 
-    /// Acquires one validate-or-diff permit or answers `BUSY`.
+    /// Acquires one shared work permit or answers `BUSY`.
     pub fn acquire_work(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         Arc::clone(&self.inner.work_pool)
             .try_acquire_owned()
-            .map_err(|_| ApiError::busy("four validate or diff runs are already active"))
+            .map_err(|_| {
+                ApiError::busy("four validation, diff, import or export jobs are already active")
+            })
     }
 
     /// Installs a new generation and rebases both stores as one publication.

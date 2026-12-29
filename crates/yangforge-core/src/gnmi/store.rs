@@ -160,6 +160,13 @@ pub enum StoreError {
     MissingList(String),
     /// A binding names a leaf the schema lacks.
     MissingLeaf(String),
+    /// A diagnostic import retained a row without all its normalized keys.
+    MissingKey {
+        /// RFC 6901 pointer to the row.
+        pointer: String,
+        /// Required list key.
+        leaf: String,
+    },
     /// A path denotes the root, which has no value.
     RootNotAValue,
     /// A stored path would disappear on schema replacement.
@@ -177,6 +184,9 @@ impl fmt::Display for StoreError {
             Self::Resolve(error) => write!(formatter, "{error}"),
             Self::MissingList(path) => write!(formatter, "binding list `{path}` is absent"),
             Self::MissingLeaf(name) => write!(formatter, "binding leaf `{name}` is absent"),
+            Self::MissingKey { pointer, leaf } => {
+                write!(formatter, "missing key leaf `{leaf}` at `{pointer}`")
+            }
             Self::RootNotAValue => formatter.write_str("the root path has no value"),
             Self::UnresolvedPath(path) => {
                 write!(
@@ -242,23 +252,29 @@ pub fn from_instance(
                 return Err(StoreError::MissingLeaf(name.clone()));
             }
         }
+        let mut keys = Vec::with_capacity(key_nodes.len());
         for row in table.rows.values() {
             let mut list_path = base.clone();
             for &node in &key_nodes {
-                let name = schema.name(node).unwrap_or("");
-                let value = row.normalized.get(name).map_or("", String::as_str);
+                let name = schema
+                    .name(node)
+                    .ok_or_else(|| StoreError::MissingLeaf(base.clone()))?;
+                let value = row
+                    .normalized
+                    .get(name)
+                    .ok_or_else(|| StoreError::MissingKey {
+                        pointer: row.pointer.clone(),
+                        leaf: name.to_owned(),
+                    })?;
                 append_key(&mut list_path, name, value);
+                keys.push((node, value));
             }
-            for node in &key_nodes {
-                let Some(value) = schema.name(*node).and_then(|name| row.normalized.get(name))
-                else {
-                    continue;
-                };
-                let child = child_path(schema, &list_path, list, *node)?;
+            for (node, value) in keys.drain(..) {
+                let child = child_path(schema, &list_path, list, node)?;
                 store.entries.insert(
                     child,
                     Entry {
-                        node: *node,
+                        node,
                         value: StoreValue::Scalar(value.clone()),
                         state: false,
                     },

@@ -38,6 +38,31 @@ test("Stop cancels a delayed subscription before the reader opens", async ({ pag
   await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
 });
 
+test("Stop retries a lost DELETE for the original subscription", async ({ page }) => {
+  await gotoView(page, "gnmi");
+  const attempts: string[] = [];
+  await page.route("**/api/gnmi/subscribe/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    attempts.push(route.request().url());
+    if (attempts.length === 1) return route.abort("failed");
+    await route.continue();
+  });
+  const posted = page.waitForResponse((response) =>
+    response.url().endsWith("/api/gnmi/subscribe") && response.request().method() === "POST",
+  );
+  await start(page);
+  const id = (await (await posted).json()).subscription;
+  const url = new URL(`/api/gnmi/subscribe/${id}`, page.url()).href;
+  const cancelled = page.waitForResponse((response) =>
+    response.url() === url && response.request().method() === "DELETE", { timeout: 5_000 },
+  );
+  await stop(page);
+  expect(await (await cancelled).json()).toMatchObject({ cancelled: true });
+  expect(attempts).toEqual([url, url]);
+  expect((await page.request.get(`${url}/events`)).status()).toBe(404);
+  await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
+});
+
 test("gNMI controls highlight the selected RPC and options", async ({ page }) => {
   await gotoView(page, "gnmi");
   const rpc = page.getByRole("group", { name: "gNMI RPC" });

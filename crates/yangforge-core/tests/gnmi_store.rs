@@ -62,6 +62,31 @@ fn store() -> Datastore {
 }
 
 #[test]
+fn datastore_requires_every_key_leaf_even_after_diagnostic_import() {
+    let schema = sonic_schema();
+    let bindings = bindings();
+    for (raw, class, pointer) in [
+        (
+            r#"{"PORT":{"Eth/0~a|extra":{"alias":"bad"}}}"#,
+            "key_shape",
+            "/PORT/Eth~10~0a|extra",
+        ),
+        (
+            r#"{"VLAN_MEMBER":{"Ethernet0":{"tagging_mode":"tagged"}}}"#,
+            "missing_key",
+            "/VLAN_MEMBER/Ethernet0",
+        ),
+    ] {
+        let diagnostic = project("input", raw.as_bytes(), &bindings).expect("diagnostic import");
+        assert_eq!(diagnostic.issues[0].kind.as_str(), class);
+        assert_eq!(diagnostic.coverage.rows_skipped, 1);
+        let error =
+            from_instance(&schema, &bindings, &diagnostic.instance).expect_err("invalid key");
+        assert!(error.to_string().contains(pointer), "{error}");
+    }
+}
+
+#[test]
 fn datastore_cardinality_follows_the_schema_without_losing_values() {
     let schema = sonic_schema();
     let bindings = bindings();

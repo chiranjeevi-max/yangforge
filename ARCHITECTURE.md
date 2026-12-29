@@ -187,13 +187,15 @@ The slab holds at most 200,000 nodes (7.2 MB for node records). Retained source 
 
 ### 6.2 Projection rules
 
-Keys split on the manifest separator and right-align to the declared leaves, so `BGP_NEIGHBOR` accepts both `10.0.0.1` and `default|10.0.0.1` with the leading `vrf_name` defaulting to `default`. Too many tokens is `key_shape`, with the separator and expected leaf count. Every config_db value is a JSON string and every array element is a string; any other scalar is `invalid_type` naming the expected string. Coercion then follows section 5.3, and a failure is `invalid_type` with the expected lexical form. Field names not mapped by the manifest are `unknown_field` warnings; tables with no manifest are `unmapped_table` warnings with their row counts. `--strict` promotes both to errors, and the report always states its scope: `coverage` carries `tables_total`, `tables_mapped`, `rows`, `rows_validated`, `rows_skipped`, `fields_unmapped`, and `findings_total`. A green report therefore says exactly which tables were not checked.
+Keys split on the manifest separator and right-align to the declared leaves, so `BGP_NEIGHBOR` accepts both `10.0.0.1` and `default|10.0.0.1` with the leading `vrf_name` defaulting to `default`. Excess tokens produce `key_shape` with the actual token count and expected leaf count. An omitted leaf without a default produces `missing_key`. Every config_db value is a JSON string and every array element is a string; any other scalar is `invalid_type` naming the expected string. Coercion then follows section 5.3, and a failure is `invalid_type` with the expected lexical form. Field names not mapped by the manifest are `unknown_field` warnings; tables with no manifest are `unmapped_table` warnings with their row counts. `--strict` promotes both to errors, and the report always states its scope: `coverage` carries `tables_total`, `tables_mapped`, `rows`, `rows_validated`, `rows_skipped`, `fields_unmapped`, and `findings_total`. A green report therefore says exactly which tables were not checked.
 
 Validation and diagnostic import retain the projected instance and its issues.
 Diff, datastore loading, and config_db export require a complete projection.
-An invalid JSON value or a duplicate normalized row key stops those operations
-at the offending pointer. Unmapped tables and unknown fields remain available
-for comparison and export.
+They stop at the offending pointer for an invalid field value, too many
+key tokens, a missing key leaf without a default, or a duplicate normalized
+key. Export rejects repeated JSON member names before projection and
+applies the same key checks to raw snapshots and instance tables.
+Unmapped tables and unknown fields remain available for comparison and export.
 
 ### 6.3 Diagnostic classes
 
@@ -318,10 +320,18 @@ Existing subscriptions read the current stores through their original schema.
 If a later Set puts zero or multiple items at a path the pinned schema treats
 as a leaf, the stream closes with `incompatible_value_shape`.
 
-The browser owns a subscription from Start until Stop or a terminal event.
-Stop closes its reader and cancels its server id, including an id returned
-after Stop. A terminal event such as `stream_expired` or `cancelled` flushes
-queued updates and closes the reader without scheduling a reconnect.
+Stop closes the browser reader immediately. Server cancellation is
+best-effort. The browser sends a DELETE for the original subscription ID,
+even if the ID arrives after Stop. Each attempt has a three-second timeout.
+On network errors, timeouts or HTTP 408, 502, 503 and 504 responses, the
+browser retries twice, after 250 ms and then 1 s. A 404 ends the retries.
+
+If the server never receives the DELETE, the subscription can occupy one
+of the 64 slots until it closes or expires after ten simulated hours. In
+manual mode the clock must advance for expiry. To release a known ID,
+repeat `DELETE /api/gnmi/subscribe/{id}`. A terminal stream event such as
+`stream_expired` or `cancelled` flushes queued updates and closes the reader
+without scheduling a reconnect.
 
 ### 8.5 Clock and telemetry
 
@@ -378,15 +388,23 @@ Replace saved findings links that pass `run_id` in the query string. Older
 servers ignore it and can return a different report. The run-specific route
 returns 404 on those servers. Do not retry against the generic export route.
 
-To save a report before rollback, download `GET /api/config/runs/{id}/export?format=json`.
-The export includes up to 2,000 findings. If `truncated` is true, save the
-unfiltered pages from `GET /api/config/runs/{id}/findings?offset=0&limit=500`
-for the same run. Start at zero and increase `offset` by `returned` after
-each page until you reach `retained_matching`. The run retains at most
-20,000 findings. If `findings_total` exceeds `retained_matching`, keep the
-input snapshot, schema and validation settings so you can reproduce the run.
+Before rollback, save the unfiltered findings pages for every report you
+need. The JSON and Markdown exports omit run metadata and some finding
+fields, even below the 2,000-row export limit.
 
-A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
+1. Save the full response from `GET /api/config/runs/{id}/findings?offset=0&limit=500`.
+   Keep this page even for zero findings. It records the run ID, schema ID,
+   strict mode, coverage and counts.
+2. Add `returned` to `offset` and save each subsequent page for the same run
+   until the offset reaches `retained_matching`. If the server returns 404,
+   the run is no longer available.
+3. Compare `retained_matching` with `findings_total`. The server retains at
+   most 20,000 findings and sets `truncated` at that threshold. Only a higher
+   total means findings are missing from the saved pages. Keep the input
+   snapshot, schema sources, enabled features and validation settings to
+   reproduce the run.
+
+A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once with a 15 s budget each. Validation, diff, import and export share 4 slots with a 10 s budget per request. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
 
 ### 9.3 CLI
 
@@ -504,7 +522,7 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 | findings per run / export rows | 20,000 / 2,000 | `truncated: true`, exact class counts |
 | plan operations | 10,000 | `plan_too_large`, no partial plan |
 | validation / diff runs retained | 16 / 8 | oldest evicted, 404 afterwards |
-| compile / validate-or-diff concurrency | 2 / 4 | `BUSY` 503; a timed-out task holds its permit |
+| compile / shared validation, diff, import and export concurrency | 2 / 4 | `BUSY` 503; a timed-out task holds its permit |
 | API body / SSE event / subscription paths | 8 MiB / 8 KiB / 256 | 413 / `subscription_too_large` / refused |
 | retained path history per subscription | 2 MiB | 413 or `subscription_too_large` on growth |
 | subscriptions / ring / channel | 64 / 1,024 / 1,024 | typed stream close with exact dropped count |

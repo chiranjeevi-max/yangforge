@@ -1,4 +1,4 @@
-import type { ApiClient, StreamCallbacks } from "../api/client";
+import { ApiError, type ApiClient, type StreamCallbacks } from "../api/client.ts";
 import type { HealthInfo, SubscribeRequest, SubscribeResponse } from "../api/types";
 
 function onAbort(signal: AbortSignal, release: () => void): void {
@@ -6,6 +6,26 @@ function onAbort(signal: AbortSignal, release: () => void): void {
     release();
   } else {
     signal.addEventListener("abort", release, { once: true });
+  }
+}
+
+// Stop has already aborted the session. Each DELETE needs its own deadline
+// and must keep targeting the original id if a new stream starts.
+async function releaseSubscription(api: ApiClient, id: string): Promise<void> {
+  for (const delay of [0, 250, 1_000]) {
+    if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    const attempt = new AbortController();
+    const timer = setTimeout(() => attempt.abort(), 3_000);
+    try {
+      await api.cancelSubscription(id, attempt.signal);
+      return;
+    } catch (error) {
+      const transient = error instanceof ApiError &&
+        (error.code === "NETWORK" || [408, 502, 503, 504].includes(error.status));
+      if (!attempt.signal.aborted && !transient) return;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -21,7 +41,7 @@ export async function openTelemetry(
   const subscription = await api.subscribe(request);
   const id = subscription.subscription;
   onAbort(signal, () => {
-    void api.cancelSubscription(id).catch(() => undefined);
+    void releaseSubscription(api, id);
   });
   const info = await health;
   signal.throwIfAborted();

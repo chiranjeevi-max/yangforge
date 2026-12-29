@@ -214,6 +214,10 @@ async fn check_heartbeat_delete(subtree_interval: &str, leaf_interval: &str) {
         .expect("subscriptions")
         .remove(id)
         .expect("watch");
+    let remaining_bytes = {
+        let sub = sub.lock().expect("subscription");
+        sub.paths[0].history_bytes() - sub.paths[1].history_bytes()
+    };
     let (status, result) = post(&test.app, "/api/gnmi/set", json!({"delete":[ALIAS]})).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     subscriptions
@@ -221,6 +225,20 @@ async fn check_heartbeat_delete(subtree_interval: &str, leaf_interval: &str) {
         .expect("subscriptions")
         .insert(id.to_owned(), sub.clone());
     advance(&test.app, 1000).await;
+    let count = {
+        let sub = sub.lock().expect("subscription");
+        let next_tick = test.state.now_ns() + 1_000_000_000;
+        let [subtree, leaf, admin, sample] = sub.paths.as_slice() else {
+            panic!("expected all four watches");
+        };
+        assert_eq!(subtree.heartbeat_due(next_tick), subtree_interval == "1s");
+        assert_eq!(leaf.heartbeat_due(next_tick), leaf_interval == "1s");
+        assert!(admin.heartbeat_due(next_tick));
+        assert_eq!(leaf.history_bytes(), 0);
+        assert_eq!(subtree.history_bytes(), remaining_bytes);
+        assert!(sample.history_bytes() > 0);
+        sub.ring.len()
+    };
     yangforge_server::routes::stream::notify_change(
         &test.state,
         &[yangforge_core::gnmi::Change {
@@ -231,18 +249,7 @@ async fn check_heartbeat_delete(subtree_interval: &str, leaf_interval: &str) {
         }],
     );
 
-    let count = {
-        let sub = sub.lock().expect("subscription");
-        let next_tick = test.state.now_ns() + 1_000_000_000;
-        let [subtree, leaf, admin, sample] = sub.paths.as_slice() else {
-            panic!("expected all four watches");
-        };
-        assert_eq!(subtree.heartbeat_due(next_tick), subtree_interval == "1s");
-        assert_eq!(leaf.heartbeat_due(next_tick), leaf_interval == "1s");
-        assert!(admin.heartbeat_due(next_tick));
-        assert!(sample.history_bytes() > 0);
-        sub.ring.len()
-    };
+    assert_eq!(sub.lock().expect("subscription").ring.len(), count);
     let events = read_events(&test.app, id, count).await;
     assert_eq!(
         events

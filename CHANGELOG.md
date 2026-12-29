@@ -13,8 +13,9 @@ change the HTTP API.
 
 ### Fixed
 
-- Diff, datastore loading, and configuration export reject snapshots that
-  lose values or rows during import. Validate still reports the source location.
+- Diff, datastore loading, and configuration export reject snapshots with
+  incomplete row keys, extra key tokens, duplicate normalized keys or invalid
+  field values. Validate still reports the source location.
 - Schema uses the root module for gNMI paths and skips choices and cases.
   Watch accepts valid empty keys, reads missing key metadata from the tree,
   and closes its dialog when leaving Schema.
@@ -32,9 +33,10 @@ change the HTTP API.
 - Findings downloads use a run-specific URL so older servers cannot return
   a different report. The export menu closes when the run changes and stays
   inside the viewport on narrow screens.
-- Stop cancels pending subscriptions. The browser stops reconnecting when
-  the server closes a stream. After a restart, old IDs cannot select a new
-  report, plan, or subscription.
+- Stop closes the reader and retries transient cancellation failures twice,
+  even if the subscription ID arrives late. The browser stops reconnecting
+  when the server closes a stream. After a restart, old IDs cannot select
+  a new report, plan, or subscription.
 - Diff rejects references that match multiple distinct tables, even when
   the referring row is unchanged. Repeating a table in a binding counts once.
 - A gNMI path with a unique root addresses the same entry with or without
