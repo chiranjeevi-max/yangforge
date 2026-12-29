@@ -62,6 +62,58 @@ fn store() -> Datastore {
 }
 
 #[test]
+fn datastore_requires_every_key_leaf_even_after_diagnostic_import() {
+    let schema = sonic_schema();
+    let bindings = bindings();
+    for (raw, class, pointer) in [
+        (
+            r#"{"PORT":{"Eth/0~a|extra":{"alias":"bad"}}}"#,
+            "key_shape",
+            "/PORT/Eth~10~0a|extra",
+        ),
+        (
+            r#"{"VLAN_MEMBER":{"Ethernet0":{"tagging_mode":"tagged"}}}"#,
+            "missing_key",
+            "/VLAN_MEMBER/Ethernet0",
+        ),
+    ] {
+        let diagnostic = project("input", raw.as_bytes(), &bindings).expect("diagnostic import");
+        assert_eq!(diagnostic.issues[0].kind.as_str(), class);
+        assert_eq!(diagnostic.coverage.rows_skipped, 1);
+        let error =
+            from_instance(&schema, &bindings, &diagnostic.instance).expect_err("invalid key");
+        assert!(error.to_string().contains(pointer), "{error}");
+    }
+}
+
+#[test]
+fn datastore_cardinality_follows_the_schema_without_losing_values() {
+    let schema = sonic_schema();
+    let bindings = bindings();
+    let load = |bytes: &[u8]| {
+        let projected = project("config_db.json", bytes, &bindings).expect("snapshot");
+        from_instance(&schema, &bindings, &projected.instance)
+    };
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    let ports = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/ports";
+    let bad = load(br#"{"PORT":{"Ethernet0":{"mtu":["9000","9100"]}}}"#);
+    assert!(
+        bad.expect_err("two values on a scalar leaf")
+            .to_string()
+            .contains(mtu)
+    );
+    let store = load(
+        br#"{"ACL_TABLE":{"DATAACL":{"ports":"Ethernet0"}},"PORT":{"Ethernet0":{"mtu":["9000"]}}}"#,
+    )
+    .expect("single values");
+    assert_eq!(
+        store.get(ports).expect("ports").value,
+        StoreValue::List(vec!["Ethernet0".to_owned()])
+    );
+    assert_eq!(store.get(mtu).expect("mtu").value.scalar(), Some("9000"));
+}
+
+#[test]
 fn a_clean_snapshot_projects_into_gnmi_paths() {
     let schema = sonic_schema();
     let store = store();

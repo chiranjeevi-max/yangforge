@@ -1,18 +1,22 @@
 //! config_db validation, paged findings, import, and export.
 
 use crate::error::ApiError;
-use crate::json_body::{JsonBody, boolean, snapshot};
+use crate::json_body::{JsonBody, JsonBytes, boolean, snapshot};
 use crate::state::{AppState, ValidationRun};
 use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
+use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use yangforge_core::configdb::{export, project};
-use yangforge_core::instance::{FieldValue, Instance, Row, Table};
+use yangforge_core::configdb::{ProjectionKind, export, project, project_document};
+use yangforge_core::instance::{FieldValue, Instance};
+use yangforge_core::json::{JsonKind, JsonMember, JsonValue, parse};
 use yangforge_core::validate::{Finding, validate as run_validate};
-use yangforge_core::{Schema, ValidationReport};
+use yangforge_core::{BindingSet, Schema, ValidationReport};
+
+const INSTANCE_FORMAT: &str = "yangforge.instance.v1";
 
 /// `POST /api/config/validate`.
 pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiError> {
@@ -44,11 +48,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
             ));
         }
     };
-    let sequence = state
-        .inner
-        .validation_seq
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let id = format!("V-{sequence}");
+    let id = state.resource_id('V');
     let run = Arc::new(ValidationRun {
         id: id.clone(),
         report: report.clone(),
@@ -86,7 +86,7 @@ pub async fn validate_route(state: AppState, body: Value) -> Result<Value, ApiEr
 
 fn validate_text(
     schema: &Schema,
-    bindings: &yangforge_core::BindingSet,
+    bindings: &BindingSet,
     text: &str,
     strict: bool,
 ) -> Result<ValidationReport, ApiError> {
@@ -164,16 +164,7 @@ fn findings_inner(
     id: &str,
     query: BTreeMap<String, String>,
 ) -> Result<Value, ApiError> {
-    let run = {
-        let store = match state.inner.validations.lock() {
-            Ok(store) => store,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        store
-            .get(id)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found(format!("validation run `{id}` is not retained")))?
-    };
+    let run = state.validation_run(Some(id))?;
     let class = query.get("class").cloned();
     let severity = query.get("severity").cloned();
     let table = query.get("table").cloned();
@@ -255,24 +246,36 @@ fn findings_inner(
     }))
 }
 
-/// `POST /api/config/import`.
-pub async fn import(
-    State(state): State<AppState>,
-    body: JsonBody,
-) -> Result<Json<Value>, ApiError> {
-    import_inner(state, body.0).await.map(Json)
-}
-
-async fn import_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let text = state.read_snapshot(snapshot(&body)?).await?;
-    let bindings = Arc::clone(&state.inner.bindings);
+async fn run_projection(
+    state: &AppState,
+    operation: &'static str,
+    work: impl FnOnce(&BindingSet) -> Result<Value, ApiError> + Send + 'static,
+) -> Result<Response, ApiError> {
     let permit = state.acquire_work()?;
+    let bindings = Arc::clone(&state.inner.bindings);
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        work(&bindings).map(|body| Json(body).into_response())
+    });
+    match tokio::time::timeout(Duration::from_secs(10), task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => Err(ApiError::internal(format!(
+            "{operation} task failed: {error}"
+        ))),
+        Err(_) => Err(ApiError::busy(format!(
+            "{operation} exceeded its 10 s budget"
+        ))),
+    }
+}
+
+/// `POST /api/config/import`.
+pub async fn import(State(state): State<AppState>, body: JsonBody) -> Result<Response, ApiError> {
+    let text = state.read_snapshot(snapshot(&body.0)?).await?;
+    run_projection(&state, "import", move |bindings| {
         let projected =
-            project("config_db.json", text.as_bytes(), &bindings).map_err(project_api_error)?;
+            project("config_db.json", text.as_bytes(), bindings).map_err(project_api_error)?;
         Ok::<Value, ApiError>(json!({
-            "format": "yangforge.instance.v1",
+            "format": INSTANCE_FORMAT,
             "tables": instance_tables(&projected.instance),
             "coverage": {
                 "tables_total": projected.coverage.tables_total,
@@ -294,12 +297,8 @@ async fn import_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             })).collect::<Vec<_>>(),
             "transport": "sse-sim",
         }))
-    });
-    match tokio::time::timeout(Duration::from_secs(10), task).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(error)) => Err(ApiError::internal(format!("import task failed: {error}"))),
-        Err(_) => Err(ApiError::busy("import exceeded its 10 s budget")),
-    }
+    })
+    .await
 }
 
 fn instance_tables(instance: &Instance) -> Value {
@@ -349,118 +348,192 @@ fn instance_tables(instance: &Instance) -> Value {
 /// `POST /api/config/export`.
 pub async fn export(
     State(state): State<AppState>,
-    body: JsonBody,
-) -> Result<Json<Value>, ApiError> {
-    export_inner(state, body.0).map(Json)
+    JsonBytes(bytes): JsonBytes,
+) -> Result<Response, ApiError> {
+    run_projection(&state, "export", move |bindings| {
+        let mut doc = parse("config_db.json", &bytes).map_err(|error| {
+            ApiError::invalid(error.to_string()).with_details(json!({
+                "class": error.code.as_str(),
+                "pointer": error.pointer,
+                "line": error.span.line,
+                "column": error.span.column,
+            }))
+        })?;
+        drop(bytes);
+        unwrap_import(&mut doc.root)?;
+        let instance = project_document(doc, bindings)
+            .and_then(|projected| projected.into_instance())
+            .map_err(project_api_error)?;
+        Ok(json!({
+            "format": "config_db",
+            "content": export::to_json(&instance),
+            "tables": instance.tables.len(),
+            "rows": instance.tables.values().map(|table| table.rows.len()).sum::<usize>(),
+            "transport": "sse-sim",
+        }))
+    })
+    .await
 }
 
-fn export_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
-    let instance = if let Some(tables) = body.get("tables") {
-        instance_from_json(tables)?
-    } else {
-        let projected = project(
-            "config_db.json",
-            body.to_string().as_bytes(),
-            &state.inner.bindings,
-        )
-        .map_err(project_api_error)?;
-        projected.instance
+// In raw config_db, `tables` is a valid table name and `rows` can be a
+// string or a string array. Only a wrapped table has a `rows` object.
+fn unwrap_import(root: &mut JsonValue) -> Result<(), ApiError> {
+    let JsonKind::Object(members) = &mut root.kind else {
+        return Ok(());
     };
-    let text = export::to_json(&instance);
-    Ok(json!({
-        "format": "config_db",
-        "content": text,
-        "tables": instance.tables.len(),
-        "rows": instance.tables.values().map(|table| table.rows.len()).sum::<usize>(),
-        "transport": "sse-sim",
-    }))
-}
+    let Some(index) = members.iter().position(|member| member.name == "tables") else {
+        return Ok(());
+    };
+    let tables = &members[index].value;
+    let wrapped = match tables.as_object() {
+        Some([]) => members.len() == 1,
+        Some(items) => items.iter().any(|item| {
+            item.value
+                .get("rows")
+                .and_then(JsonValue::as_object)
+                .is_some()
+        }),
+        None => false,
+    };
+    if !wrapped
+        && members
+            .iter()
+            .all(|member| member.value.as_object().is_some())
+    {
+        return Ok(());
+    }
 
-fn instance_from_json(tables: &Value) -> Result<Instance, ApiError> {
-    let Some(tables) = tables.as_object() else {
-        return Err(ApiError::invalid("`tables` must be an object"));
-    };
-    let mut instance = Instance::new();
-    for (table_name, table_value) in tables {
-        let Some(rows) = table_value.get("rows").and_then(Value::as_object) else {
-            return Err(ApiError::invalid(format!(
-                "table `{table_name}` needs a `rows` object"
-            )));
-        };
-        let mut table = Table {
-            name: table_name.clone(),
-            rows: BTreeMap::new(),
-        };
-        for (key, row_value) in rows {
-            let map = row_value
-                .as_object()
-                .ok_or_else(|| ApiError::invalid(format!("row `{key}` must be an object")))?;
-            let mut fields = BTreeMap::new();
-            if let Some(field_values) = map.get("fields").and_then(Value::as_object) {
-                for (field, value) in field_values {
-                    let parsed = if let Some(text) = value.as_str() {
-                        FieldValue::Scalar(text.to_string())
-                    } else if let Some(array) = value.as_array() {
-                        FieldValue::Array(
-                            array
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect(),
-                        )
-                    } else if let Some(text) = value.get("scalar").and_then(Value::as_str) {
-                        FieldValue::Scalar(text.to_string())
-                    } else if let Some(array) = value.get("array").and_then(Value::as_array) {
-                        FieldValue::Array(
-                            array
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect(),
-                        )
-                    } else {
-                        return Err(ApiError::invalid(format!(
-                            "field `{field}` must be a string, array, or scalar/array object"
-                        )));
-                    };
-                    fields.insert(field.clone(), parsed);
-                }
-            }
-            let normalized = map
-                .get("normalized")
-                .and_then(Value::as_object)
-                .map(|object| {
-                    object
+    let mut tables = members.swap_remove(index).value;
+    for member in members {
+        match member.name.as_str() {
+            "format" if member.value.as_str() == Some(INSTANCE_FORMAT) => {}
+            "transport" if member.value.as_str() == Some("sse-sim") => {}
+            "coverage"
+                if member.value.as_object().is_some_and(|counts| {
+                    counts
                         .iter()
-                        .filter_map(|(name, value)| {
-                            value.as_str().map(|text| (name.clone(), text.to_string()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            table.rows.insert(
-                key.clone(),
-                Row {
-                    key_text: map
-                        .get("key_text")
-                        .and_then(Value::as_str)
-                        .unwrap_or(key)
-                        .to_string(),
-                    normalized,
-                    pointer: map
-                        .get("pointer")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    fields,
-                    field_spans: BTreeMap::new(),
-                    span: yangforge_core::Span::new(0, 0, 1, 1),
-                },
+                        .all(|count| matches!(count.value.kind, JsonKind::Number(_)))
+                }) => {}
+            "issues" => check_import_issues(&member.value)?,
+            name => return Err(ApiError::invalid(format!("invalid import member `{name}`"))),
+        }
+    }
+    unwrap_tables(&mut tables)?;
+    *root = tables;
+    Ok(())
+}
+
+fn check_import_issues(issues: &JsonValue) -> Result<(), ApiError> {
+    let issues = issues
+        .as_array()
+        .ok_or_else(|| ApiError::invalid("`issues` must be an array"))?;
+    for issue in issues {
+        let kind = issue
+            .get("kind")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| ApiError::invalid("import issue needs a `kind`"))?;
+        if ProjectionKind::LOSSY
+            .iter()
+            .any(|loss| loss.as_str() == kind)
+        {
+            return Err(
+                ApiError::validation("cannot export an incomplete import").with_details(json!({
+                    "class": kind,
+                    "pointer": issue.get("pointer").and_then(JsonValue::as_str),
+                })),
             );
         }
-        instance.tables.insert(table_name.clone(), table);
     }
-    Ok(instance)
+    Ok(())
+}
+
+fn take_member(value: &mut JsonValue, name: &str) -> Option<JsonValue> {
+    let JsonKind::Object(members) = &mut value.kind else {
+        return None;
+    };
+    let index = members.iter().position(|member| member.name == name)?;
+    Some(members.swap_remove(index).value)
+}
+
+fn unwrap_object<'a>(
+    member: &'a mut JsonMember,
+    key: &str,
+    metadata: &[&str],
+) -> Result<&'a mut [JsonMember], ApiError> {
+    let Some(inner) = take_member(&mut member.value, key) else {
+        return Err(ApiError::invalid(format!(
+            "`{}` needs a `{key}` object",
+            member.name
+        )));
+    };
+    if let Some(extra) = member.value.as_object().and_then(|fields| {
+        fields
+            .iter()
+            .find(|field| !metadata.contains(&field.name.as_str()))
+    }) {
+        return Err(ApiError::invalid(format!(
+            "unexpected `{}` alongside `{key}` in `{}`",
+            extra.name, member.name
+        )));
+    }
+    member.value = inner;
+    match &mut member.value.kind {
+        JsonKind::Object(children) => Ok(children),
+        _ => Err(ApiError::invalid(format!("`{key}` must be an object"))),
+    }
+}
+
+// Keep the original member spans when converting an edited import back to
+// config_db. Both input forms then go through the same key normalization.
+fn unwrap_tables(value: &mut JsonValue) -> Result<(), ApiError> {
+    let JsonKind::Object(tables) = &mut value.kind else {
+        return Err(ApiError::invalid("`tables` must be an object"));
+    };
+    for table in tables {
+        for row in unwrap_object(table, "rows", &[])? {
+            if matches!(row.value.as_object(), Some([])) {
+                continue;
+            }
+            let metadata = ["key_text", "normalized", "pointer", "span", "field_spans"];
+            for field in unwrap_object(row, "fields", &metadata)? {
+                unwrap_field(&field.name, &mut field.value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unwrap_field(field: &str, value: &mut JsonValue) -> Result<(), ApiError> {
+    if let JsonKind::Object(wrapper) = &mut value.kind {
+        let Some(item) = wrapper.pop() else {
+            return Err(ApiError::invalid(format!(
+                "empty field wrapper for `{field}`"
+            )));
+        };
+        if !wrapper.is_empty()
+            || !matches!(
+                (item.name.as_str(), &item.value.kind),
+                ("scalar", JsonKind::String(_)) | ("array", JsonKind::Array(_))
+            )
+        {
+            return Err(ApiError::invalid(format!(
+                "invalid field wrapper for `{field}`"
+            )));
+        }
+        *value = item.value;
+    }
+    if let Some(items) = value.as_array() {
+        if let Some(index) = items.iter().position(|item| item.as_str().is_none()) {
+            return Err(ApiError::invalid(format!(
+                "field `{field}` member {index} must be a string"
+            )));
+        }
+    } else if value.as_str().is_none() {
+        return Err(ApiError::invalid(format!(
+            "field `{field}` must be a string or array"
+        )));
+    }
+    Ok(())
 }
 
 fn query_usize(

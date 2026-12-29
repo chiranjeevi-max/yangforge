@@ -43,6 +43,48 @@ fn semantic(
 }
 
 #[test]
+fn skipped_values_cannot_turn_into_creates_or_deletes() {
+    let valid = br#"{"PORT":{"Ethernet0":{"mtu":"1500"}}}"#.as_slice();
+    let bindings = bindings();
+    let schema = Schema::empty();
+    for (bad, location) in [
+        (r#"{"PORT":null}"#, "/PORT"),
+        (r#"{"PORT":{"Eth/0~a|extra":{}}}"#, "/PORT/Eth~10~0a|extra"),
+        (
+            r#"{"VLAN_MEMBER":{"Ethernet0":{}}}"#,
+            "/VLAN_MEMBER/Ethernet0",
+        ),
+        (r#"{"PORT":{"Ethernet0":[]}}"#, "/PORT/Ethernet0"),
+        (
+            r#"{"PORT":{"Ethernet0":{"mtu":9000}}}"#,
+            "/PORT/Ethernet0/mtu",
+        ),
+        (
+            r#"{"ACL_TABLE":{"a/b":{"ports":["Ethernet0",1]}}}"#,
+            "/ACL_TABLE/a~1b/ports/1",
+        ),
+    ] {
+        for (before, after) in [(valid, bad.as_bytes()), (bad.as_bytes(), valid)] {
+            let result = diff(before, after, &bindings, &schema);
+            assert!(
+                matches!(&result, Err(yangforge_core::PlanError::InvalidInput { pointer, .. })
+                if pointer == location),
+                "{result:?}"
+            );
+        }
+    }
+    let removal = br#"{"PORT":{"Ethernet0":{}}}"#;
+    let plan = diff(valid, removal, &bindings, &schema).expect("explicit removal");
+    assert_eq!(plan.ops[0].delta[0].after, None);
+    let unknown = br#"{"CUSTOM":{"key":{"value":"1"}}}"#;
+    assert!(
+        diff(b"{}", unknown, &bindings, &schema)
+            .expect("unmapped table")
+            .applicable
+    );
+}
+
+#[test]
 fn a_returned_plan_replays_to_the_after_snapshot() {
     let before_text = r#"{
       "PORT": {"Ethernet0": {"lanes": "1", "speed": "1000"}},

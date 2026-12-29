@@ -5,6 +5,7 @@ use crate::output::Table;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use yangforge_core::gnmi::apply;
+use yangforge_server::gnmi_json::store_value_json;
 
 /// Runs `set`.
 pub fn run(
@@ -22,12 +23,7 @@ pub fn run(
     let schema = load_schema_many(schema_paths)?;
     let bindings = bindings();
     let store = load_datastore(&schema, &bindings, datastore_path)?;
-    let text = std::fs::read_to_string(ops_path)
-        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
-    let body: Value = serde_json::from_str(&text)
-        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
-    let request = yangforge_server::gnmi_request::parse_set_request(&body)
-        .map_err(|error| Failure::input(error.message))?;
+    let request = read_ops(ops_path)?;
     let (candidate, outcome) = apply(&schema, &store, &request).map_err(set_failure)?;
     if let Some(path) = out {
         write_datastore(path, &candidate)?;
@@ -41,8 +37,8 @@ pub fn run(
                 "changes": outcome.changes.iter().map(|change| serde_json::json!({
                     "op": change.op,
                     "path": change.path,
-                    "previous": change.previous.as_ref().map(store_json),
-                    "value": change.value.as_ref().map(store_json),
+                    "previous": change.previous.as_ref().map(store_value_json),
+                    "value": change.value.as_ref().map(store_value_json),
                 })).collect::<Vec<_>>(),
                 "unverifiable": outcome.unverifiable,
                 "transport": "sse-sim",
@@ -83,14 +79,16 @@ pub fn run(
     Ok(())
 }
 
-fn store_json(value: &yangforge_core::gnmi::StoreValue) -> serde_json::Value {
-    match value {
-        yangforge_core::gnmi::StoreValue::Scalar(text) => serde_json::json!(text),
-        yangforge_core::gnmi::StoreValue::List(values) => serde_json::json!(values),
-    }
+pub(super) fn read_ops(ops_path: &Path) -> Result<yangforge_core::gnmi::SetRequest, Failure> {
+    let text = std::fs::read_to_string(ops_path)
+        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
+    let body: Value = serde_json::from_str(&text)
+        .map_err(|error| Failure::input(format!("{}: {error}", ops_path.display())))?;
+    yangforge_server::gnmi_request::parse_set_request(&body)
+        .map_err(|error| Failure::input(error.message))
 }
 
-fn set_failure(error: yangforge_core::gnmi::SetError) -> Failure {
+pub(super) fn set_failure(error: yangforge_core::gnmi::SetError) -> Failure {
     match error.class {
         "read_only" | "key_delete" | "key_conflict" | "path_wildcard" => {
             Failure::refused(error.to_string())

@@ -8,6 +8,42 @@ async function countOf(page: Page, severity: string): Promise<number> {
   return Number.parseInt(text.replaceAll(",", ""), 10);
 }
 
+test("downloads the visible validation after another run finishes", async ({ page }) => {
+  await gotoView(page, "validate");
+  await waitValidateReady(page);
+  await page.getByRole("button", { name: "Run history and export" }).click();
+  const menu = page.getByRole("group", { name: "Run history and export" });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const link = menu.getByRole("link", { name: "Findings as JSON" });
+  const href = await link.getAttribute("href");
+  expect(href).toMatch(/^\/api\/config\/runs\/[^/]+\/export\?format=json$/);
+  const newer = await page.request.post("/api/config/validate", { data: { snapshot: "config_db/clean.json" } });
+  expect(newer.ok()).toBeTruthy();
+  const response = await page.request.get(href ?? "");
+  expect(await response.json()).toMatchObject({ total: 41 });
+});
+
+test("a keyboard snapshot change closes the previous run's export menu", async ({ page }) => {
+  await gotoView(page, "validate");
+  await waitValidateReady(page);
+  const more = page.getByRole("button", { name: "Run history and export" });
+  const link = page.getByRole("link", { name: "Findings as JSON" });
+  await more.click();
+  const previous = await link.getAttribute("href");
+  const snapshot = page.getByLabel("Snapshot", { exact: true });
+  await snapshot.focus();
+  const validated = page.waitForResponse((response) => response.url().endsWith("/api/config/validate"));
+  await snapshot.press("c");
+  const { run_id } = await (await validated).json();
+  await expect(snapshot).toHaveValue("clean.json");
+  await waitValidateReady(page);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  const current = await link.getAttribute("href");
+  expect(current).not.toBe(previous);
+  expect(current).toBe(`/api/config/runs/${run_id}/export?format=json`);
+});
+
 test("finds the faults, filters by severity, reads the range violation, and opens it in Schema", async ({
   page,
 }) => {

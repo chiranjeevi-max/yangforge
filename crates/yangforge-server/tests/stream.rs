@@ -137,6 +137,287 @@ fn sse_sample_is_reproducible_and_seq_is_monotonic() {
     });
 }
 
+async fn read_events(app: &axum::Router, id: &str, wanted: usize) -> Vec<Value> {
+    collect_events(events_request(app, id, None).await, wanted)
+        .await
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|line| serde_json::from_str(line).expect("event"))
+        .collect()
+}
+
+const ALIAS: &str = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/alias";
+const ADMIN: &str = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
+
+async fn advance(app: &axum::Router, ms: u64) {
+    let (status, body) = post(app, "/api/gnmi/clock", json!({"advance_ms":ms})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn samples_start_at_subscription_time_and_keep_separate_intervals() {
+    let test = test_app();
+    advance(&test.app, 5000).await;
+    let (status, body) = subscribe(
+        &test.app,
+        json!({"subscription":[
+            {"path":ALIAS,"mode":"SAMPLE","sample_interval":"1s","updates_only":true},
+            {"path":ALIAS,"mode":"SAMPLE","sample_interval":"2s","updates_only":true}
+        ]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    advance(&test.app, 1000).await;
+    let events = read_events(&test.app, id, 2).await;
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert_eq!(
+            event["ts_ns"],
+            yangforge_core::gnmi::START_NS + 6_000_000_000,
+            "{event}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_heartbeats_deliver_an_overlapping_delete_once() {
+    check_heartbeat_delete("1s", "1s").await;
+}
+
+#[tokio::test]
+async fn staggered_heartbeats_deliver_an_overlapping_delete_once() {
+    check_heartbeat_delete("1s", "2s").await;
+    check_heartbeat_delete("2s", "1s").await;
+}
+
+async fn check_heartbeat_delete(subtree_interval: &str, leaf_interval: &str) {
+    let test = test_app();
+    let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
+    let (status, body) = subscribe(
+        &test.app,
+        json!({"subscription":[
+            {"path":port,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":subtree_interval},
+            {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":leaf_interval},
+            {"path":ADMIN,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"2s"},
+            {"path":ALIAS,"mode":"SAMPLE","updates_only":true,"sample_interval":"2s"}
+        ]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+
+    // Hold back the change notification until the heartbeat has read the new store.
+    let subscriptions = &test.state.inner.subscriptions;
+    let sub = subscriptions
+        .lock()
+        .expect("subscriptions")
+        .remove(id)
+        .expect("watch");
+    let remaining_bytes = {
+        let sub = sub.lock().expect("subscription");
+        sub.paths[0].history_bytes() - sub.paths[1].history_bytes()
+    };
+    let (status, result) = post(&test.app, "/api/gnmi/set", json!({"delete":[ALIAS]})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    subscriptions
+        .lock()
+        .expect("subscriptions")
+        .insert(id.to_owned(), sub.clone());
+    advance(&test.app, 1000).await;
+    let count = {
+        let sub = sub.lock().expect("subscription");
+        let next_tick = test.state.now_ns() + 1_000_000_000;
+        let [subtree, leaf, admin, sample] = sub.paths.as_slice() else {
+            panic!("expected all four watches");
+        };
+        assert_eq!(subtree.heartbeat_due(next_tick), subtree_interval == "1s");
+        assert_eq!(leaf.heartbeat_due(next_tick), leaf_interval == "1s");
+        assert!(admin.heartbeat_due(next_tick));
+        assert_eq!(leaf.history_bytes(), 0);
+        assert_eq!(subtree.history_bytes(), remaining_bytes);
+        assert!(sample.history_bytes() > 0);
+        sub.ring.len()
+    };
+    yangforge_server::routes::stream::notify_change(
+        &test.state,
+        &[yangforge_core::gnmi::Change {
+            op: "delete",
+            path: ALIAS.to_owned(),
+            previous: Some(yangforge_core::gnmi::StoreValue::Scalar("e0".into())),
+            value: None,
+        }],
+    );
+
+    assert_eq!(sub.lock().expect("subscription").ring.len(), count);
+    let events = read_events(&test.app, id, count).await;
+    assert_eq!(
+        events
+            .iter()
+            .any(|event| event["path"] == ADMIN && event["reason"] == "heartbeat"),
+        subtree_interval == "1s"
+    );
+    let alias: Vec<_> = events
+        .iter()
+        .filter(|event| event["path"] == ALIAS)
+        .collect();
+    assert_eq!(alias.len(), 1, "{alias:?}");
+    assert_eq!(alias[0]["reason"], "heartbeat");
+    assert_eq!(alias[0]["op"], "delete");
+    assert_eq!(alias[0]["previous"], "e0");
+    assert!(alias[0]["value"].is_null());
+}
+
+#[tokio::test]
+async fn updates_only_seeds_the_baseline_without_emitting_sync() {
+    let test = test_app();
+    let (status, body) = subscribe(&test.app, json!({"subscription":[
+        {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true,"heartbeat_interval":"1s"},
+        {"path":ADMIN,"mode":"ON_CHANGE","heartbeat_interval":"1s"},
+        {"path":ALIAS,"mode":"SAMPLE","sample_interval":"1s","updates_only":true,"suppress_redundant":true}
+    ]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    assert_eq!(body["first_seq"], 1);
+    advance(&test.app, 500).await;
+    let (status, _) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":ADMIN,"value":"down"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    advance(&test.app, 500).await;
+    advance(&test.app, 500).await;
+    let events = read_events(&test.app, id, 4).await;
+    let seen: Vec<_> = events
+        .iter()
+        .map(|event| {
+            (
+                event["path"].as_str().expect("path"),
+                event["reason"].as_str().expect("reason"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (ADMIN, "sync"),
+            (ADMIN, "change"),
+            (ALIAS, "heartbeat"),
+            (ADMIN, "heartbeat")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn overlapping_watches_share_set_events_but_keep_their_heartbeat_deadlines() {
+    let test = test_app();
+    let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
+    let watch = json!({"path":port, "mode":"ON_CHANGE", "updates_only":true});
+    let mut paths = vec![watch; 255];
+    paths.push(json!({
+        "path":ALIAS, "mode":"ON_CHANGE", "updates_only":true, "heartbeat_interval":"1s"
+    }));
+    let (status, body) = subscribe(&test.app, json!({"subscription":paths})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    advance(&test.app, 500).await;
+    let updates = json!([
+        {"path":ALIAS,"value":"uplink"},
+        {"path":ADMIN,"value":"down"},
+        {"path":format!("{port}/mtu"),"value":9000},
+        {"path":format!("{port}/speed"),"value":40000},
+        {"path":format!("{port}/fec"),"value":"none"}
+    ]);
+    let (status, body) = post(&test.app, "/api/gnmi/set", json!({"update":updates})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    advance(&test.app, 500).await;
+    advance(&test.app, 500).await;
+    let (status, body) = post(&test.app, "/api/gnmi/set", json!({"delete":[ALIAS]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    {
+        let subscriptions = test
+            .state
+            .inner
+            .subscriptions
+            .lock()
+            .expect("subscriptions");
+        let sub = subscriptions
+            .get(id)
+            .expect("watch")
+            .lock()
+            .expect("subscription");
+        assert!(sub.closed.is_none(), "{:?}", sub.closed);
+        assert_eq!(sub.seq, 7);
+        let alias = sub.paths.last().expect("alias watch");
+        assert_eq!(alias.history_bytes(), 0);
+    }
+    let events = read_events(&test.app, id, 7).await;
+    assert_eq!(events.len(), 7);
+    for update in updates.as_array().expect("updates") {
+        assert!(
+            events[..5]
+                .iter()
+                .any(|event| event["path"] == update["path"] && event["value"] == update["value"]),
+            "{update}"
+        );
+    }
+    assert_eq!(events[5]["path"], ALIAS);
+    assert_eq!(events[5]["reason"], "heartbeat");
+    assert_eq!(
+        events[5]["ts_ns"],
+        yangforge_core::gnmi::START_NS + 1_500_000_000
+    );
+    assert_eq!(events[6]["op"], "delete");
+    assert_eq!(events[6]["path"], ALIAS);
+    assert_eq!(events[6]["previous"], "uplink");
+}
+
+#[tokio::test]
+async fn updates_only_does_not_emit_an_unrelated_set() {
+    let test = test_app();
+    let (_, body) = subscribe(
+        &test.app,
+        json!({"subscription":[
+            {"path":ALIAS,"mode":"ON_CHANGE","updates_only":true}
+        ]}),
+    )
+    .await;
+    let id = body["subscription"].as_str().expect("id");
+    for (path, value) in [(ADMIN, json!("down")), (ALIAS, json!("uplink"))] {
+        let (status, _) = post(
+            &test.app,
+            "/api/gnmi/set",
+            json!({"update":[{"path":path,"value":value}]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let events = read_events(&test.app, id, 1).await;
+    assert_eq!(events[0]["value"], "uplink");
+    assert_eq!(events[0]["previous"], "e0");
+}
+
+#[tokio::test]
+async fn sse_preserves_single_element_leaf_lists() {
+    let test = test_app();
+    let path = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/ports";
+    let (status, body) = subscribe(
+        &test.app,
+        json!({"subscription":[{"path":path, "mode":"SAMPLE","sample_interval":"1s"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["subscription"].as_str().expect("id");
+    post(&test.app, "/api/gnmi/clock", json!({"advance_ms":1000})).await;
+    let events = read_events(&test.app, id, 2).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["value"], json!(["Ethernet0"]));
+    assert_eq!(events[1]["previous"], json!(["Ethernet0"]));
+}
+
 #[test]
 fn sse_on_change_reports_previous_and_value() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -773,15 +1054,134 @@ fn a_missing_subscription_answers_404() {
     });
 }
 
+fn probe_schema(fields: &str) -> Value {
+    json!({"discard_unresolved":true,"modules":[{"name":"probe.yang","source":format!(
+        r#"module probe {{ yang-version 1.1; namespace "urn:probe"; prefix p; container ports {{ {fields} }} }}"#
+    )}]})
+}
+
+#[tokio::test]
+async fn replacing_a_leaf_list_with_a_leaf_preserves_the_original_generation_on_failure() {
+    let test = test_app();
+    let path = "probe:/ports/labels";
+    let (status, original) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf-list labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{original}");
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":path,"value":["a","b"]}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, error) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["error"]["code"], "COMPILE_ERROR");
+    assert_eq!(error["error"]["details"]["path"], path);
+    let (_, read) = post(&test.app, "/api/gnmi/get", json!({"path":path})).await;
+    assert_eq!(read["schema_id"], original["schema_id"]);
+    assert_eq!(
+        read["notification"][0]["update"][0]["value"],
+        json!(["a", "b"])
+    );
+    let (_, sub) = subscribe(
+        &test.app,
+        json!({"subscription":[{"path":path,"mode":"ON_CHANGE"}]}),
+    )
+    .await;
+    let events = read_events(&test.app, sub["subscription"].as_str().expect("id"), 1).await;
+    assert_eq!(events[0]["value"], json!(["a", "b"]));
+}
+
+#[tokio::test]
+async fn pinned_leaf_stream_closes_when_a_new_list_cannot_be_rendered_as_a_scalar() {
+    let test = test_app();
+    let path = "probe:/ports/labels";
+    let (status, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, live) = subscribe(
+        &test.app,
+        json!({"subscription":[{"path":path, "mode":"ON_CHANGE", "updates_only":true}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    let (status, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf-list labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":path,"value":["a","b"]}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = live["subscription"].as_str().expect("id");
+    let text = collect_events(events_request(&test.app, id, None).await, 1).await;
+    assert!(
+        text.starts_with("event: incompatible_value_shape"),
+        "{text}"
+    );
+    assert!(text.contains(path), "{text}");
+}
+
+#[tokio::test]
+async fn updates_only_history_is_bounded_before_sync_and_after_set() {
+    let test = test_app();
+    let path = "probe:/ports/labels";
+    let (status, body) = post(
+        &test.app,
+        "/api/schema/compile",
+        probe_schema("leaf-list labels { type string; }"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let watch = json!({"path":path, "mode":"ON_CHANGE", "updates_only":true});
+    let request = json!({"subscription":vec![watch.clone();256]});
+    let (status, live) = subscribe(&test.app, request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    let values: Vec<_> = (0..400).map(|i| i.to_string()).collect();
+    let (status, body) = post(
+        &test.app,
+        "/api/gnmi/set",
+        json!({"update":[{"path":path,"value":values}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, rejected) = subscribe(&test.app, request).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        rejected["error"]["details"]["class"],
+        "subscription_too_large"
+    );
+    let id = live["subscription"].as_str().expect("id");
+    let text = collect_events(events_request(&test.app, id, None).await, 257).await;
+    assert!(text.contains("event: subscription_too_large"));
+    let (status, _) = subscribe(&test.app, json!({"subscription":[watch]})).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn samples_use_the_pinned_schema_after_nodes_are_renumbered() {
     let test = test_app();
     let path = "probe:/ports/mtu";
-    let module = |fields: &str| {
-        json!({"modules":[{"name":"probe.yang","source":format!(
-            r#"module probe {{ yang-version 1.1; namespace "urn:probe"; prefix p; container ports {{ {fields} }} }}"#
-        )}]})
-    };
     let mut ids = Vec::new();
     for (fields, value) in [
         ("leaf mtu { type uint32; }", "9100"),
@@ -790,7 +1190,7 @@ async fn samples_use_the_pinned_schema_after_nodes_are_renumbered() {
             "9000",
         ),
     ] {
-        let (status, body) = post(&test.app, "/api/schema/compile", module(fields)).await;
+        let (status, body) = post(&test.app, "/api/schema/compile", probe_schema(fields)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let (status, body) = post(
             &test.app,

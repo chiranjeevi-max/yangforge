@@ -1,6 +1,6 @@
 //! `tree`: print a schema subtree with types.
 
-use crate::cmd::{Failure, load_schema_only};
+use crate::cmd::{Failure, load_schema_many};
 use serde_json::json;
 use std::path::Path;
 use yangforge_core::Schema;
@@ -16,7 +16,7 @@ pub fn run(
     quiet: bool,
     limit: usize,
 ) -> Result<(), Failure> {
-    let schema = load_schema_only(schema_path)?;
+    let schema = load_schema_many(&[schema_path])?;
     let roots: Vec<u32> = match path {
         Some(path) => vec![
             schema

@@ -170,6 +170,7 @@ export interface CompileModule {
 
 export interface CompileRequest {
   modules: CompileModule[];
+  discard_unresolved?: boolean;
   features: string[];
 }
 
@@ -235,11 +236,18 @@ export interface SchemaConstraint {
   column: number;
 }
 
+export interface SchemaPathKey {
+  step: number;
+  name: string;
+  allow_empty?: boolean;
+}
+
 export interface SchemaNodeDetail {
   schema_id: number;
   path: string;
   gnmi_path: string;
   identity: string;
+  required_keys?: SchemaPathKey[];
   name: string;
   kind: NodeKind;
   module: string | null;

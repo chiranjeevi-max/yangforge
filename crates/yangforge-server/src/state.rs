@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::{Mutex, Semaphore, broadcast};
 use yangforge_core::binding::{BindingSet, builtin};
-use yangforge_core::configdb::project;
+use yangforge_core::configdb::project_instance;
 use yangforge_core::gnmi::{
-    Clock, Datastore, SetOutcome, SetRequest, StoreValue, Telemetry, TelemetryKind, apply,
-    from_instance,
+    Clock, Datastore, SetOutcome, SetRequest, StoreError, StoreValue, Telemetry, TelemetryKind,
+    UnresolvedPaths, apply, from_instance,
 };
 use yangforge_core::{CompileOptions, Compiled, LoadUnit, Plan, ValidationReport, compile};
 
@@ -112,8 +112,10 @@ pub struct Subscription {
     pub id: String,
     /// Pinned generation.
     pub generation: Arc<Generation>,
-    /// Validated request.
-    pub request: yangforge_core::gnmi::ValidatedRequest,
+    /// Subscription paths in request order, each with its own schedule and history.
+    pub paths: Vec<yangforge_core::gnmi::stream::PathStream>,
+    /// Sum of the histories of all requested paths, including overlapping ones.
+    pub(crate) history_bytes: usize,
     /// Next sequence number.
     pub seq: u64,
     /// Total events ever produced, for the 1,000,000 bound.
@@ -130,14 +132,8 @@ pub struct Subscription {
     pub closed: Option<StreamClose>,
     /// Whether one SSE reader holds the stream.
     pub reader: std::sync::atomic::AtomicBool,
-    /// Last emitted value per event path, for suppression and diffs.
-    pub last_values: BTreeMap<String, Vec<yangforge_core::gnmi::Rendered>>,
-    /// Tick of the last emitted event.
-    pub last_event_tick: u64,
     /// Tick after which the subscription is expired.
     pub expiry_tick: u64,
-    /// Last emitted interval ordinal per subscription path.
-    pub last_sample_ordinal: BTreeMap<String, u64>,
     /// Wakes the SSE writer.
     pub notify: broadcast::Sender<()>,
 }
@@ -189,7 +185,7 @@ impl Default for StreamBudget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamClose {
     /// `stream_gap`, `stream_overflow`, `stream_rate_limit`,
-    /// `stream_event_limit`, `stream_expired`, `stream_consumed`, or
+    /// `stream_event_limit`, `stream_expired`, `stream_consumed`, `incompatible_value_shape`, or
     /// `subscription_too_large`.
     pub code: &'static str,
     /// Human-readable message.
@@ -225,7 +221,7 @@ pub struct Inner {
     pub clock_notify: broadcast::Sender<u64>,
     /// Two compile permits.
     pub compile_pool: Arc<Semaphore>,
-    /// Four validate-or-diff permits.
+    /// Shared permits for validation, diff, import and export.
     pub work_pool: Arc<Semaphore>,
     /// The writer shared by Set and schema installs.
     writer: Arc<Mutex<()>>,
@@ -237,12 +233,9 @@ pub struct Inner {
     pub subscriptions: std::sync::Mutex<BTreeMap<String, Arc<std::sync::Mutex<Subscription>>>>,
     /// The process-wide sample budget.
     pub stream_budget: std::sync::Mutex<StreamBudget>,
-    /// Validation id source.
-    pub validation_seq: AtomicU64,
-    /// Diff id source.
-    pub diff_seq: AtomicU64,
-    /// Subscription id source.
-    pub subscription_seq: AtomicU64,
+    // Reports, plans and subscriptions share the lifetime of this server instance.
+    instance_id: u64,
+    resource_seq: AtomicU64,
     /// Generation id source.
     pub generation_seq: AtomicU64,
 }
@@ -273,6 +266,9 @@ pub enum ServerError {
     /// A datastore or state overlay did not project.
     #[error("datastore: {0}")]
     Datastore(String),
+    /// The OS could not supply an identifier for this server instance.
+    #[error("server instance id: {0}")]
+    InstanceId(getrandom::Error),
     /// No schema directory was found.
     #[error("no YANG modules were found; pass --schema <dir>")]
     NoSchema,
@@ -306,9 +302,9 @@ impl AppState {
                 path: path.display().to_string(),
                 source,
             })?;
-            let projected = project("datastore.json", &bytes, &bindings)
+            let instance = project_instance("datastore.json", &bytes, &bindings)
                 .map_err(|error| ServerError::Datastore(error.to_string()))?;
-            datastore = from_instance(&generation.compiled.schema, &bindings, &projected.instance)
+            datastore = from_instance(&generation.compiled.schema, &bindings, &instance)
                 .map_err(|error| ServerError::Datastore(error.to_string()))?;
         }
         let state_store = load_state(&config, &generation)?;
@@ -336,14 +332,35 @@ impl AppState {
             diffs: std::sync::Mutex::new(RunStore::new(diffs_capacity.max(1))),
             subscriptions: std::sync::Mutex::new(BTreeMap::new()),
             stream_budget: std::sync::Mutex::new(StreamBudget::new()),
-            validation_seq: AtomicU64::new(1),
-            diff_seq: AtomicU64::new(1),
-            subscription_seq: AtomicU64::new(1),
+            instance_id: getrandom::u64().map_err(ServerError::InstanceId)?,
+            resource_seq: AtomicU64::new(1),
             generation_seq: AtomicU64::new(2),
         };
         Ok(Self {
             inner: Arc::new(inner),
         })
+    }
+
+    /// A stale URL must not select a new resource after a restart.
+    pub(crate) fn resource_id(&self, kind: char) -> String {
+        let seq = self.inner.resource_seq.fetch_add(1, Ordering::Relaxed);
+        format!("{kind}-{seq}-{:016x}", self.inner.instance_id)
+    }
+
+    /// Selects the requested run, or the newest run when no id was supplied.
+    pub(crate) fn validation_run(&self, id: Option<&str>) -> Result<Arc<ValidationRun>, ApiError> {
+        let store = match self.inner.validations.lock() {
+            Ok(store) => store,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match id {
+            Some(id) => store.get(id).cloned().ok_or_else(|| {
+                ApiError::not_found(format!("validation run `{id}` is not retained"))
+            }),
+            None => store.latest().cloned().ok_or_else(|| {
+                ApiError::not_found("no validation run is retained; run /api/config/validate")
+            }),
+        }
     }
 
     /// The active generation and both stores.
@@ -402,11 +419,13 @@ impl AppState {
             .map_err(|_| ApiError::busy("two compiles are already running"))
     }
 
-    /// Acquires one validate-or-diff permit or answers `BUSY`.
+    /// Acquires one shared work permit or answers `BUSY`.
     pub fn acquire_work(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         Arc::clone(&self.inner.work_pool)
             .try_acquire_owned()
-            .map_err(|_| ApiError::busy("four validate or diff runs are already active"))
+            .map_err(|_| {
+                ApiError::busy("four validation, diff, import or export jobs are already active")
+            })
     }
 
     /// Installs a new generation and rebases both stores as one publication.
@@ -415,18 +434,34 @@ impl AppState {
     /// built against the previous generation into the new one. Readers see
     /// either the old generation with its stores or the new one with its
     /// stores, never a mixture.
-    pub async fn install_generation(&self, generation: Arc<Generation>) {
+    pub async fn install_generation(
+        &self,
+        generation: Arc<Generation>,
+        unresolved: UnresolvedPaths,
+    ) -> Result<(), ApiError> {
         let _writer = self.inner.writer.lock().await;
         let current = self.snapshot();
-        let mut datastore = (*current.datastore).clone();
-        datastore.rebase(&generation.compiled.schema);
-        let mut state_store = (*current.state_store).clone();
-        state_store.rebase(&generation.compiled.schema);
+        let rebase = |store: &Datastore| {
+            store
+                .rebased(&generation.compiled.schema, unresolved)
+                .map_err(|error| {
+                    let failure = ApiError::compile(error.to_string());
+                    let (class, path) = match error {
+                        StoreError::UnresolvedPath(path) => ("unresolved_stored_path", path),
+                        StoreError::ValueShape(path) => ("incompatible_value_shape", path),
+                        _ => return failure,
+                    };
+                    failure.with_details(serde_json::json!({"class": class, "path": path}))
+                })
+        };
+        let datastore = rebase(&current.datastore)?;
+        let state_store = rebase(&current.state_store)?;
         self.publish(LiveSnapshot {
             generation,
             datastore: Arc::new(datastore),
             state_store: Arc::new(state_store),
         });
+        Ok(())
     }
 
     pub(crate) async fn apply_set(

@@ -18,17 +18,16 @@ struct TestApp {
 }
 
 fn test_app() -> TestApp {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    test_app_with_static(manifest.join("../../web/dist"))
+    test_app_with_config(test_config())
 }
 
-fn test_app_with_static(static_dir: PathBuf) -> TestApp {
+fn test_config() -> Config {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixtures = manifest.join("../../fixtures");
-    let config = Config {
+    Config {
         bind: "127.0.0.1".parse().expect("bind"),
         port: 4400,
-        static_dir,
+        static_dir: manifest.join("../../web/dist"),
         fixtures_root: fixtures.clone(),
         allow_paths: Vec::new(),
         schema_dirs: vec![fixtures.join("yang/real"), fixtures.join("yang/sonic")],
@@ -37,7 +36,10 @@ fn test_app_with_static(static_dir: PathBuf) -> TestApp {
         clock_manual: true,
         clock_rate: 1.0,
         max_retained_runs: None,
-    };
+    }
+}
+
+fn test_app_with_config(config: Config) -> TestApp {
     let state = AppState::load(config).expect("state");
     let app = router(state.clone());
     TestApp { state, app }
@@ -194,6 +196,52 @@ async fn compile_rebuilds_the_active_generation_and_keeps_the_previous_on_failur
 }
 
 #[tokio::test]
+async fn schema_replacement_protects_config_and_state_paths_by_default() {
+    for state_only in [false, true] {
+        let mut config = test_config();
+        if state_only {
+            config.datastore = None;
+        }
+        let test = test_app_with_config(config);
+        let previous = test.state.snapshot();
+        let protected = if state_only {
+            &previous.state_store
+        } else {
+            &previous.datastore
+        };
+        assert!(!protected.entries.is_empty());
+        let mut request = json!({"modules":[{
+            "name":"probe.yang",
+            "source":r#"module probe { namespace "urn:probe"; prefix p; leaf name { type string; } }"#
+        }]});
+        let (status, _, _) = post(&test.app, "/api/schema/compile", request.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        request["discard_unresolved"] = json!(false);
+        let (status, _, body) = post(&test.app, "/api/schema/replace", request.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let detail = &body["error"]["details"];
+        assert_eq!(detail["class"], "unresolved_stored_path");
+        assert!(
+            protected
+                .entries
+                .contains_key(detail["path"].as_str().expect("path"))
+        );
+        let active = test.state.snapshot();
+        assert_eq!(active.generation.id, previous.generation.id);
+        assert_eq!(active.datastore, previous.datastore);
+        assert_eq!(active.state_store, previous.state_store);
+
+        request["discard_unresolved"] = json!(true);
+        let (status, _, body) = post(&test.app, "/api/schema/replace", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let active = test.state.snapshot();
+        assert!(active.datastore.entries.is_empty());
+        assert!(active.state_store.entries.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn every_listed_feature_is_accepted_by_compile() {
     let test = test_app();
     let (status, _, summary) = get(&test.app, "/api/schema").await;
@@ -316,6 +364,223 @@ async fn import_and_export_round_trip_through_the_canonical_instance() {
     let content = body["content"].as_str().expect("content");
     assert!(content.contains("\"PORT\""));
     assert!(content.contains("Ethernet0"));
+}
+
+#[tokio::test]
+async fn export_refuses_skipped_fields_and_invalid_members() {
+    let test = test_app();
+    let raw = json!({"ACL_TABLE":{"a/b":{"ports":["Ethernet0", 1]}}});
+    let (_, _, imported) = post(
+        &test.app,
+        "/api/config/import",
+        json!({
+            "snapshot":{"inline": raw.to_string()}
+        }),
+    )
+    .await;
+    let path = "/ACL_TABLE/a~1b/ports/1";
+    assert_eq!(imported["issues"][0]["pointer"], path);
+    for input in [raw, imported] {
+        let (status, _, body) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"]["pointer"], path);
+    }
+    for ports in [
+        json!(["Ethernet0", 1]),
+        json!({"array":["Ethernet0", 1]}),
+        json!({"array":["Ethernet0"],"scalar":"Ethernet0"}),
+        json!({"scalar":["Ethernet0"]}),
+        json!({"array":"Ethernet0"}),
+    ] {
+        let (status, _, body) = post(
+            &test.app,
+            "/api/config/export",
+            json!({
+                "tables":{"ACL_TABLE":{"rows":{"a/b":{"fields":{"ports":ports}}}}}
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn export_checks_row_keys_even_without_import_diagnostics() {
+    let test = test_app();
+    for (raw, class, pointer) in [
+        (
+            json!({"PORT":{"Eth/0~a|extra":{"alias":"bad"}}}),
+            "key_shape",
+            "/PORT/Eth~10~0a|extra",
+        ),
+        (
+            json!({"VLAN_MEMBER":{"Ethernet0":{"tagging_mode":"tagged"}}}),
+            "missing_key",
+            "/VLAN_MEMBER/Ethernet0",
+        ),
+        (
+            json!({"BGP_NEIGHBOR":{"10.0.0.1":{}, "default|10.0.0.1":{}}}),
+            "duplicate_key",
+            "/BGP_NEIGHBOR/default|10.0.0.1",
+        ),
+    ] {
+        let snapshot = json!({"snapshot":{"inline":raw.to_string()}});
+        let (status, _, imported) = post(&test.app, "/api/config/import", snapshot.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(imported["issues"][0]["kind"], class);
+        let (status, _, report) = post(&test.app, "/api/config/validate", snapshot).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            report["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|f| f["class"] == class && f["pointer"] == pointer),
+            "{report}"
+        );
+        let mut tables = json!({"tables":imported["tables"]});
+        if class == "duplicate_key" {
+            // Diagnostic import only retains one row at a colliding key.
+            tables["tables"]["BGP_NEIGHBOR"]["rows"]["10.0.0.1"] = json!({});
+        }
+        for input in [tables, raw, imported] {
+            let (status, _, body) = post(&test.app, "/api/config/export", input).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(body["error"]["details"]["pointer"], pointer);
+            assert_eq!(body["error"]["details"]["class"], class);
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_rejects_repeated_json_names_before_decoding_the_tree() {
+    let test = test_app();
+    for (body, pointer) in [
+        (r#"{"PORT":{"Eth/0":{},"Eth/0":{}}}"#, "/PORT/Eth~10"),
+        (
+            r#"{"PORT":{"Ethernet0":{"mtu":"1500","mtu":"9100"}}}"#,
+            "/PORT/Ethernet0/mtu",
+        ),
+        (
+            r#"{"tables":{"PORT":{"rows":{"Eth/0~x":{},"Eth/0~x":{}}}}}"#,
+            "/tables/PORT/rows/Eth~10~0x",
+        ),
+        (
+            r#"{"tables":{"PORT":{"rows":{"Ethernet0":{"fields":{"mtu":"1500","mtu":"9100"}}}}}}"#,
+            "/tables/PORT/rows/Ethernet0/fields/mtu",
+        ),
+    ] {
+        let request = Request::post("/api/config/export")
+            .header(header::HOST, "127.0.0.1:4400")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("request");
+        let response = test.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let error: Value = serde_json::from_slice(&bytes).expect("error");
+        assert_eq!(error["error"]["details"]["class"], "duplicate_json_key");
+        assert_eq!(error["error"]["details"]["pointer"], pointer);
+    }
+}
+
+#[tokio::test]
+async fn raw_and_wrapped_exports_apply_defaults_and_preserve_unknown_data() {
+    let test = test_app();
+    let raw = json!({
+        "BGP_NEIGHBOR":{"10.0.0.1":{"asn":"600","other":"1"}},
+        "CUSTOM":{"a/b~c":{"ports":["a","b"]}}
+    });
+    let wrapped = json!({"tables":{
+        "BGP_NEIGHBOR":{"rows":{"10.0.0.1":{"fields":{"asn":{"scalar":"600"},"other":"1"}}}},
+        "CUSTOM":{"rows":{"a/b~c":{"fields":{"ports":{"array":["a","b"]}}}}}
+    }});
+    let (_, _, imported) = post(
+        &test.app,
+        "/api/config/import",
+        json!({"snapshot":{"inline":raw.to_string()}}),
+    )
+    .await;
+    for input in [raw, wrapped, imported] {
+        let (status, _, body) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let snapshot: Value =
+            serde_json::from_str(body["content"].as_str().expect("content")).expect("snapshot");
+        assert_eq!(
+            snapshot,
+            json!({
+                "BGP_NEIGHBOR":{"default|10.0.0.1":{"asn":"600","other":"1"}},
+                "CUSTOM":{"a/b~c":{"ports":["a","b"]}}
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn export_preserves_raw_tables_named_like_import_metadata() {
+    let test = test_app();
+    for raw in [
+        json!({"PORT":{"Ethernet0":{"mtu":"1500"}}, "tables":{}}),
+        json!({"tables":{"row":{"rows":"raw column", "fields":["a"]}}}),
+        json!({"tables":{"PORT":{}}, "format":{}, "issues":{}}),
+    ] {
+        let (status, _, imported) = post(
+            &test.app,
+            "/api/config/import",
+            json!({"snapshot":{"inline":raw.to_string()}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{imported}");
+        for input in [raw.clone(), json!({"tables":imported["tables"]}), imported] {
+            let (status, _, result) = post(&test.app, "/api/config/export", input).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            let output: Value = serde_json::from_str(result["content"].as_str().expect("content"))
+                .expect("snapshot");
+            assert_eq!(output, raw);
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_distinguishes_an_empty_instance_from_one_empty_table() {
+    let test = test_app();
+    for (input, expected) in [
+        (json!({"tables":{}}), json!({})),
+        (
+            json!({"format":"yangforge.instance.v1","tables":{}}),
+            json!({}),
+        ),
+        (
+            json!({"tables":{"tables":{"rows":{}}}}),
+            json!({"tables":{}}),
+        ),
+    ] {
+        let (status, _, result) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let output: Value =
+            serde_json::from_str(result["content"].as_str().expect("content")).expect("snapshot");
+        assert_eq!(output, expected);
+    }
+}
+
+#[tokio::test]
+async fn export_rejects_unwrapped_data_next_to_an_import() {
+    let test = test_app();
+    for input in [
+        json!({"tables":{"PORT":{"rows":{}}}, "VLAN":{"Vlan2":{"vlanid":"2"}}}),
+        json!({"tables":{"PORT":{"rows":{}}}, "coverage":{"row":{"field":"lost"}}}),
+        json!({"tables":{"PORT":{"rows":{}, "Ethernet0":{"alias":"lost"}}}}),
+        json!({"tables":{"PORT":{"rows":{"Ethernet0":{"fields":{}, "alias":"lost"}}}}}),
+        json!({"tables":{}, "format":"yangforge.instance.v2"}),
+    ] {
+        let (status, _, result) = post(&test.app, "/api/config/export", input).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+    }
 }
 
 #[tokio::test]
@@ -760,6 +1025,75 @@ async fn a_load_path_escape_is_refused() {
 }
 
 #[tokio::test]
+async fn stale_validation_links_cannot_target_a_restarted_server() {
+    let old = test_app();
+    let new = test_app();
+    let validate = |file: &str| json!({"snapshot":format!("config_db/{file}.json")});
+    let (_, _, first) = post(&old.app, "/api/config/validate", validate("faults")).await;
+    let (status, _, _) = post(&new.app, "/api/config/validate", validate("clean")).await;
+    assert_eq!(status, StatusCode::OK);
+    let run = first["run_id"].as_str().expect("old run");
+    for uri in [
+        format!("/api/config/runs/{run}/findings"),
+        format!("/api/config/runs/{run}/export"),
+        format!("/api/export?view=findings&run_id={run}"),
+        format!("/api/export?view=findings&run_id={run}&format=markdown"),
+    ] {
+        assert_eq!(get(&new.app, &uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_late_stop_cannot_cancel_a_new_servers_subscription() {
+    let old = test_app();
+    let new = test_app();
+    let request = json!({"subscription":[{"path":"sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/alias","mode":"ON_CHANGE"}]});
+    let (_, _, first) = post(&old.app, "/api/gnmi/subscribe", request.clone()).await;
+    let (_, _, second) = post(&new.app, "/api/gnmi/subscribe", request).await;
+    for (response, cancelled) in [(first, false), (second, true)] {
+        let id = response["subscription"].as_str().expect("subscription");
+        let uri = format!("/api/gnmi/subscribe/{id}");
+        let (status, _, reply) = call(&new.app, Method::DELETE, &uri, &[], None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply["cancelled"], cancelled);
+    }
+}
+
+#[tokio::test]
+async fn findings_exports_use_the_requested_run_in_both_formats() {
+    let test = test_app();
+    let (status, _, first) = post(
+        &test.app,
+        "/api/config/validate",
+        json!({"snapshot":"config_db/faults.json"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let run = first["run_id"].as_str().expect("id");
+    let (status, _, _) = post(
+        &test.app,
+        "/api/config/validate",
+        json!({"snapshot":"config_db/clean.json"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, latest) = get(&test.app, "/api/export?view=findings").await;
+    assert_eq!(latest["total"], 4);
+    let uri = format!("/api/config/runs/{run}/export");
+    let (status, _, body) = get(&test.app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 41);
+    let (status, _, body) = get(&test.app, &format!("{uri}?format=markdown")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["text"]
+            .as_str()
+            .expect("markdown")
+            .contains("/PORT/Ethernet1/mtu")
+    );
+}
+
+#[tokio::test]
 async fn export_limits_rows_and_sets_an_attachment() {
     let test = test_app();
     let (status, _, _) = post(
@@ -905,7 +1239,10 @@ async fn the_spa_answers_503_until_the_build_exists() {
     let missing =
         std::env::temp_dir().join(format!("yangforge-missing-static-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing);
-    let test = test_app_with_static(missing);
+    let test = test_app_with_config(Config {
+        static_dir: missing,
+        ..test_config()
+    });
     let (status, _, body) = get(&test.app, "/").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"]["code"], json!("UI_NOT_BUILT"));
@@ -926,6 +1263,14 @@ async fn the_concurrency_pools_are_bounded() {
         permits.push(test.state.acquire_work().expect("work permit"));
     }
     assert!(test.state.acquire_work().is_err());
+    for (route, input) in [
+        ("/api/config/import", json!({"snapshot":{"inline":"{}"}})),
+        ("/api/config/export", json!({})),
+    ] {
+        let (status, _, body) = post(&test.app, route, input).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "BUSY");
+    }
     permits.clear();
     assert!(test.state.acquire_work().is_ok());
 }
@@ -956,6 +1301,12 @@ async fn retained_runs_evict_the_oldest() {
         ids.push(body["run_id"].as_str().expect("id").to_string());
     }
     let (status, _, _) = get(&app, &format!("/api/config/runs/{}/findings", ids[0])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = get(
+        &app,
+        &format!("/api/export?view=findings&run_id={}", ids[0]),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _, _) = get(&app, &format!("/api/config/runs/{}/findings", ids[2])).await;
     assert_eq!(status, StatusCode::OK);

@@ -146,7 +146,7 @@ Every node is a `NodeId(u32)` into one slab. A schema node's stable identity is 
 
 The first column shows the module's namespace URI as `sonic-port-ns`; the identity is the URI, never the prefix, because two modules may choose the same prefix.
 
-The display form prints the prefix at the root and whenever the defining module changes, so an augmented child cannot be mistaken for a local one. A gNMI path carries the origin as a module name and no prefixes in its steps; a bare path whose first step matches two modules is `ambiguous_node` (409) with both origins, never a first-match. List keys canonicalise by schema key order, and keys sort by name in rendering while retaining schema order in identity. A key value keeps the RFC 3986 unreserved bytes plus `=` and `:` literal and percent-encodes every other byte (`%` `%25`, `/` `%2F`, `[` `%5B`, `]` `%5D`); this matches the §8.1 grammar, where `=` and `:` are legal in a value.
+The display form prints the prefix at the root and whenever the defining module changes, so an augmented child cannot be mistaken for a local one. A gNMI path uses the root data node's module as its origin, even when another module adds a child by augment. Its steps omit prefixes, choices, and cases. A bare path whose first step matches two modules is `ambiguous_node` (409) with both origins, never a first-match. List keys canonicalise by schema key order, and keys sort by name in rendering while retaining schema order in identity. A key value keeps the RFC 3986 unreserved bytes plus `=` and `:` literal and percent-encodes every other byte (`%` `%25`, `/` `%2F`, `[` `%5B`, `]` `%5D`); this matches the §8.1 grammar, where `=` and `:` are legal in a value.
 
 ### 5.2 Node model
 
@@ -187,7 +187,15 @@ The slab holds at most 200,000 nodes (7.2 MB for node records). Retained source 
 
 ### 6.2 Projection rules
 
-Keys split on the manifest separator and right-align to the declared leaves, so `BGP_NEIGHBOR` accepts both `10.0.0.1` and `default|10.0.0.1` with the leading `vrf_name` defaulting to `default`. Too many tokens is `key_shape`, with the separator and expected leaf count. Every config_db value is a JSON string and every array element is a string; any other scalar is `invalid_type` naming the expected string. Coercion then follows section 5.3, and a failure is `invalid_type` with the expected lexical form. Field names not mapped by the manifest are `unknown_field` warnings; tables with no manifest are `unmapped_table` warnings with their row counts. `--strict` promotes both to errors, and the report always states its scope: `coverage` carries `tables_total`, `tables_mapped`, `rows`, `rows_validated`, `rows_skipped`, `fields_unmapped`, and `findings_total`. A green report therefore says exactly which tables were not checked.
+Keys split on the manifest separator and right-align to the declared leaves, so `BGP_NEIGHBOR` accepts both `10.0.0.1` and `default|10.0.0.1` with the leading `vrf_name` defaulting to `default`. Excess tokens produce `key_shape` with the actual token count and expected leaf count. An omitted leaf without a default produces `missing_key`. Every config_db value is a JSON string and every array element is a string; any other scalar is `invalid_type` naming the expected string. Coercion then follows section 5.3, and a failure is `invalid_type` with the expected lexical form. Field names not mapped by the manifest are `unknown_field` warnings; tables with no manifest are `unmapped_table` warnings with their row counts. `--strict` promotes both to errors, and the report always states its scope: `coverage` carries `tables_total`, `tables_mapped`, `rows`, `rows_validated`, `rows_skipped`, `fields_unmapped`, and `findings_total`. A green report therefore says exactly which tables were not checked.
+
+Validation and diagnostic import retain the projected instance and its issues.
+Diff, datastore loading, and config_db export require a complete projection.
+They stop at the offending pointer for an invalid field value, too many
+key tokens, a missing key leaf without a default, or a duplicate normalized
+key. Export rejects repeated JSON member names before projection and
+applies the same key checks to raw snapshots and instance tables.
+Unmapped tables and unknown fields remain available for comparison and export.
 
 ### 6.3 Diagnostic classes
 
@@ -288,9 +296,42 @@ Resolution walks the schema from the root, matching each element name against th
 
 `SubscribeRequest {prefix, subscription[{path, mode, sample_interval, heartbeat_interval, suppress_redundant, updates_only}], encoding}` creates a subscription; `GET /api/gnmi/subscribe/{id}/events` is the SSE stream; `DELETE` cancels it. Modes are `ON_CHANGE`, `SAMPLE`, and `TARGET_DEFINED`, which maps to `ON_CHANGE` for config leaves and 1,000 ms `SAMPLE` for telemetry counters. `SAMPLE` requires an explicit 100 ms..3,600 s interval; `0` is refused `sample_interval_required` rather than silently choosing a rate, and the target-defined default is reachable only through `TARGET_DEFINED`. `heartbeat_interval` is 1 s..3,600 s and is accepted only with `ON_CHANGE`; `suppress_redundant` only with `SAMPLE`. The first event is `sync` unless `updates_only`; then only `update`/`delete` events. Every event carries `{seq, subscription, path, op, value, previous, ts_ns, mode, reason}` and seq is monotonic per subscription. A counter path refuses `ON_CHANGE` (`on_change_unsupported`) because the simulated counter changes only when sampled, and pretending otherwise would fabricate events.
 
-Existing subscriptions retain their original generation. Datastore-backed
-samples use that schema with the stores from the current snapshot after an
-install.
+Each requested path has its own sample ordinal, heartbeat deadline, and
+previous values. The initial read seeds this history even when `updates_only`
+suppresses its sync. Sample intervals follow the simulated clock from its
+start and skip boundaries at or before subscription creation. A Set resets
+the heartbeat only on paths whose values changed. For each Set, an
+`ON_CHANGE` subscription emits one event per changed canonical path, even
+when several watches match. Each watch still updates its own history and
+heartbeat deadline. If a heartbeat sees a deletion first, the subscription
+emits one delete with the previous value and clears it from all matching
+`ON_CHANGE` watches. Neither another heartbeat nor the Set notification
+repeats the deletion. A leaf-list stays a JSON array in Get, sync, update,
+and previous values, including for a single item.
+
+Schema replacement checks retained configuration and state before publishing
+either store. A stored path missing from the new schema returns 422 with
+`unresolved_stored_path` and leaves the current generation active. Callers
+can opt into dropping those paths with `discard_unresolved: true`. The module
+paste dialog leaves this option unchecked. A leaf-list can become a leaf
+only if it contains exactly one value, even when discarding missing paths.
+
+Existing subscriptions read the current stores through their original schema.
+If a later Set puts zero or multiple items at a path the pinned schema treats
+as a leaf, the stream closes with `incompatible_value_shape`.
+
+Stop closes the browser reader immediately. Server cancellation is
+best-effort. The browser sends a DELETE for the original subscription ID,
+even if the ID arrives after Stop. Each attempt has a three-second timeout.
+On network errors, timeouts or HTTP 408, 502, 503 and 504 responses, the
+browser retries twice, after 250 ms and then 1 s. A 404 ends the retries.
+
+If the server never receives the DELETE, the subscription can occupy one
+of the 64 slots until it closes or expires after ten simulated hours. In
+manual mode the clock must advance for expiry. To release a known ID,
+repeat `DELETE /api/gnmi/subscribe/{id}`. A terminal stream event such as
+`stream_expired` or `cancelled` flushes queued updates and closes the reader
+without scheduling a reconnect.
 
 ### 8.5 Clock and telemetry
 
@@ -298,11 +339,22 @@ The clock starts at 2026-01-01T00:00:00Z (`1767225600000000000` ns) and advances
 
 ### 8.6 Stream bounds
 
+Each subscription has a 2 MiB budget for previous values across all its
+paths, including overlapping watches and `updates_only` baselines. The estimate
+counts path and string bytes, inline keys and values, and list elements.
+It excludes map and allocator overhead. Exceeding the budget returns 413 at
+creation or closes a live stream with `subscription_too_large`. Closing a
+stream releases its path histories independently of the replay ring.
+
 At most 256 paths per subscription, 64 subscriptions per process, and one SSE reader per subscription id (a second is `stream_consumed`). A subscription whose path resolves to more than 8 KiB of values is refused `subscription_too_large` with the measured size. Each subscription keeps a 1,024-event ring for the inspector and reports `history_start_seq`; the ring never silently drops an event that the SSE writer has not sent. A reconnect carrying `Last-Event-ID` replays from the ring; a gap closes with `stream_gap` and the exact missing sequence range. The per-subscription channel holds 1,024 events; overflow closes the stream with `stream_overflow` and the exact dropped count. Sample emissions draw from one process-wide token bucket that refills at 2,000 events per simulated second and is capped at a 2,000-event burst; an advance whose due samples exceed the bucket closes the heaviest sample subscriptions with `stream_rate_limit`, naming the pending count, rather than queuing without a bound. One million events per subscription ends it with `stream_event_limit`. A subscription past its `expiry_tick` is closed with `stream_expired`. Closed, expired, and cancelled subscriptions release their slots, so the 64-subscription cap is live rather than cumulative, and the cap check and insert share one lock scope.
 
 ## 9. HTTP API and CLI
 
 ### 9.1 Request policy, from day one
+
+Validation, plan and subscription IDs are opaque and scoped to one server
+instance. After a restart, an old findings URL returns 404 and cancelling
+an old subscription returns `cancelled: false`.
 
 Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed responses. `Host` must be `127.0.0.1:4400`, `localhost:4400`, or `server:4400`; `--allowed-host <authority>` appends one exact authority for the e2e port, and the loopback names for `--port` remain accepted. No CORS headers are sent. Every body-bearing `POST`/`PUT`/`PATCH` must be `application/json`; a bodyless `POST` is allowed but still passes the origin checks. A present `Origin` must be a loopback origin or an allowed host; `Sec-Fetch-Site: cross-site` is refused before a handler runs. Bodies cap at 8 MiB through a custom extractor that returns the JSON envelope, not a framework text rejection; path parameters are parsed by hand. A load path resolves inside `fixtures/` or an explicit `--allow-path`, and `..` or a symlink escape is refused. Inline module source is capped at 1 MiB per module and 8 MiB per request and is never written to disk. Errors are `{"error":{"code","message","details","request_id"}}`: `INVALID_REQUEST` 400, `NOT_FOUND` 404, `AMBIGUOUS_NODE` 409, `BUSY` 503, `FORBIDDEN` 403, `LIMIT_EXCEEDED` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `COMPILE_ERROR`/`VALIDATION_FAILED` 422, `PLAN_BLOCKED` 409, `INTERNAL` 500.
 
@@ -312,14 +364,15 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | --- | --- | --- |
 | GET | `/api/health` | `{status, version, uptime_s, schema_id}` |
 | GET | `/api/schema` | modules, revisions, node and type counts, feature set, strong `ETag` |
-| POST | `/api/schema/compile` | `{modules:[{name,source\|path}], features[]}`; generation id, diagnostics, counts |
+| POST | `/api/schema/replace` (also `/api/schema/compile`) | `{modules:[{name,source\|path}], features[], discard_unresolved?}`; generation id, diagnostics, counts |
 | GET | `/api/schema/tree?module=&parent=&offset=&limit=` | paged node rows with kind, type, config, keys |
 | GET | `/api/schema/node?path=` | one node: restrictions, leafref target, must/when support, description |
 | GET | `/api/schema/search?q=&limit=` | ranked path completions for the editor |
 | POST | `/api/config/validate` | `{snapshot: path\|inline, strict?}`; run id, summary, coverage; findings paged through the run route |
 | GET | `/api/config/runs/{id}/findings?class=&severity=&table=&offset=&limit=` | findings with pointers and excerpts; `severity=unverifiable` selects the unverifiable classes before paging, and `total` counts the filtered rows; `unverifiable_hidden` counts the retained unverifiable findings the filters exclude |
+| GET | `/api/config/runs/{id}/export?format=json\|markdown` | attachment for the selected run, 404 on an unknown run or an older server that lacks this route |
 | POST | `/api/config/import` | config_db to canonical instance JSON with row provenance |
-| POST | `/api/config/export` | canonical tree to config_db; canonical key and field order |
+| POST | `/api/config/export` | raw snapshot or imported tree to config_db with canonical key and field order |
 | POST | `/api/diff` | `{before, after}`; plan id, status, ops, edges, counts |
 | GET | `/api/diff/{id}` | plan header, paged operations, findings |
 | POST | `/api/gnmi/get` | `{path[], type, encoding}`; notifications |
@@ -328,10 +381,55 @@ Base `http://127.0.0.1:4400`; JSON UTF-8; `Cache-Control: no-store` for computed
 | GET | `/api/gnmi/subscribe/{id}/events` | SSE, `text/event-stream`, no compression |
 | DELETE | `/api/gnmi/subscribe/{id}` | cancel; idempotent |
 | POST | `/api/gnmi/clock` | advance the simulated clock when `--clock-manual` |
-| GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown&plan_id=` | attachment, 2,000-row cap with total/exported/truncated; `plan_id` exports that plan, or 404 once it is evicted, and its absence exports the latest |
+| GET | `/api/export?view=findings\|plan\|schema&format=json\|markdown` | attachment capped at 2,000 rows with total/exported/truncated. Findings default to the latest run. Use `/api/config/runs/{id}/export` for a specific report. An optional `plan_id` selects a plan or returns 404 if it is no longer available. |
 | GET | `/`, `/assets/*` | Vite production build from `web/dist` |
 
-A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once, and validation and diff share a pool of 4; each has a 15 s compile budget or a 10 s validate/diff budget. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
+#### Configuration export
+
+`POST /api/config/export` accepts a raw config_db snapshot, a
+`yangforge.instance.v1` import response or its `{"tables": ...}` wrapper.
+A raw table may be named `tables`. An object-valued `rows` inside a wrapped
+table identifies an instance tree. Mixing raw data with an instance tree
+returns 400. The legacy input `{"tables": {}}` means an empty instance.
+To preserve a single empty table named `tables`, submit its import response.
+
+The base of an RFC 6901 error pointer depends on when export fails.
+
+- A repeated JSON name returns 400 with `duplicate_json_key`. The pointer
+  follows the request body, including wrapper members, for example
+  `/tables/PORT/rows/Ethernet0/fields/mtu`.
+- An invalid row key returns 422. Its pointer follows the config_db snapshot
+  for either input form. An extra key token under `PORT` gives
+  `/PORT/Ethernet0|extra`. An issue carried over from import keeps its
+  original snapshot pointer.
+
+When present, line and column refer to the submitted JSON, starting at 1.
+
+#### Saving findings before rollback
+
+Replace saved findings links that pass `run_id` in the query string. Older
+servers ignore it and can return a different report. The run-specific route
+returns 404 on those servers. Do not retry against the generic export route.
+
+Before rollback, save the unfiltered findings pages for every report you
+need. The JSON and Markdown exports omit run metadata and some finding
+fields, even below the 2,000-row export limit.
+
+1. Save the full response from `GET /api/config/runs/{id}/findings?offset=0&limit=500`.
+   Keep this page even for zero findings. It records the run ID, schema ID,
+   strict mode, coverage and counts.
+2. Add `returned` to `offset` and save each subsequent page for the same run
+   until the offset reaches `retained_matching`. If the server returns 404,
+   the run is no longer available.
+3. Compare `retained_matching` with `findings_total`. The server retains at
+   most 20,000 findings and sets `truncated` at that threshold. Only a higher
+   total means findings are missing from the saved pages. Keep the input
+   snapshot, schema sources, enabled features and validation settings to
+   reproduce the run.
+
+#### Server limits
+
+A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix web run build`; the API is unaffected. Compiles retain 4 generations, validations 16, diffs 8. At most 2 compiles run at once with a 15 s budget each. Validation, diff, import and export share 4 slots with a 10 s budget per request. A full pool answers `BUSY` 503, and a timed-out blocking task holds its permit until it ends. `Set` has a single writer; a second concurrent Set gets 409 `BUSY`. The server binary accepts `--bind`, `--port`, `--static-dir`, `--fixtures-root`, `--allow-path`, `--schema`, `--datastore`, `--allowed-host`, `--clock-manual`, `--clock-rate`, `--max-retained-runs`.
 
 ### 9.3 CLI
 
@@ -346,6 +444,48 @@ A missing `web/dist` answers `/` with `503 UI_NOT_BUILT` naming `npm --prefix we
 | `set --schema <dir> --datastore <json> --ops <ops.json> [--out <json>]` | offline atomic Set |
 | `stream --schema <dir> --datastore <json> --path <p> --mode on_change\|sample --interval 1s --events 20 [--clock-step 1s]` | deterministic offline stream |
 | `serve [--port 4400] [--bind 127.0.0.1] [--static-dir web/dist]` | HTTP server |
+
+`compile --out` saves the module sources as `yangforge.schema.v1` when no
+features are enabled. With enabled features it writes `yangforge.schema.v2`,
+which requires a nonempty `features` list. Older readers reject v2. Loading
+several manifests combines their selections across both versions.
+
+Some earlier v1 manifests include enabled features. An older CLI ignores
+those selections and can reject the entire datastore when one path depends
+on a feature. Keep the original manifest, datastore and matching CLI
+together. Before a rollback, write a separate v2 copy using the current
+CLI and the same sources and `--feature` flags. If only the v1 manifest is
+available, copy its module sources and selections unchanged into a new file.
+
+```bash
+(
+  set -o noclobber
+  manifest=$(jq -e 'select(.format == "yangforge.schema.v1" and (.features | length > 0))
+    | .format = "yangforge.schema.v2"' schema.json) &&
+    printf '%s\n' "$manifest" > schema-v2.json
+)
+```
+
+Check each expected feature path explicitly. The default tree view can
+omit deep nodes and truncate long listings. This example checks the leaf
+enabled by `features:fast-path` in `fixtures/yang/corpus/valid/features.yang`.
+Substitute the display path for each expected node in your schema.
+
+```bash
+yangforge tree schema-v2.json --path /f:c/x --json
+```
+
+A missing path exits with code 1. Switch to the verified v2 copy and keep
+the feature-aware CLI to read the datastore. Older readers reject v2 up front.
+
+The `yangforge.datastore.v1` manifest written by `set --out` stores lexical
+strings for leaves and arrays of strings for leaf-lists. The reader accepts
+older singleton arrays for scalar leaves and rejects arrays that would lose
+values. Offline `stream` uses the same path validation and change detection as
+Subscribe. Its JSON output preserves the types used by Get. Both `stream --ops`
+and `set` exit with 1 for invalid paths, 2 for invalid values and 3 for
+refused operations. In `on_change` mode, `--events` limits output only. The CLI
+validates supplied operations even if sync fills the limit.
 
 Global flags: `--json`, `--limit`, `--no-color`, `--quiet`, `--max-bytes`. `--schema` and `--strict` are per-command options, because only the commands that read a schema or promote warnings take them. `--json` forces the JSON renderer for every one-shot command and overrides `--format`; `--limit` caps printed table rows; `--max-bytes` caps every input file a command reads. Exit codes: `0` success; `1` usage, I/O, parse, or compile failure; `2` findings at or above `--fail-on` or a blocked plan; `3` refused (path outside the allowlist, read-only write, unsupported statement); `4` a section 11 bound exceeded.
 
@@ -373,7 +513,7 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 
 **Shell.** The top bar holds the fork mark and `yangforge`, the tabs Validate, Schema, Diff, and gNMI, and on the right the Modules trigger (`sonic · N modules`, with a dot while feature edits are unsaved), the `⌘K` button, and the Light/Dark toggle. There is no side rail and no mute button. The status bar shows a health dot, `schema <short digest> · local sim`, `● SSE open · N paths` only while a stream is open, the simulated clock (which opens gNMI), and `? Shortcuts`. Metrics that belong to one view stay in that view's footer. The body never scrolls on desktop: the root is `100dvh` with `overflow: hidden`, and every pane scrolls internally. Splits are resizable by pointer or by arrow keys on the handle, and the fraction persists per view. At 900 px and below the split stacks, and there is no horizontal overflow at 390 px.
 
-**Modules sheet.** `#/modules`, `g m`, or the trigger opens a 720 px right drawer over the current workspace. It is modal: the chrome is inert, focus is trapped, Escape closes it, and focus returns to the opener. The header gives the module, node, excluded, and unapplied-deviation counts, along with `+ Paste / Upload .yang`, `Recompile (N)` (the primary action while edits are pending), and `Reset pending`. Each module lists its `if-feature` checkboxes. Recompiling sends `POST /api/schema/compile` with an empty `modules` array and the drafted `features`. A pasted module is compiled as `[{name, source}]`, which replaces the compiled set, and the dialog says so. Diagnostics carry line and column. Unapplied deviations use the unverifiable rule, and `Filter in Schema →` scopes the tree.
+**Modules sheet.** `#/modules`, `g m`, or the trigger opens a 720 px right drawer over the current workspace. It is modal: the chrome is inert, focus is trapped, Escape closes it, and focus returns to the opener. The header gives the module, node, excluded, and unapplied-deviation counts, along with `+ Paste / Upload .yang`, `Recompile (N)` (the primary action while edits are pending), and `Reset pending`. Each module lists its `if-feature` checkboxes. Recompiling sends `POST /api/schema/replace` with an empty `modules` array and the drafted `features`. Both feature edits and pasted modules use this route so older servers that ignore `discard_unresolved` return 404. The browser keeps the draft and never retries on `/api/schema/compile`. A pasted module is compiled as `[{name, source}]`, which replaces the compiled set, and the dialog says so. Diagnostics carry line and column. Unapplied deviations use the unverifiable rule, and `Filter in Schema →` scopes the tree.
 
 **Schema canvas.** Deterministic layered layout: `x = depth * 200`, `y = leaf ordinal * 26` from an in-order walk, internal nodes at the midpoint of their children, node box 176x20. The layout is pure and golden-tested, so the canvas and the DOM mirror cannot disagree. Colours come from a `CanvasPalette` that reads the `--canvas-*` tokens on mount and on every theme change, so the draw loop names no colour literal. Backing store `css * min(devicePixelRatio, 2)`, `setTransform(dpr,0,0,dpr,0,0)`, hairlines at `Math.round(x) + 0.5`, one dirty-flag `requestAnimationFrame`, no allocation in the draw loop, no `shadowBlur`. The connector chain from the selected node to its root is drawn in `--canvas-edge-active`. Mandatory and list nodes are not given a colour. Camera `{x,y,scale}` clamps to `[0.1, 4]`. Culling uses per-depth arrays sorted by `y` and two binary searches. LOD: below 0.3, one aggregate row per depth with node counts; 0.3..0.6, 2 px marks, no edges or labels; 0.6..1.0, boxes and edges, with labels only for the selected and hovered node; at or above 1.0, labels for at most 200 visible nodes. The frame budget is 4,000 drawn nodes; above it the painter takes every `k`-th node and reports `sampled <drawn> of <visible>`. Hit-testing is a 64 px spatial hash. Every canvas is `aria-hidden`. A virtualized DOM tree (`role="tree"`) is the keyboard and screen-reader surface.
 
@@ -381,8 +521,13 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 
 **Views.**
 
-- **Validate** (36/64): the header holds a fixture selector, `Paste / Drop JSON` (submits `{snapshot:{inline}}`), clickable `● errors ▲ warnings ? unverifiable` counts, Strict, Validate, and a `⋯` menu with run history and `GET /api/export?view=findings` as JSON or Markdown. The left pane filters by text, table, and class, and shows two-line rows with real offset pagination plus an expandable coverage line. The stage shows the diagnosis header, the pointer, ACTUAL VALUE / ALLOWED CONSTRAINT / SCHEMA NODE, and a source viewer that highlights the failing line. For an inline snapshot the viewer shows the whole pasted document. For a disk fixture it shows the finding's server-side excerpt: there is no fixture-source endpoint, so `--allow-path` stays the only file boundary.
+- **Validate** (36/64): the header holds a fixture selector, `Paste / Drop JSON` (submits `{snapshot:{inline}}`), clickable `● errors ▲ warnings ? unverifiable` counts, Strict, Validate, and a `⋯` menu with run history and `GET /api/config/runs/{id}/export` as JSON or Markdown. The left pane filters by text, table, and class, and shows two-line rows with real offset pagination plus an expandable coverage line. The stage shows the diagnosis header, the pointer, ACTUAL VALUE / ALLOWED CONSTRAINT / SCHEMA NODE, and a source viewer that highlights the failing line. For an inline snapshot the viewer shows the whole pasted document. For a disk fixture it shows the finding's server-side excerpt: there is no fixture-source endpoint, so `--allow-path` stays the only file boundary.
 - **Schema** (32/68): the header holds the bounded path autocomplete, Module and Kind filters, and [Spec | Split | Graph]. The left pane is a pyang-style virtualized tree. It hides the default `rw` and shows `ro`, `key`, and `*` with right-aligned types. The initial crawl reserves space for roots first, then loads whole branches up to 6,000 nodes. Expand a deferred branch to load its children. If the schema has more than 6,000 roots, `More roots` fetches up to 500 more per click. The tree rejects pages from a different schema generation. The Spec stage shows the breadcrumb, `Watch in gNMI →`, description, copyable display and gNMI paths, type and restrictions, constraints (supported, or unverifiable with the reason), and the SONiC binding. A bad path offers `Clear path` and `Retry`.
+  **Watch in gNMI** requests the ancestor list keys from the node detail's
+  `required_keys` in schema order. Each `step` is a zero-based data path
+  index. The form requires a nonempty value only when `allow_empty` is false.
+  With older servers, Watch reads ancestor keys from the schema tree.
+  A list at the end of the path can be watched as a prefix.
 - **Diff** (46/54): the header holds Before ⇄ After pickers, inline paste, the verdict (`✓ Replay converges` or `✕ Blocked`), an `ops · deps · trimmed` popover for `satisfied_by_existing` edges, Plan, and the `/api/export?view=plan` menu. The left pane groups ops by phase (DETACH, CREATE, UPDATE, DELETE), marks dependencies ↑ and dependents ↓, and ends with a create/update/delete tally. The stage shows the placement reason, a unified field diff, clickable MUST RUN AFTER / REQUIRED BY rows, and trimmed edges. A blocked plan shows its class, message, cycle members, and refusing edges, with `Validate After Snapshot →`.
 - **gNMI** (32/68): the composer holds up to 256 subscription paths, each with a SAMPLE/ON_CHANGE/TARGET_DEFINED mode and an interval, plus advanced heartbeat, suppress_redundant, and updates_only. Start and Stop show the stream state. Below them is a [Subscribe | Get | Set] tab group. Get offers ALL, CONFIG, and STATE. Set always carries the notice that it checks types, keys, and mandatory leaves only. The stage holds the manual clock bar, a 150 px canvas rail with one lane per path (hollow square for sync, amber for update, red for delete, a selection frame, and the playhead), the event log with the 1,024-event ring and paused auto-scroll, and a delta strip showing `previous → value`.
 
@@ -402,8 +547,9 @@ See [DESIGN.md](DESIGN.md) for the Schema fork mark and the interaction rules th
 | findings per run / export rows | 20,000 / 2,000 | `truncated: true`, exact class counts |
 | plan operations | 10,000 | `plan_too_large`, no partial plan |
 | validation / diff runs retained | 16 / 8 | oldest evicted, 404 afterwards |
-| compile / validate-or-diff concurrency | 2 / 4 | `BUSY` 503; a timed-out task holds its permit |
+| compile / shared validation, diff, import and export concurrency | 2 / 4 | `BUSY` 503; a timed-out task holds its permit |
 | API body / SSE event / subscription paths | 8 MiB / 8 KiB / 256 | 413 / `subscription_too_large` / refused |
+| retained path history per subscription | 2 MiB | 413 or `subscription_too_large` on growth |
 | subscriptions / ring / channel | 64 / 1,024 / 1,024 | typed stream close with exact dropped count |
 | stream rate / events per subscription | 2,000/s / 1,000,000 | `stream_rate_limit` / `stream_event_limit` |
 | canvas drawn nodes / labels | 4,000 / 200 per frame | deterministic stride, `sampled` readout |

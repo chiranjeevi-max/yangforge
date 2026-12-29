@@ -39,7 +39,8 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
   close.append(icon("close"));
   const tools = el("div", { class: "ms-tools" });
   tools.append(paste, recompile, reset, close);
-  head.append(titles, tools);
+  const error = el("p", { class: "dialog-error", role: "alert", hidden: true });
+  head.append(titles, tools, error);
 
   const body = el("div", { class: "ms-body" });
   root.append(head, body);
@@ -228,6 +229,11 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
     recompile.setAttribute("aria-busy", String(state.compiling));
     reset.disabled = state.featureDraft === null || state.compiling;
     paste.disabled = state.compiling;
+    const message = state.featureError ?? "";
+    error.hidden = state.compiling || message === "";
+    if (error.textContent !== message) {
+      error.textContent = message;
+    }
     root.setAttribute("aria-busy", String(state.compiling));
   }
 
@@ -250,22 +256,27 @@ export function createModulesSheet(ctx: ViewContext, onClose: () => void): Modul
   close.addEventListener("click", onClose);
   paste.addEventListener("click", () => {
     const pending = pendingFeatureCount(store.getState());
+    const discard = el("input", { class: "check", attrs: { type: "checkbox" } });
     openPasteDialog({
       title: "Compile a .yang module",
-      note: `Compiling a pasted module REPLACES the compiled module set: the schema becomes this module alone (its imports are not resolved from the vendored set), compiled with the features it declares that are currently selected. This sheet cannot restore the previous set afterwards.${
+      note: `This module replaces the current schema. Only its selected features carry over. Imports from the previous set are unavailable, and this sheet cannot restore that set.${
         pending > 0 ? ` ${plural(pending, "pending feature edit", "pending feature edits")} will be discarded.` : ""
       }`,
       fields: [{ label: "YANG source", placeholder: "module example { … }" }],
       submitLabel: "Compile",
       accept: ".yang",
       nameField: { label: "File name (<module>[@revision].yang)", initial: "" },
+      extraField: el("label", { class: "discard-paths" }, [
+        discard,
+        "Discard stored configuration and state paths missing from this module",
+      ]),
       async onSubmit(values, name) {
         const source = values[0] ?? "";
         if (name.length === 0) {
           throw new Error("a file name is required");
         }
         // The server indexes units by filename, `<module>[@<revision>].yang`.
-        await actions.compileInline(name.endsWith(".yang") ? name : `${name}.yang`, source);
+        await actions.compileInline(name.endsWith(".yang") ? name : `${name}.yang`, source, discard.checked);
       },
     });
   });

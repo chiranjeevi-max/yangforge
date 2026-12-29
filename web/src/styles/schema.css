@@ -465,3 +465,9 @@
     flex: 1 1 120px;
   }
 }
+
+.watch-keys {
+  display: grid;
+  gap: var(--sp-3);
+  overflow-wrap: anywhere;
+}

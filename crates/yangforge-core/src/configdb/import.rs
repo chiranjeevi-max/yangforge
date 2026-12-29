@@ -28,6 +28,14 @@ pub enum ProjectionKind {
 }
 
 impl ProjectionKind {
+    /// Issues that leave a row without its identity or a submitted value.
+    pub const LOSSY: [Self; 4] = [
+        Self::KeyShape,
+        Self::MissingKey,
+        Self::DuplicateKey,
+        Self::InvalidType,
+    ];
+
     /// Stable lower-case name.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -90,7 +98,7 @@ pub struct Projected {
     pub coverage: Coverage,
 }
 
-/// A snapshot that cannot be projected at all.
+/// A snapshot that cannot satisfy the requested projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotError {
     /// Stable class.
@@ -115,13 +123,27 @@ impl fmt::Display for SnapshotError {
 
 impl std::error::Error for SnapshotError {}
 
+/// Projects a snapshot for consumers that cannot represent missing input.
+/// Validation and diagnostic imports use [`project`] to retain every issue.
+pub fn project_instance(
+    source: &str,
+    bytes: &[u8],
+    bindings: &BindingSet,
+) -> Result<Instance, SnapshotError> {
+    project(source, bytes, bindings)?.into_instance()
+}
+
 /// Parses and projects one config_db document.
 pub fn project(
     source: &str,
     bytes: &[u8],
     bindings: &BindingSet,
 ) -> Result<Projected, SnapshotError> {
-    let doc = parse(source, bytes).map_err(snapshot_json_error)?;
+    project_document(parse(source, bytes).map_err(snapshot_json_error)?, bindings)
+}
+
+/// Projects a parsed snapshot while preserving its original member spans.
+pub fn project_document(doc: JsonDoc, bindings: &BindingSet) -> Result<Projected, SnapshotError> {
     let mut instance = Instance::new();
     let mut issues = Vec::new();
     let mut coverage = Coverage::default();
@@ -386,6 +408,23 @@ pub(crate) struct FieldSource<'a> {
 }
 
 impl Projected {
+    /// Return the instance only if every row identity and field value survived projection.
+    pub fn into_instance(self) -> Result<Instance, SnapshotError> {
+        if let Some(issue) = self
+            .issues
+            .into_iter()
+            .find(|issue| ProjectionKind::LOSSY.contains(&issue.kind))
+        {
+            return Err(SnapshotError {
+                class: issue.kind.as_str(),
+                pointer: issue.pointer,
+                span: issue.span,
+                message: issue.message,
+            });
+        }
+        Ok(self.instance)
+    }
+
     pub(crate) fn field_source(&self, row: &Row, field: &str) -> FieldSource<'_> {
         let span = row.field_spans.get(field).copied().unwrap_or(row.span);
         let members = match row.fields.get(field) {

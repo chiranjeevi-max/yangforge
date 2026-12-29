@@ -333,7 +333,8 @@ fn dispatch(
             clock_step,
             ops,
         } => {
-            let mode = cmd::stream::Mode::parse(&mode)
+            let mode = yangforge_core::gnmi::Mode::parse(&mode)
+                .filter(|mode| *mode != yangforge_core::gnmi::Mode::TargetDefined)
                 .ok_or_else(|| cmd::Failure::input(format!("unknown mode `{mode}`")))?;
             let events = events.min(limit.max(1));
             check_max_bytes(&schema, max_bytes)?;

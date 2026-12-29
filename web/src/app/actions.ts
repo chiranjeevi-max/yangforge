@@ -15,8 +15,6 @@ import type {
   PlanEdge,
   SetOp,
   SetResponse,
-  StreamClose,
-  StreamEvent,
   SubscribeRequest,
   ValidateResponse,
 } from "../api/types";
@@ -24,6 +22,7 @@ import type { Foley } from "../audio/foley";
 import type { ToastHost } from "../ui/toast";
 import { plural } from "../util/fmt.ts";
 import { STORAGE_KEYS, writeStored } from "../util/storage.ts";
+import { openTelemetry } from "./telemetry.ts";
 import { crawlTree, readTreePages, SchemaChangedError } from "./schema-tree.ts";
 import type { Route } from "./router";
 import {
@@ -86,7 +85,7 @@ export interface AppActions {
   loadChildren(parent: string): void;
   setFeatureDraft(features: ReadonlySet<string> | null): void;
   recompile(): void;
-  compileInline(name: string, source: string): Promise<CompileResponse | null>;
+  compileInline(name: string, source: string, discardUnresolved: boolean): Promise<CompileResponse | null>;
   setModulesOpen(open: boolean): void;
   openRoute(route: Route): void;
   focusPath(path: string): void;
@@ -241,10 +240,7 @@ export function createActions(deps: ActionDeps): AppActions {
   let findingsAbort: AbortController | null = null;
   let diffAbort: AbortController | null = null;
   let clockAbort: AbortController | null = null;
-
-  let streamHandle: { close(): void } | null = null;
-  let activeSubscription: string | null = null;
-  let droppedAnnounced = 0;
+  let telemetryAbort: AbortController | null = null;
   let pendingFocus: string | null = null;
 
   const dispatch = (action: Action): void => {
@@ -489,13 +485,20 @@ export function createActions(deps: ActionDeps): AppActions {
       await afterCompile(result, plural(features.length, "feature", "features"));
     } catch (error) {
       const view = errorView(error);
-      note(`recompile failed: ${view.message}`, "error");
+      dispatch({ type: "features/error", message: view.message });
+      if (!store.getState().modulesOpen) {
+        note(`recompile failed: ${view.message}`, "error");
+      }
     } finally {
       dispatch({ type: "compile/busy", busy: false });
     }
   };
 
-  const compileInline = async (name: string, source: string): Promise<CompileResponse | null> => {
+  const compileInline = async (
+    name: string,
+    source: string,
+    discardUnresolved: boolean,
+  ): Promise<CompileResponse | null> => {
     // The paste replaces the module set, so only its own features still
     // resolve. The compiler requires the file stem to name the module.
     const module = name.replace(/\.yang$/, "").split("@")[0] ?? "";
@@ -505,7 +508,11 @@ export function createActions(deps: ActionDeps): AppActions {
       .sort();
     dispatch({ type: "compile/busy", busy: true });
     try {
-      const result = await api.compile({ modules: [{ name, source }], features });
+      const result = await api.compile({
+        modules: [{ name, source }],
+        features,
+        discard_unresolved: discardUnresolved,
+      });
       await afterCompile(result, name);
       return result;
     } catch (error) {
@@ -601,24 +608,10 @@ export function createActions(deps: ActionDeps): AppActions {
     }
   };
 
-  const handleEvents = (events: readonly StreamEvent[]): void => {
-    if (events.length === 0) {
-      return;
-    }
-    dispatch({ type: "telemetry/events", events: [...events] });
-  };
-
   const stopTelemetry = (notify: boolean): void => {
-    streamHandle?.close();
-    streamHandle = null;
-    const subscription = activeSubscription;
-    activeSubscription = null;
-    if (subscription !== null) {
-      void api.cancelSubscription(subscription).catch(() => {
-        // The server may already have closed the subscription; cancellation is
-        // idempotent and a 404 changes nothing in the UI.
-      });
-    }
+    telemetryAbort?.abort();
+    telemetryAbort = null;
+    clockAbort?.abort();
     if (notify) {
       dispatch({ type: "telemetry/reset" });
       note("telemetry stream stopped", "info");
@@ -628,6 +621,9 @@ export function createActions(deps: ActionDeps): AppActions {
   const startTelemetry = async (): Promise<void> => {
     const draft = store.getState().telemetryDraft;
     stopTelemetry(false);
+    const controller = new AbortController();
+    telemetryAbort = controller;
+    let droppedAnnounced = false;
     dispatch({ type: "telemetry/loading" });
     writeStored(STORAGE_KEYS.gnmiPaths, draft.paths);
     try {
@@ -642,57 +638,52 @@ export function createActions(deps: ActionDeps): AppActions {
         })),
         encoding: "JSON",
       };
-      const [subscription, health] = await Promise.all([
-        api.subscribe(request),
-        api.getHealth().catch(() => null),
-      ]);
-      activeSubscription = subscription.subscription;
-      const nowNs = health?.clock.now_ns ?? 0;
-      dispatch({
-        type: "telemetry/ready",
-        session: {
-          subscription,
-          streamStatus: "connecting",
-          events: [],
-          clockNs: nowNs,
-          clockTick: health?.clock.tick ?? 0,
-          manual: health?.clock.manual ?? true,
-          dropped: 0,
-          close: null,
-          startedAt: performance.now(),
-        },
+      await openTelemetry(api, request, controller.signal, (subscription, health) => {
+        dispatch({
+          type: "telemetry/ready",
+          session: {
+            subscription,
+            streamStatus: "connecting",
+            events: [],
+            clockNs: health?.clock.now_ns ?? 0,
+            clockTick: health?.clock.tick ?? 0,
+            manual: health?.clock.manual ?? true,
+            dropped: 0,
+            close: null,
+            startedAt: performance.now(),
+          },
+        });
+        const count = plural(subscription.paths.length, "path", "paths");
+        note(`subscribed ${subscription.subscription} · ${count}`, "ok");
+        return {
+          onEvents(events) {
+            dispatch({ type: "telemetry/events", events: [...events] });
+          },
+          onStatus(streamStatus) {
+            dispatch({ type: "telemetry/status", status: streamStatus });
+            if (streamStatus === "open") {
+              deps.announce(`telemetry ${subscription.subscription} open on ${count}`);
+            }
+          },
+          onClose(close) {
+            stopTelemetry(false);
+            dispatch({ type: "telemetry/close", close });
+            note(`stream closed: ${close.code}`, "error");
+          },
+          onOverflow(dropped) {
+            dispatch({ type: "telemetry/overflow", dropped });
+            if (!droppedAnnounced) {
+              droppedAnnounced = true;
+              deps.announce(`event buffer full; dropped ${String(dropped)} oldest events`, true);
+            }
+          },
+        };
       });
-      streamHandle = api.openStream(subscription.subscription, {
-        onEvents: handleEvents,
-        onStatus: (streamStatus) => {
-          dispatch({ type: "telemetry/status", status: streamStatus });
-          if (streamStatus === "open") {
-            deps.announce(
-              `telemetry ${subscription.subscription} open on ${plural(subscription.paths.length, "path", "paths")}`,
-            );
-          }
-        },
-        onClose: (close: StreamClose) => {
-          dispatch({ type: "telemetry/close", close });
-          note(`stream closed: ${close.code}`, "error");
-        },
-        onOverflow: (dropped) => {
-          dispatch({ type: "telemetry/overflow", dropped });
-          if (droppedAnnounced === 0) {
-            droppedAnnounced = dropped;
-            deps.announce(
-              `event buffer full; dropped ${String(dropped)} oldest events`,
-              true,
-            );
-          }
-        },
-      });
-      droppedAnnounced = 0;
-      note(
-        `subscribed ${subscription.subscription} \u00b7 ${plural(subscription.paths.length, "path", "paths")}`,
-        "ok",
-      );
     } catch (error) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      stopTelemetry(false);
       const view = errorView(error);
       dispatch({ type: "telemetry/error", error: view });
       note(`subscribe failed: ${view.message}`, "error");
@@ -705,6 +696,9 @@ export function createActions(deps: ActionDeps): AppActions {
     clockAbort = controller;
     try {
       const clock = await api.advanceClock(ms, controller.signal);
+      if (controller.signal.aborted) {
+        return;
+      }
       dispatch({
         type: "telemetry/clock",
         nowNs: clock.now_ns,
@@ -773,9 +767,7 @@ export function createActions(deps: ActionDeps): AppActions {
       void recompile();
     },
 
-    compileInline(name, source) {
-      return compileInline(name, source);
-    },
+    compileInline,
 
     setModulesOpen(open) {
       dispatch({ type: "modules/open", open });

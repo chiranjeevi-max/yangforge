@@ -21,6 +21,74 @@ async function firstFeature(page: Page) {
   return { module, label, box: label.locator("input.check") };
 }
 
+async function openModulePaste(page: Page) {
+  await gotoView(page, "schema");
+  await openSheet(page);
+  await page.getByRole("button", { name: "+ Paste / Upload .yang" }).click();
+  const dialog = page.getByRole("dialog", { name: "Compile a .yang module" });
+  const discard = dialog.getByRole("checkbox", { name: /Discard stored/ });
+  await expect(discard).not.toBeChecked();
+  await dialog.getByRole("textbox", { name: /File name/ }).fill("probe.yang");
+  await dialog.locator("textarea").fill('module probe { namespace "urn:probe"; prefix p; }');
+  return { dialog, discard };
+}
+
+test("pasting a module requires an explicit choice to discard stored paths", async ({ page }) => {
+  const { dialog, discard } = await openModulePaste(page);
+  const compile = dialog.getByRole("button", { name: "Compile", exact: true });
+  // Keep the shared test server on its fixture schema.
+  const path = "sonic-acl:/sonic-acl/ACL_RULE/ACL_RULE_LIST[ACL_TABLE_NAME=DATA][RULE_NAME=RULE_1]/ACL_TABLE_NAME";
+  await page.route("**/api/schema/replace", (route) =>
+    route.fulfill({
+      status: 422,
+      json: { error: { code: "COMPILE_ERROR", request_id: "R-1", message: `Unresolved stored path ${path}` } },
+    }),
+  );
+  for (const choice of [false, true]) {
+    await discard.setChecked(choice);
+    const request = page.waitForRequest("**/api/schema/replace");
+    await compile.click();
+    expect((await request).postDataJSON()).toMatchObject({ discard_unresolved: choice });
+    await expect(compile).toBeEnabled();
+    await expect(dialog.getByRole("alert")).toContainText(path);
+    const body = dialog.locator(".dialog-body");
+    expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
+test("an older server cannot replace the schema when the discard option is off", async ({ page }) => {
+  const { dialog } = await openModulePaste(page);
+  const requests: string[] = [];
+  await page.route("**/api/schema/*", (route) => {
+    if (route.request().method() !== "POST") {
+      return route.continue();
+    }
+    requests.push(new URL(route.request().url()).pathname);
+    return route.fulfill({
+      status: 404,
+      json: { error: { code: "NOT_FOUND", request_id: "R-2", message: "no route" } },
+    });
+  });
+  await dialog.getByRole("button", { name: "Compile", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(requests).toEqual(["/api/schema/replace"]);
+  await expect(dialog.getByRole("alert")).toContainText("stored paths");
+});
+
+test("feature recompilation keeps the draft and explains a missing replacement route", async ({ page }) => {
+  await gotoView(page, "schema");
+  await openSheet(page);
+  const { box } = await firstFeature(page);
+  await box.click();
+  await page.route("**/api/schema/replace", (route) => route.fulfill({ status: 404 }));
+  await page.getByRole("button", { name: "Recompile (1)" }).click();
+  const error = page.locator(".modules-sheet").getByRole("alert");
+  await expect(error).toContainText("stored paths");
+  await expect(page.getByRole("button", { name: "Recompile (1)" })).toBeEnabled();
+  await page.getByRole("button", { name: "Reset pending" }).click();
+  await expect(error).toBeHidden();
+});
+
 test("the sheet lists modules and diagnostics, stages a feature edit, and resets it", async ({
   page,
 }) => {

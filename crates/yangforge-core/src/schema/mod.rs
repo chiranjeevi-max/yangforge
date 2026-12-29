@@ -404,37 +404,19 @@ impl Schema {
         format!("{{{}}}", steps.join(","))
     }
 
-    /// The gNMI schema path: `module:/step/step`.
-    pub fn gnmi_path(&self, id: u32) -> String {
-        let mut steps: Vec<String> = Vec::new();
+    /// Data steps from the root, or none for a schema-only node or operation.
+    pub fn data_path(&self, id: u32) -> Vec<u32> {
+        let mut steps = Vec::new();
         let mut current = Some(id);
-        let mut guard = 0u32;
-        while let Some(node_id) = current {
-            if guard > 4096 {
-                break;
+        while let Some(node) = current {
+            if !self.kind(node).is_some_and(NodeKind::is_data) || steps.len() >= self.nodes.len() {
+                return Vec::new();
             }
-            guard = guard.saturating_add(1);
-            let Some(node) = self.node(node_id) else {
-                break;
-            };
-            steps.push(self.name(node_id).unwrap_or("").to_string());
-            current = if node.parent == NO_NODE {
-                None
-            } else {
-                Some(node.parent)
-            };
+            steps.push(node);
+            current = self.data_parent(node);
         }
         steps.reverse();
-        let origin = self
-            .node(id)
-            .and_then(|node| self.modules.get(usize::from(node.module)))
-            .map_or("", |module| module.name.as_str());
-        let mut out = format!("{origin}:");
-        for step in steps {
-            out.push('/');
-            out.push_str(&step);
-        }
-        out
+        steps
     }
 
     /// Resolves a display path.

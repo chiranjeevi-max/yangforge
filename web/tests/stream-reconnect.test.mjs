@@ -85,26 +85,34 @@ test("a reconnect resumes after events already queued for the next frame", async
   }
 });
 
-test("a terminal frame delivers pending updates before closing", async (context) => {
-  const { frames, timers } = mockScheduler(context);
-  const terminal = 'event: stream_event_limit\ndata: {"code":"stream_event_limit","message":"done"}\n\n';
-  context.mock.method(globalThis, "fetch", async () =>
-    new Response(encoder.encode(updateFrame(1) + updateFrame(2) + terminal)),
-  );
+for (const code of [
+  "stream_event_limit",
+  "stream_expired",
+  "cancelled",
+  "incompatible_value_shape",
+  "subscription_too_large",
+]) {
+  test(`${code} delivers pending updates without reconnecting`, async (context) => {
+    const { frames, timers } = mockScheduler(context);
+    const terminal = `event: ${code}\ndata: ${JSON.stringify({ code, message: "done" })}\n\n`;
+    context.mock.method(globalThis, "fetch", async () =>
+      new Response(encoder.encode(updateFrame(1) + updateFrame(2) + terminal)),
+    );
 
-  const delivered = [];
-  const stream = openEventStream("sample", {
-    onEvents: (events) => delivered.push(...events.map((event) => event.seq)),
-    onClose: (close) => delivered.push(close.code),
-    onStatus: (status) => { if (status === "closed") delivered.push(status); },
-    onOverflow() {},
+    const delivered = [];
+    const stream = openEventStream("sample", {
+      onEvents: (events) => delivered.push(...events.map((event) => event.seq)),
+      onClose: (close) => delivered.push(close.code),
+      onStatus: (status) => { if (status === "closed") delivered.push(status); },
+      onOverflow() {},
+    });
+    try {
+      await setImmediate();
+      assert.deepEqual(delivered, [1, 2, "closed", code]);
+      assert.equal(frames.size, 0);
+      assert.equal(timers.size, 0);
+    } finally {
+      stream.close();
+    }
   });
-  try {
-    await setImmediate();
-    assert.deepEqual(delivered, [1, 2, "closed", "stream_event_limit"]);
-    assert.equal(frames.size, 0);
-    assert.equal(timers.size, 0);
-  } finally {
-    stream.close();
-  }
-});
+}

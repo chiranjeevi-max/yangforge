@@ -29,6 +29,15 @@ pub struct Entry {
     pub state: bool,
 }
 
+/// What to do with stored paths absent from a replacement schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedPaths {
+    /// Reject the replacement and identify the first missing path.
+    Reject,
+    /// Drop only paths that no longer resolve.
+    Discard,
+}
+
 /// The flat datastore.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Datastore {
@@ -71,6 +80,7 @@ impl Datastore {
         let Some(node) = resolved.node() else {
             return Err(StoreError::RootNotAValue);
         };
+        let value = value_for_node(schema, node, &key, value)?;
         self.entries.insert(key, Entry { node, value, state });
         Ok(())
     }
@@ -106,18 +116,31 @@ impl Datastore {
             .filter(move |(key, _)| key_matches_prefix(key, prefix))
     }
 
-    /// Re-resolves stored node ids against a new schema generation.
-    ///
-    /// An entry whose path no longer resolves is dropped rather than rendered
-    /// against a stale node id.
-    pub fn rebase(&mut self, schema: &Schema) {
-        self.entries.retain(|key, entry| {
+    /// Re-resolves surviving entries without changing the live store on failure.
+    pub fn rebased(
+        &self,
+        schema: &Schema,
+        unresolved: UnresolvedPaths,
+    ) -> Result<Self, StoreError> {
+        let mut rebased = Self::new();
+        for (key, entry) in &self.entries {
             let Some(node) = stored_node(schema, key) else {
-                return false;
+                if unresolved == UnresolvedPaths::Discard {
+                    continue;
+                }
+                return Err(StoreError::UnresolvedPath(key.clone()));
             };
-            entry.node = node;
-            true
-        });
+            let value = value_for_node(schema, node, key, entry.value.clone())?;
+            rebased.entries.insert(
+                key.clone(),
+                Entry {
+                    node,
+                    value,
+                    state: entry.state,
+                },
+            );
+        }
+        Ok(rebased)
     }
 }
 
@@ -137,8 +160,19 @@ pub enum StoreError {
     MissingList(String),
     /// A binding names a leaf the schema lacks.
     MissingLeaf(String),
+    /// A diagnostic import retained a row without all its normalized keys.
+    MissingKey {
+        /// RFC 6901 pointer to the row.
+        pointer: String,
+        /// Required list key.
+        leaf: String,
+    },
     /// A path denotes the root, which has no value.
     RootNotAValue,
+    /// A stored path would disappear on schema replacement.
+    UnresolvedPath(String),
+    /// The stored value does not match a leaf or leaf-list.
+    ValueShape(String),
     /// A read requested an unknown view.
     BadView(String),
 }
@@ -150,13 +184,43 @@ impl fmt::Display for StoreError {
             Self::Resolve(error) => write!(formatter, "{error}"),
             Self::MissingList(path) => write!(formatter, "binding list `{path}` is absent"),
             Self::MissingLeaf(name) => write!(formatter, "binding leaf `{name}` is absent"),
+            Self::MissingKey { pointer, leaf } => {
+                write!(formatter, "missing key leaf `{leaf}` at `{pointer}`")
+            }
             Self::RootNotAValue => formatter.write_str("the root path has no value"),
+            Self::UnresolvedPath(path) => {
+                write!(
+                    formatter,
+                    "replacement schema cannot resolve stored path `{path}`"
+                )
+            }
+            Self::ValueShape(path) => {
+                write!(formatter, "invalid datastore value shape at `{path}`")
+            }
             Self::BadView(view) => write!(formatter, "unknown read view `{view}`"),
         }
     }
 }
 
 impl std::error::Error for StoreError {}
+
+fn value_for_node(
+    schema: &Schema,
+    node: u32,
+    path: &str,
+    value: StoreValue,
+) -> Result<StoreValue, StoreError> {
+    match (schema.kind(node), value) {
+        (Some(NodeKind::Leaf), value @ StoreValue::Scalar(_))
+        | (Some(NodeKind::LeafList), value @ StoreValue::List(_)) => Ok(value),
+        (Some(NodeKind::LeafList), StoreValue::Scalar(text)) => Ok(StoreValue::List(vec![text])),
+        // Earlier datastore manifests stored every leaf as a singleton array.
+        (Some(NodeKind::Leaf), StoreValue::List(mut items)) if items.len() == 1 => {
+            Ok(StoreValue::Scalar(items.remove(0)))
+        }
+        _ => Err(StoreError::ValueShape(path.to_owned())),
+    }
+}
 
 /// Builds a configuration datastore from a projected config_db instance.
 pub fn from_instance(
@@ -176,7 +240,10 @@ pub fn from_instance(
             continue;
         }
         let key_nodes = schema.key_ids(list);
-        let base = list_path(schema, list)?;
+        let base = schema.gnmi_path(list);
+        if base.is_empty() {
+            return Err(StoreError::MissingList(binding.schema_path.clone()));
+        }
         for name in &binding.key.leaves {
             if !key_nodes
                 .iter()
@@ -185,23 +252,29 @@ pub fn from_instance(
                 return Err(StoreError::MissingLeaf(name.clone()));
             }
         }
+        let mut keys = Vec::with_capacity(key_nodes.len());
         for row in table.rows.values() {
             let mut list_path = base.clone();
             for &node in &key_nodes {
-                let name = schema.name(node).unwrap_or("");
-                let value = row.normalized.get(name).map_or("", String::as_str);
+                let name = schema
+                    .name(node)
+                    .ok_or_else(|| StoreError::MissingLeaf(base.clone()))?;
+                let value = row
+                    .normalized
+                    .get(name)
+                    .ok_or_else(|| StoreError::MissingKey {
+                        pointer: row.pointer.clone(),
+                        leaf: name.to_owned(),
+                    })?;
                 append_key(&mut list_path, name, value);
+                keys.push((node, value));
             }
-            for node in &key_nodes {
-                let Some(value) = schema.name(*node).and_then(|name| row.normalized.get(name))
-                else {
-                    continue;
-                };
-                let child = child_path(schema, &list_path, list, *node)?;
+            for (node, value) in keys.drain(..) {
+                let child = child_path(schema, &list_path, list, node)?;
                 store.entries.insert(
                     child,
                     Entry {
-                        node: *node,
+                        node,
                         value: StoreValue::Scalar(value.clone()),
                         state: false,
                     },
@@ -219,11 +292,12 @@ pub fn from_instance(
                     FieldValue::Scalar(text) => StoreValue::Scalar(text.clone()),
                     FieldValue::Array(items) => StoreValue::List(items.clone()),
                 };
+                let value = value_for_node(schema, leaf, &path, store_value)?;
                 store.entries.insert(
                     path,
                     Entry {
                         node: leaf,
-                        value: store_value,
+                        value,
                         state: false,
                     },
                 );
@@ -233,74 +307,19 @@ pub fn from_instance(
     Ok(store)
 }
 
-fn list_path(schema: &Schema, node: u32) -> Result<String, StoreError> {
-    let mut chain = Vec::new();
-    let mut current = Some(node);
-    let mut guard = 0u32;
-    while let Some(id) = current {
-        guard = guard.saturating_add(1);
-        if guard > 4096 {
-            return Err(StoreError::MissingList(
-                "node chain is too deep".to_string(),
-            ));
-        }
-        let Some(entry) = schema.node(id) else {
-            return Err(StoreError::MissingList("node is absent".to_string()));
-        };
-        chain.push(id);
-        current = if entry.parent == crate::schema::node::NO_NODE {
-            None
-        } else {
-            Some(entry.parent)
-        };
-    }
-    chain.reverse();
-    let mut out = String::new();
-    for id in chain {
-        if !matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
-            append_node(&mut out, schema, id);
-        }
-    }
-    Ok(out)
-}
-
 fn child_path(schema: &Schema, parent: &str, list: u32, leaf: u32) -> Result<String, StoreError> {
-    let mut chain = Vec::new();
-    let mut current = Some(leaf);
-    let mut guard = 0u32;
-    while let Some(id) = current {
-        guard = guard.saturating_add(1);
-        if guard > 4096 {
-            return Err(StoreError::MissingLeaf(
-                "leaf chain is too deep".to_string(),
-            ));
-        }
-        if id == list {
-            break;
-        }
-        if schema.node(id).is_none() {
-            return Err(StoreError::MissingLeaf(
-                "leaf chain names an absent node".to_string(),
-            ));
-        }
-        chain.push(id);
-        current = schema.node(id).and_then(|node| {
-            if node.parent == crate::schema::node::NO_NODE {
-                None
-            } else {
-                Some(node.parent)
-            }
-        });
+    let steps = schema.data_path(leaf);
+    let mut path = parent.to_owned();
+    let mut nodes = steps.into_iter();
+    if !nodes.any(|id| id == list) {
+        return Err(StoreError::MissingLeaf(
+            schema.name(leaf).unwrap_or("").to_owned(),
+        ));
     }
-    chain.reverse();
-    let mut out = parent.to_string();
-    for id in chain {
-        if matches!(schema.kind(id), Some(NodeKind::Choice | NodeKind::Case)) {
-            continue;
-        }
-        append_node(&mut out, schema, id);
+    for node in nodes {
+        append_node(&mut path, schema, node);
     }
-    Ok(out)
+    Ok(path)
 }
 
 /// The canonical instance path of a resolved path, using schema names.

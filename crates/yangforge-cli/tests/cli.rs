@@ -72,9 +72,67 @@ fn compile_writes_a_manifest_tree_can_read() {
         out.to_str().expect("path"),
     ]);
     assert_eq!(code(&output), 0, "{}", text(&output));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out).expect("file")).expect("manifest");
+    assert_eq!(saved["format"], "yangforge.schema.v1");
     let output = run(&["tree", out.to_str().expect("path"), "--depth", "2"]);
     assert_eq!(code(&output), 0, "{}", text(&output));
     assert!(text(&output).contains("PORT"), "{}", text(&output));
+}
+
+#[test]
+fn schema_manifests_preserve_feature_selection() {
+    let file = temp("features.json");
+    let path = file.to_str().expect("path");
+    let output = run(&[
+        "compile",
+        "fixtures/yang/corpus/valid/features.yang",
+        "--feature",
+        "features:fast-path",
+        "--out",
+        path,
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+
+    let tree_size = || {
+        let output = run(&["tree", path, "--json"]);
+        assert_eq!(code(&output), 0, "{}", text(&output));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("tree")["total"].clone()
+    };
+    assert_eq!(tree_size(), 2);
+
+    let store = temp("feature-store.json");
+    std::fs::write(
+        &store,
+        r#"{"format":"yangforge.datastore.v1","entries":{"features:/c/x":"enabled"}}"#,
+    )
+    .expect("store");
+    let output = run(&[
+        "get",
+        "--schema",
+        path,
+        "--schema",
+        "fixtures/yang/corpus/valid/minimal.yang",
+        "--datastore",
+        store.to_str().expect("path"),
+        "--path",
+        "features:/c/x",
+    ]);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    assert!(text(&output).contains("enabled"));
+
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).expect("file")).expect("manifest");
+    assert_eq!(manifest["format"], "yangforge.schema.v2");
+    manifest.as_object_mut().expect("object").remove("features");
+    std::fs::write(&file, manifest.to_string()).expect("incomplete v2 manifest");
+    assert_eq!(code(&run(&["tree", path])), 1);
+    manifest["format"] = serde_json::json!("yangforge.schema.v1");
+    std::fs::write(&file, manifest.to_string()).expect("legacy manifest");
+    assert_eq!(tree_size(), 0);
+    manifest["features"] = serde_json::json!([42]);
+    std::fs::write(&file, manifest.to_string()).expect("bad manifest");
+    assert_eq!(code(&run(&["tree", path])), 1);
 }
 
 #[test]
@@ -279,6 +337,118 @@ fn get_and_set_use_the_documented_exit_codes() {
     ]);
     assert_eq!(code(&output), 0, "{}", text(&output));
     assert!(text(&output).contains("9000"));
+
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    let ports = "sonic-acl:/sonic-acl/ACL_TABLE/ACL_TABLE_LIST[ACL_TABLE_NAME=DATAACL]/ports";
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store).expect("file")).expect("store");
+    assert_eq!(saved["entries"][mtu], "9000");
+    assert_eq!(saved["entries"][ports], serde_json::json!(["Ethernet0"]));
+    let repeat = || {
+        run(&[
+            "set",
+            "--schema",
+            "fixtures/yang/real",
+            "--schema",
+            "fixtures/yang/sonic",
+            "--datastore",
+            store.to_str().expect("path"),
+            "--ops",
+            good.to_str().expect("path"),
+            "--json",
+        ])
+    };
+    for value in [serde_json::json!("9000"), serde_json::json!(["9000"])] {
+        saved["entries"][mtu] = value;
+        std::fs::write(&store, saved.to_string()).expect("store");
+        let output = repeat();
+        assert_eq!(code(&output), 0, "{}", text(&output));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).expect("set");
+        assert_eq!(result["noop"], true, "{result}");
+    }
+    saved["entries"][ports] = serde_json::json!(["Ethernet0", 4]);
+    std::fs::write(&store, saved.to_string()).expect("store");
+    assert_eq!(code(&repeat()), 1);
+}
+
+#[test]
+fn stream_and_set_classify_failures_the_same_way() {
+    let file = temp("stream-failure.json");
+    let port = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]";
+    for (ops, expected) in [
+        (serde_json::json!({"delete":[format!("{port}/name")]}), 3),
+        (
+            serde_json::json!({"update":[{"path":format!("{port}/mtu"),"value":99999}]}),
+            2,
+        ),
+        (serde_json::json!({"delete":[format!("{port}/unknown")]}), 1),
+    ] {
+        std::fs::write(&file, ops.to_string()).expect("operations");
+        for cmd in ["set", "stream"] {
+            let mut args = vec![
+                cmd,
+                "--schema",
+                "fixtures/yang/real",
+                "--schema",
+                "fixtures/yang/sonic",
+                "--datastore",
+                "fixtures/config_db/clean.json",
+                "--ops",
+                file.to_str().expect("path"),
+            ];
+            if cmd == "stream" {
+                args.extend(["--mode", "on_change", "--path", port, "--events", "1"]);
+            }
+            let output = run(&args);
+            assert_eq!(code(&output), expected, "{cmd}: {}", text(&output));
+        }
+    }
+}
+
+#[test]
+fn stream_reports_only_changes_under_the_requested_path() {
+    let ops = temp("change.json");
+    let admin = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/admin_status";
+    let mtu = "sonic-port:/sonic-port/PORT/PORT_LIST[name=Ethernet0]/mtu";
+    std::fs::write(
+        &ops,
+        serde_json::json!({"update":[{"path":admin,"value":"down"},{"path":mtu,"value":9000}]})
+            .to_string(),
+    )
+    .expect("ops");
+    let mut args = vec![
+        "stream",
+        "--schema",
+        "fixtures/yang/real",
+        "--schema",
+        "fixtures/yang/sonic",
+        "--datastore",
+        "fixtures/config_db/clean.json",
+        "--path",
+        mtu,
+        "--mode",
+        "on_change",
+        "--ops",
+        ops.to_str().expect("path"),
+        "--json",
+    ];
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", text(&output));
+    let rows: Vec<serde_json::Value> = text(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("row"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1]["path"], mtu);
+    assert_eq!(rows[1]["value"], 9000);
+
+    args.extend(["--events", "1"]);
+    let limited = run(&args);
+    assert_eq!(code(&limited), 0, "{}", text(&limited));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&limited.stdout).expect("one event"),
+        rows[0]
+    );
 }
 
 #[test]

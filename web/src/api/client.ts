@@ -254,8 +254,11 @@ export type ExportFormat = "json" | "markdown";
  * `GET /api/export` answers an attachment, so the workbench links to it
  * instead of fetching: the browser owns the download and its filename.
  */
-export function exportHref(view: ExportView, format: ExportFormat, planId?: string): string {
-  return `/api/export${queryString({ view, format, plan_id: planId })}`;
+export function exportHref(view: ExportView, format: ExportFormat, id: string): string {
+  if (view === "findings") {
+    return `/api/config/runs/${encodeURIComponent(id)}/export${queryString({ format })}`;
+  }
+  return `/api/export${queryString({ view, format, plan_id: id })}`;
 }
 
 export interface ApiClient {
@@ -289,12 +292,20 @@ export function createApiClient(): ApiClient {
       });
     },
 
-    compile(body, signal) {
-      return requestData<CompileResponse>("/api/schema/compile", {
-        method: "POST",
-        jsonBody: body,
-        ...(signal === undefined ? {} : { signal }),
-      });
+    async compile(body, signal) {
+      // Older servers accept /compile but ignore discard_unresolved.
+      try {
+        return await requestData<CompileResponse>("/api/schema/replace", {
+          method: "POST",
+          jsonBody: body,
+          ...(signal === undefined ? {} : { signal }),
+        });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          error.message = "This server cannot protect stored paths. Update the server before compiling.";
+        }
+        throw error;
+      }
     },
 
     getSchema(options = {}) {
@@ -388,8 +399,8 @@ export function createApiClient(): ApiClient {
         method: "DELETE",
         ...(signal === undefined ? {} : { signal }),
       });
+      const payload: unknown = await response.json().catch(() => null);
       if (!response.ok && response.status !== 404) {
-        const payload: unknown = await response.json().catch(() => null);
         throw errorFromResponse(response.status, response.statusText, payload);
       }
     },
@@ -467,7 +478,10 @@ const CLOSE_CODES: ReadonlySet<string> = new Set([
   "stream_overflow",
   "stream_rate_limit",
   "stream_event_limit",
+  "stream_expired",
+  "cancelled",
   "stream_consumed",
+  "incompatible_value_shape",
   "subscription_too_large",
 ]);
 

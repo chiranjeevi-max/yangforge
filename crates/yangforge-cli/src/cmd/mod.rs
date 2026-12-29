@@ -12,7 +12,7 @@ pub mod validate;
 
 use std::path::{Path, PathBuf};
 use yangforge_core::binding::{BindingSet, builtin};
-use yangforge_core::configdb::project;
+use yangforge_core::configdb::project_instance;
 use yangforge_core::gnmi::{Datastore, StoreValue, from_instance};
 use yangforge_core::{
     CompileError, CompileOptions, Compiled, DiagCode, Diagnostic, LoadUnit, Schema, compile,
@@ -125,79 +125,58 @@ pub fn load_units(paths: &[PathBuf]) -> Result<Vec<LoadUnit>, Failure> {
     Ok(units)
 }
 
-/// Loads units from a schema directory or a `compile --out` manifest.
-pub fn load_units_from_schema(path: &Path) -> Result<Vec<LoadUnit>, Failure> {
-    if path.is_file()
-        && path
-            .extension()
-            .is_some_and(|extension| extension == "json")
-    {
-        let bytes = std::fs::read(path)
-            .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
-        if value.get("format").and_then(|value| value.as_str()) != Some("yangforge.schema.v1") {
-            return Err(Failure::input(format!(
-                "{} is not a yangforge.schema.v1 manifest",
-                path.display()
-            )));
-        }
-        let Some(modules) = value.get("modules").and_then(|value| value.as_array()) else {
-            return Err(Failure::input("schema manifest has no `modules`"));
-        };
-        let mut units = Vec::new();
-        for (index, module) in modules.iter().enumerate() {
-            let filename = module
-                .get("filename")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| Failure::input(format!("module {index} has no filename")))?;
-            let source = module
-                .get("source")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| Failure::input(format!("module {index} has no source")))?;
-            units.push(LoadUnit {
-                filename: filename.to_string(),
-                text: source.to_string(),
-            });
-        }
-        return Ok(units);
-    }
-    load_units(&[path.to_path_buf()])
+const SCHEMA_V1: &str = "yangforge.schema.v1";
+const SCHEMA_V2: &str = "yangforge.schema.v2";
+
+#[derive(serde::Deserialize)]
+struct SchemaManifest {
+    format: String,
+    #[serde(default)]
+    features: Vec<String>,
+    modules: Vec<ManifestModule>,
 }
 
-/// Compiles units, mapping limit diagnostics to exit 4.
-pub fn compile_units(units: Vec<LoadUnit>, features: &[String]) -> Result<Compiled, Failure> {
-    compile_units_error(units, features).map_err(compile_failure)
-}
-
-/// Compiles units, keeping the typed compile error for the caller.
-pub fn compile_units_error(
-    units: Vec<LoadUnit>,
-    features: &[String],
-) -> Result<Compiled, CompileError> {
-    let options = CompileOptions {
-        features: features.iter().cloned().collect(),
-    };
-    compile(&units, &options)
-}
-
-/// Compiles a schema path.
-pub fn load_schema(path: &Path, features: &[String]) -> Result<Compiled, Failure> {
-    compile_units(load_units_from_schema(path)?, features)
-}
-
-/// Loads a schema path and returns only its schema.
-pub fn load_schema_only(path: &Path) -> Result<Schema, Failure> {
-    Ok(load_schema(path, &[])?.schema)
+#[derive(serde::Deserialize)]
+struct ManifestModule {
+    filename: String,
+    source: String,
 }
 
 /// Loads one or more schema directories or manifests into one schema.
-pub fn load_schema_many(paths: &[PathBuf]) -> Result<Schema, Failure> {
+pub fn load_schema_many(paths: &[impl AsRef<Path>]) -> Result<Schema, Failure> {
     let mut units = Vec::new();
+    let mut options = CompileOptions::default();
     for path in paths {
-        units.extend(load_units_from_schema(path)?);
+        let path = path.as_ref();
+        if !path.is_file() || path.extension().is_none_or(|extension| extension != "json") {
+            units.extend(load_units(&[path.to_path_buf()])?);
+            continue;
+        }
+        let manifest: SchemaManifest = serde_json::from_str(&read_snapshot(path)?)
+            .map_err(|error| Failure::input(format!("{}: {error}", path.display())))?;
+        match manifest.format.as_str() {
+            SCHEMA_V2 if manifest.features.is_empty() => {
+                return Err(Failure::input(format!(
+                    "{}: {SCHEMA_V2} requires enabled features",
+                    path.display()
+                )));
+            }
+            SCHEMA_V1 | SCHEMA_V2 => {}
+            _ => {
+                return Err(Failure::input(format!(
+                    "{}: unsupported schema format `{}`",
+                    path.display(),
+                    manifest.format
+                )));
+            }
+        }
+        options.features.extend(manifest.features);
+        units.extend(manifest.modules.into_iter().map(|module| LoadUnit {
+            filename: module.filename,
+            text: module.source,
+        }));
     }
-    Ok(compile_units(units, &[])?.schema)
+    Ok(compile(&units, &options).map_err(compile_failure)?.schema)
 }
 
 fn compile_failure(error: CompileError) -> Failure {
@@ -237,7 +216,7 @@ pub fn is_limit(code: DiagCode) -> bool {
     )
 }
 
-/// Reads a config_db file.
+/// Reads a UTF-8 snapshot or manifest.
 pub fn read_snapshot(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path)
         .map_err(|error| Failure::input(format!("{}: {error}", path.display())))
@@ -264,8 +243,14 @@ pub fn load_datastore(
                 StoreValue::List(
                     items
                         .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect(),
+                        .map(|item| {
+                            item.as_str().map(str::to_owned).ok_or_else(|| {
+                                Failure::input(format!(
+                                    "datastore entry `{key}` must contain only strings"
+                                ))
+                            })
+                        })
+                        .collect::<Result<_, _>>()?,
                 )
             } else {
                 return Err(Failure::input(format!(
@@ -278,22 +263,25 @@ pub fn load_datastore(
         }
         return Ok(store);
     }
-    let projected = project("config_db.json", text.as_bytes(), bindings).map_err(|error| {
-        if error.class == "limit_exceeded" {
-            Failure::limit(error.to_string())
-        } else {
-            Failure::input(error.to_string())
-        }
-    })?;
-    from_instance(schema, bindings, &projected.instance)
-        .map_err(|error| Failure::input(error.to_string()))
+    let instance =
+        project_instance("config_db.json", text.as_bytes(), bindings).map_err(|error| {
+            if error.class == "limit_exceeded" {
+                Failure::limit(error.to_string())
+            } else {
+                Failure::input(error.to_string())
+            }
+        })?;
+    from_instance(schema, bindings, &instance).map_err(|error| Failure::input(error.to_string()))
 }
 
 /// Writes a canonical datastore manifest.
 pub fn write_datastore(path: &Path, store: &Datastore) -> Result<(), Failure> {
     let mut entries = serde_json::Map::new();
     for (key, entry) in &store.entries {
-        entries.insert(key.clone(), serde_json::json!(entry.value.values()));
+        entries.insert(
+            key.clone(),
+            yangforge_server::gnmi_json::store_value_json(&entry.value),
+        );
     }
     let value = serde_json::json!({
         "format": "yangforge.datastore.v1",
@@ -306,7 +294,11 @@ pub fn write_datastore(path: &Path, store: &Datastore) -> Result<(), Failure> {
 }
 
 /// Serializes a compile result as the `compile --out` manifest.
-pub fn schema_manifest(compiled: &Compiled, units: &[LoadUnit]) -> Result<String, Failure> {
+pub fn schema_manifest(
+    compiled: &Compiled,
+    units: &[LoadUnit],
+    options: &CompileOptions,
+) -> Result<String, Failure> {
     let modules: Vec<serde_json::Value> = units
         .iter()
         .map(|unit| {
@@ -317,10 +309,11 @@ pub fn schema_manifest(compiled: &Compiled, units: &[LoadUnit]) -> Result<String
         })
         .collect();
     let value = serde_json::json!({
-        "format": "yangforge.schema.v1",
+        "format": if options.features.is_empty() { SCHEMA_V1 } else { SCHEMA_V2 },
         "digest": format!("{:016x}", compiled.schema.digest),
         "nodes": compiled.schema.nodes.len(),
         "types": compiled.schema.types.len(),
+        "features": options.features,
         "modules": modules,
     });
     serde_json::to_string_pretty(&value)

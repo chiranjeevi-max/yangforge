@@ -251,6 +251,14 @@ export function menu(options: MenuOptions): MenuHandle {
       close();
     }));
     panel.hidden = false;
+    panel.style.translate = "";
+    const bounds = panel.getBoundingClientRect();
+    const gutter = 8;
+    const rightSpace = document.documentElement.clientWidth - gutter - bounds.right;
+    const offset = Math.max(gutter - bounds.left, Math.min(0, rightSpace));
+    if (offset !== 0) {
+      panel.style.translate = `${String(offset)}px`;
+    }
     button.setAttribute("aria-expanded", "true");
     document.addEventListener("pointerdown", outside, true);
     items()[0]?.focus({ preventScroll: true });
@@ -484,6 +492,7 @@ export interface PasteOptions {
   accept: string;
   /** Optional single-line name field shown above the text areas. */
   nameField?: { label: string; initial: string };
+  extraField?: HTMLElement;
   /** Throw or reject to keep the dialog open with the message shown. */
   onSubmit(values: readonly string[], name: string): Promise<void> | void;
 }
@@ -602,6 +611,9 @@ export function openPasteDialog(options: PasteOptions): void {
     wrap.append(head, area);
     content.append(wrap);
     areas.push(area);
+  }
+  if (options.extraField !== undefined) {
+    content.append(options.extraField);
   }
   const actions = el("div", { class: "dialog-actions" });
   const cancel = el("button", { class: "btn", type: "button", text: "Cancel" });

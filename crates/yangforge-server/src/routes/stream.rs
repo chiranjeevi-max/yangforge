@@ -18,9 +18,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use yangforge_core::gnmi::store::subscription_updates;
+use yangforge_core::gnmi::stream::{PathEvent, PathStream, Trigger};
 use yangforge_core::gnmi::{
-    Change, Encoding, Event, GnmiPath, Mode, PathSubscription, Rendered, SubscribeRequest,
-    Telemetry, ValidatedPath, parse_path, validate_request,
+    Change, Encoding, Event, EventValue, GnmiPath, Mode, PathSubscription, Rendered,
+    SubscribeRequest, Telemetry, ValidatedPath, parse_path, validate_request,
 };
 
 /// The per-subscription ring.
@@ -31,6 +32,8 @@ const CHANNEL: usize = 1_024;
 const EVENT_LIMIT: u64 = 1_000_000;
 /// The maximum value bytes for one subscription path.
 const VALUE_LIMIT: usize = 8 * 1024;
+/// Independent of the delivery ring: updates-only paths still retain a baseline.
+const HISTORY_LIMIT: usize = VALUE_LIMIT * yangforge_core::gnmi::MAX_SUBSCRIPTION_PATHS;
 /// Ten hours of 10 ms ticks, the lifetime pinned in the subscribe response.
 const EXPIRY_TICKS: u64 = 3_600_000;
 
@@ -110,41 +113,13 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             }))
         })?;
     let now = state.now_ns();
-    for path in &validated.paths {
-        let bytes = current_events(
-            &snapshot.generation,
-            &snapshot,
-            &state.inner.telemetry,
-            now,
-            path,
-        )
-        .into_iter()
-        .filter_map(|(_, values)| values)
-        .flatten()
-        .map(|value| value.display().len())
-        .sum::<usize>();
-        if bytes > VALUE_LIMIT {
-            return Err(ApiError::limit(format!(
-                "subscription_too_large: {} bytes exceed {VALUE_LIMIT}",
-                bytes
-            ))
-            .with_details(json!({
-                "class": "subscription_too_large",
-                "path": path.canonical,
-                "bytes": bytes,
-                "limit": VALUE_LIMIT,
-            })));
-        }
-    }
-    let id = format!(
-        "S-{}",
-        state.inner.subscription_seq.fetch_add(1, Ordering::Relaxed)
-    );
+    let id = state.resource_id('S');
     let (notify, _) = tokio::sync::broadcast::channel(16);
     let mut subscription = Subscription {
         id: id.clone(),
         generation: Arc::clone(&snapshot.generation),
-        request: validated.clone(),
+        paths: Vec::with_capacity(validated.paths.len()),
+        history_bytes: 0,
         seq: 0,
         total_events: 0,
         ring: VecDeque::new(),
@@ -153,47 +128,9 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
         dropped: 0,
         closed: None,
         reader: AtomicBool::new(false),
-        last_values: BTreeMap::new(),
-        last_event_tick: state.tick(),
         expiry_tick: state.tick().saturating_add(EXPIRY_TICKS),
-        last_sample_ordinal: BTreeMap::new(),
         notify,
     };
-    if !validated.paths.iter().all(|path| path.updates_only) {
-        for path in &validated.paths {
-            let events = current_events(
-                &snapshot.generation,
-                &snapshot,
-                &state.inner.telemetry,
-                now,
-                path,
-            );
-            for (event_path, values) in events {
-                subscription
-                    .last_values
-                    .insert(event_path.clone(), values.clone().unwrap_or_default());
-                push_event(
-                    &mut subscription,
-                    event_path,
-                    values,
-                    None,
-                    Emit {
-                        op: "sync",
-                        mode: path.mode.as_str(),
-                        reason: "sync",
-                        ts_ns: now,
-                    },
-                );
-            }
-            subscription.last_sample_ordinal.insert(
-                path.canonical.clone(),
-                elapsed_ms(now) / path.sample_interval_ms.unwrap_or(1).max(1),
-            );
-        }
-    }
-    let history_start_seq = subscription.history_start_seq;
-    let first_seq = subscription.seq;
-    let expiry_tick = subscription.expiry_tick;
     let mode_list: Vec<Value> = validated
         .paths
         .iter()
@@ -207,6 +144,49 @@ fn subscribe_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
             })
         })
         .collect();
+    for path in validated.paths {
+        let values = current_events(
+            &snapshot.generation,
+            &snapshot,
+            &state.inner.telemetry,
+            now,
+            &path,
+        )
+        .map_err(|close| ApiError::invalid(close.message).with_details(close.detail))?;
+        let bytes: usize = values
+            .iter()
+            .filter_map(|(_, value)| value.as_ref())
+            .map(EventValue::byte_len)
+            .sum();
+        if bytes > VALUE_LIMIT {
+            return Err(ApiError::limit(format!(
+                "subscription_too_large: {bytes} bytes exceed the {VALUE_LIMIT}-byte limit"
+            ))
+            .with_details(json!({
+                "class": "subscription_too_large",
+                "path": path.canonical,
+                "bytes": bytes,
+                "limit": VALUE_LIMIT,
+            })));
+        }
+        let mut stream = PathStream::new(path, now);
+        let mode = stream.path.mode;
+        let events = subscription
+            .observe(&mut stream, Trigger::Sync, now, values)
+            .map_err(|close| ApiError::limit(close.message).with_details(close.detail))?;
+        for event in events {
+            if !push_event(&mut subscription, event, mode, Trigger::Sync, now) {
+                break;
+            }
+        }
+        if subscription.closed.is_some() {
+            break;
+        }
+        subscription.paths.push(stream);
+    }
+    let history_start_seq = subscription.history_start_seq;
+    let first_seq = subscription.seq;
+    let expiry_tick = subscription.expiry_tick;
     let arc = Arc::new(std::sync::Mutex::new(subscription));
     {
         let mut map = lock_subscriptions(&state);
@@ -265,6 +245,8 @@ fn close_subscription(
     if subscription.closed.is_some() {
         return;
     }
+    subscription.paths.clear();
+    subscription.history_bytes = 0;
     subscription.closed = Some(StreamClose {
         code,
         message,
@@ -354,7 +336,7 @@ fn current_events(
     telemetry: &BTreeMap<String, Telemetry>,
     now: u64,
     path: &ValidatedPath,
-) -> Vec<(String, Option<Vec<Rendered>>)> {
+) -> Result<Vec<(String, Option<EventValue>)>, StreamClose> {
     let schema = &generation.compiled.schema;
     if let Some(point) = telemetry.get(&path.canonical) {
         let sample = point.sample(telemetry_ordinal(now));
@@ -363,7 +345,10 @@ fn current_events(
         } else {
             Rendered::String(sample.to_string())
         };
-        return vec![(path.canonical.clone(), Some(vec![rendered]))];
+        return Ok(vec![(
+            path.canonical.clone(),
+            Some(EventValue::Scalar(rendered)),
+        )]);
     }
     let updates = subscription_updates(
         schema,
@@ -373,19 +358,69 @@ fn current_events(
         path,
     );
     if updates.is_empty() {
-        return vec![(path.canonical.clone(), None)];
+        return Ok(vec![(path.canonical.clone(), None)]);
     }
     updates
         .into_iter()
-        .map(|update| (update.path, Some(update.values)))
+        .map(|update| {
+            // A newer schema can turn a pinned leaf into a leaf-list.
+            if !update.is_list && update.values.len() != 1 {
+                return Err(StreamClose {
+                    code: "incompatible_value_shape",
+                    message: format!("the pinned schema requires one value at {}", update.path),
+                    detail: json!({"path": update.path, "values": update.values.len()}),
+                });
+            }
+            Ok(update.into_event_value())
+        })
         .collect()
 }
 
-struct Emit {
-    op: &'static str,
-    mode: &'static str,
-    reason: &'static str,
-    ts_ns: u64,
+impl Subscription {
+    fn observe(
+        &mut self,
+        stream: &mut PathStream,
+        trigger: Trigger,
+        now: u64,
+        values: Vec<(String, Option<EventValue>)>,
+    ) -> Result<Vec<PathEvent>, StreamClose> {
+        let previous = stream.history_bytes();
+        let events = stream.observe(trigger, now, values);
+        let bytes = self.history_bytes - previous + stream.history_bytes();
+        if bytes > HISTORY_LIMIT {
+            return Err(StreamClose {
+                code: "subscription_too_large",
+                message: format!("path history exceeds the {HISTORY_LIMIT}-byte limit"),
+                detail: json!({
+                    "class": "subscription_too_large",
+                    "bytes": bytes,
+                    "limit": HISTORY_LIMIT,
+                }),
+            });
+        }
+        self.history_bytes = bytes;
+        Ok(events)
+    }
+
+    fn visit_paths(
+        &mut self,
+        mut visit: impl FnMut(&mut Self, &mut PathStream) -> Result<(), StreamClose>,
+    ) {
+        // Emission mutates the shared ring while each path advances its own cursor.
+        let mut paths = std::mem::take(&mut self.paths);
+        for stream in &mut paths {
+            if self.closed.is_some() {
+                break;
+            }
+            if let Err(close) = visit(self, stream) {
+                close_subscription(self, close.code, close.message, close.detail);
+                break;
+            }
+        }
+        if self.closed.is_none() {
+            self.paths = paths;
+        }
+    }
 }
 
 fn close_rate_limited(subscription: &mut Subscription, pending: u64, window_ms: u64) {
@@ -403,10 +438,10 @@ fn close_rate_limited(subscription: &mut Subscription, pending: u64, window_ms: 
 
 fn push_event(
     subscription: &mut Subscription,
-    path: String,
-    value: Option<Vec<Rendered>>,
-    previous: Option<Vec<Rendered>>,
-    emit: Emit,
+    event: PathEvent,
+    mode: Mode,
+    trigger: Trigger,
+    now: u64,
 ) -> bool {
     if subscription.closed.is_some() {
         return false;
@@ -424,13 +459,13 @@ fn push_event(
     let event = Event {
         seq: subscription.seq,
         subscription: subscription.id.clone(),
-        path,
-        op: emit.op,
-        value,
-        previous,
-        ts_ns: emit.ts_ns,
-        mode: emit.mode,
-        reason: emit.reason,
+        path: event.path,
+        op: event.op,
+        value: event.value,
+        previous: event.previous,
+        ts_ns: now,
+        mode: mode.as_str(),
+        reason: trigger.reason(),
     };
     if event.value_bytes() > VALUE_LIMIT {
         close_subscription(
@@ -482,57 +517,31 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
         if sub.closed.is_some() {
             continue;
         }
-        let generation = Arc::clone(&sub.generation);
-        for path in sub.request.paths.clone() {
-            if path.mode != Mode::OnChange {
-                continue;
+        let multiple_paths = sub.paths.len() > 1;
+        let mut emitted = BTreeSet::new();
+        sub.visit_paths(|sub, stream| {
+            if stream.path.mode != Mode::OnChange {
+                return Ok(());
             }
-            let events = current_events(&generation, &snapshot, &state.inner.telemetry, now, &path);
-            let mut seen = BTreeSet::new();
-            for (event_path, values) in events {
-                seen.insert(event_path.clone());
-                let previous = sub.last_values.get(&event_path).cloned();
-                if previous != values {
-                    let op = if values.is_some() { "update" } else { "delete" };
-                    sub.last_values
-                        .insert(event_path.clone(), values.clone().unwrap_or_default());
-                    push_event(
-                        &mut sub,
-                        event_path,
-                        values,
-                        previous,
-                        Emit {
-                            op,
-                            mode: path.mode.as_str(),
-                            reason: "change",
-                            ts_ns: now,
-                        },
-                    );
+            let values = current_events(
+                &sub.generation,
+                &snapshot,
+                &state.inner.telemetry,
+                now,
+                &stream.path,
+            )?;
+            // Advance each watch's history and heartbeat before combining
+            // changes that share a canonical path in this Set.
+            for event in sub.observe(stream, Trigger::Change, now, values)? {
+                if multiple_paths && !emitted.insert(event.path.clone()) {
+                    continue;
+                }
+                if !push_event(sub, event, stream.path.mode, Trigger::Change, now) {
+                    break;
                 }
             }
-            let stale: Vec<String> = sub
-                .last_values
-                .keys()
-                .filter(|key| key.starts_with(&path.canonical) && !seen.contains(*key))
-                .cloned()
-                .collect();
-            for key in stale {
-                let previous = sub.last_values.remove(&key);
-                push_event(
-                    &mut sub,
-                    key,
-                    None,
-                    previous,
-                    Emit {
-                        op: "delete",
-                        mode: path.mode.as_str(),
-                        reason: "change",
-                        ts_ns: now,
-                    },
-                );
-            }
-        }
-        sub.last_event_tick = state.tick();
+            Ok(())
+        });
     }
 }
 
@@ -544,9 +553,11 @@ pub fn notify_change(state: &AppState, changes: &[Change]) {
 /// subscriptions are closed with `stream_rate_limit` before any of their
 /// samples are produced, so the bound is global rather than per subscription.
 pub fn on_clock_advance(state: &AppState, now: u64) {
-    let snapshot = state.snapshot();
     let elapsed = elapsed_ms(now);
     let mut map = lock_subscriptions(state);
+    // Read after taking the lock so a tick cannot replay a pre-Set snapshot
+    // after the change notification has already advanced the path histories.
+    let snapshot = state.snapshot();
     reap_subscriptions(&mut map, state.tick(), false);
     let mut budget = match state.inner.stream_budget.lock() {
         Ok(budget) => budget,
@@ -560,22 +571,11 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
         if sub.closed.is_some() {
             continue;
         }
-        let mut demand = 0u64;
-        for path in &sub.request.paths {
-            if path.mode != Mode::Sample {
-                continue;
-            }
-            let Some(interval) = path.sample_interval_ms else {
-                continue;
-            };
-            let due = elapsed / interval.max(1);
-            let last = sub
-                .last_sample_ordinal
-                .get(&path.canonical)
-                .copied()
-                .unwrap_or(0);
-            demand = demand.saturating_add(due.saturating_sub(last));
-        }
+        let demand = sub
+            .paths
+            .iter()
+            .map(|stream| stream.pending_samples(now))
+            .sum::<u64>();
         if demand > 0 {
             demands.push((id.clone(), demand));
         }
@@ -611,119 +611,58 @@ pub fn on_clock_advance(state: &AppState, now: u64) {
         if sub.closed.is_some() {
             continue;
         }
-        let generation = Arc::clone(&sub.generation);
-        let tick = now / yangforge_core::gnmi::TICK_NS;
-        for path in sub.request.paths.clone() {
-            match path.mode {
-                Mode::Sample => {
-                    let Some(interval) = path.sample_interval_ms else {
-                        continue;
-                    };
-                    let due = elapsed / interval.max(1);
-                    let last = sub
-                        .last_sample_ordinal
-                        .get(&path.canonical)
-                        .copied()
-                        .unwrap_or(0);
-                    if due <= last {
+        let multiple_paths = sub.paths.len() > 1;
+        let mut deleted = BTreeSet::new();
+        sub.visit_paths(|sub, stream| {
+            let mode = stream.path.mode;
+            if stream.heartbeat_due(now) {
+                let values = current_events(
+                    &sub.generation,
+                    &snapshot,
+                    &state.inner.telemetry,
+                    now,
+                    &stream.path,
+                )?;
+                for event in sub.observe(stream, Trigger::Heartbeat, now, values)? {
+                    if multiple_paths && event.op == "delete" && !deleted.insert(event.path.clone())
+                    {
                         continue;
                     }
-                    let mut ordinal = last.saturating_add(1);
-                    while ordinal <= due {
-                        if available == 0 {
-                            close_rate_limited(
-                                &mut sub,
-                                due.saturating_sub(ordinal).saturating_add(1),
-                                elapsed,
-                            );
-                            break;
-                        }
-                        let sample_now = yangforge_core::gnmi::START_NS.saturating_add(
-                            ordinal.saturating_mul(interval).saturating_mul(1_000_000),
-                        );
-                        let events = current_events(
-                            &generation,
-                            &snapshot,
-                            &state.inner.telemetry,
-                            sample_now,
-                            &path,
-                        );
-                        let mut closed = false;
-                        for (event_path, values) in events {
-                            if available == 0 {
-                                close_rate_limited(
-                                    &mut sub,
-                                    due.saturating_sub(ordinal).saturating_add(1),
-                                    elapsed,
-                                );
-                                closed = true;
-                                break;
-                            }
-                            let previous = sub.last_values.get(&event_path).cloned();
-                            if path.suppress_redundant && previous == values {
-                                continue;
-                            }
-                            sub.last_values
-                                .insert(event_path.clone(), values.clone().unwrap_or_default());
-                            if push_event(
-                                &mut sub,
-                                event_path,
-                                values,
-                                previous,
-                                Emit {
-                                    op: "update",
-                                    mode: path.mode.as_str(),
-                                    reason: "sample",
-                                    ts_ns: sample_now,
-                                },
-                            ) {
-                                available = available.saturating_sub(1);
-                            }
-                            if sub.closed.is_some() {
-                                closed = true;
-                                break;
-                            }
-                        }
-                        if closed {
-                            break;
-                        }
-                        ordinal = ordinal.saturating_add(1);
+                    if !push_event(sub, event, mode, Trigger::Heartbeat, now) {
+                        return Ok(());
                     }
-                    sub.last_sample_ordinal.insert(path.canonical.clone(), due);
                 }
-                Mode::OnChange => {
-                    let Some(heartbeat) = path.heartbeat_interval_ms else {
-                        continue;
-                    };
-                    let since = tick
-                        .saturating_sub(sub.last_event_tick)
-                        .saturating_mul(yangforge_core::gnmi::TICK_NS)
-                        / 1_000_000;
-                    if since < heartbeat {
-                        continue;
-                    }
-                    let events =
-                        current_events(&generation, &snapshot, &state.inner.telemetry, now, &path);
-                    for (event_path, values) in events {
-                        sub.last_values
-                            .insert(event_path.clone(), values.clone().unwrap_or_default());
-                        push_event(
-                            &mut sub,
-                            event_path,
-                            values,
-                            None,
-                            Emit {
-                                op: "update",
-                                mode: path.mode.as_str(),
-                                reason: "heartbeat",
-                                ts_ns: now,
-                            },
-                        );
-                    }
-                    sub.last_event_tick = tick;
-                }
-                Mode::TargetDefined => {}
             }
+            for sample_now in stream.sample_times(now) {
+                let values = current_events(
+                    &sub.generation,
+                    &snapshot,
+                    &state.inner.telemetry,
+                    sample_now,
+                    &stream.path,
+                )?;
+                for event in sub.observe(stream, Trigger::Sample, sample_now, values)? {
+                    if available == 0 {
+                        close_rate_limited(sub, 1, elapsed);
+                        return Ok(());
+                    }
+                    if !push_event(sub, event, mode, Trigger::Sample, sample_now) {
+                        return Ok(());
+                    }
+                    available -= 1;
+                }
+            }
+            Ok(())
+        });
+        // A heartbeat can see a committed deletion before notify_change runs.
+        // Advance overlapping watches even if their own heartbeat wasn't due.
+        if !deleted.is_empty() {
+            for stream in &mut sub.paths {
+                if stream.path.mode == Mode::OnChange {
+                    stream.acknowledge_deletes(&deleted, now);
+                }
+            }
+            sub.history_bytes = sub.paths.iter().map(PathStream::history_bytes).sum();
         }
     }
     budget.tokens = available;
@@ -922,8 +861,8 @@ fn event_from_core(event: &Event) -> SseEvent {
         "subscription": event.subscription,
         "path": event.path,
         "op": event.op,
-        "value": event.value.as_ref().map(|values| values_json(values.as_slice())),
-        "previous": event.previous.as_ref().map(|values| values_json(values.as_slice())),
+        "value": event.value.as_ref().map(crate::gnmi_json::event_value),
+        "previous": event.previous.as_ref().map(crate::gnmi_json::event_value),
         "ts_ns": event.ts_ns,
         "mode": event.mode,
         "reason": event.reason,
@@ -943,22 +882,6 @@ fn close_event(close: &StreamClose) -> SseEvent {
         })
         .to_string(),
     )
-}
-
-fn values_json(values: &[Rendered]) -> Value {
-    let rendered: Vec<Value> = values
-        .iter()
-        .map(|value| match value {
-            Rendered::String(text) => json!(text),
-            Rendered::Number(number) => json!(number),
-            Rendered::Boolean(flag) => json!(flag),
-            Rendered::Empty => json!([null]),
-        })
-        .collect();
-    match rendered.as_slice() {
-        [one] => one.clone(),
-        many => Value::Array(many.to_vec()),
-    }
 }
 
 /// `DELETE /api/gnmi/subscribe/{id}`.

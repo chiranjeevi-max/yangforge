@@ -10,9 +10,9 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
-use yangforge_core::LoadUnit;
-use yangforge_core::gnmi::parse_path;
+use yangforge_core::gnmi::{UnresolvedPaths, parse_path};
 use yangforge_core::schema::node::NodeKind;
+use yangforge_core::{LoadUnit, TypeError};
 
 /// `GET /api/schema`.
 pub async fn summary(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -114,7 +114,7 @@ pub async fn summary(State(state): State<AppState>, headers: HeaderMap) -> Respo
     response
 }
 
-/// `POST /api/schema/compile`.
+/// `POST /api/schema/replace` and the original `POST /api/schema/compile`.
 pub async fn compile(
     State(state): State<AppState>,
     body: JsonBody,
@@ -123,6 +123,11 @@ pub async fn compile(
 }
 
 async fn compile_inner(state: AppState, body: Value) -> Result<Value, ApiError> {
+    let unresolved = match body.get("discard_unresolved") {
+        None | Some(Value::Bool(false)) => UnresolvedPaths::Reject,
+        Some(Value::Bool(true)) => UnresolvedPaths::Discard,
+        Some(_) => return Err(ApiError::invalid("`discard_unresolved` must be a boolean")),
+    };
     let mut features: BTreeSet<String> = BTreeSet::new();
     if let Some(array) = body.get("features").and_then(Value::as_array) {
         for item in array {
@@ -249,7 +254,9 @@ async fn compile_inner(state: AppState, body: Value) -> Result<Value, ApiError> 
         }
     };
     let schema = &generation.compiled.schema;
-    state.install_generation(generation.clone()).await;
+    state
+        .install_generation(generation.clone(), unresolved)
+        .await?;
     Ok(json!({
         "schema_id": generation.id,
         "generation": generation.id,
@@ -404,6 +411,24 @@ fn node_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value,
         .into_iter()
         .filter_map(|key| schema.name(key).map(str::to_string))
         .collect();
+    // A terminal list can be watched as a prefix. Ancestor lists need concrete keys.
+    let mut required_keys = Vec::new();
+    for (step, node) in schema.data_path(id).into_iter().enumerate() {
+        if node == id {
+            break;
+        }
+        for key in schema.key_ids(node) {
+            if let Some(name) = schema.name(key) {
+                let allow_empty = schema.type_of(key).is_none_or(|ty| {
+                    matches!(
+                        ty.parse("", &schema.types),
+                        Ok(_) | Err(TypeError::Unsupported { .. })
+                    )
+                });
+                required_keys.push(json!({"step": step, "name": name, "allow_empty": allow_empty}));
+            }
+        }
+    }
     let type_value = schema
         .type_of(id)
         .map(|type_def| type_json(type_def, &schema.types));
@@ -440,6 +465,7 @@ fn node_inner(state: AppState, query: BTreeMap<String, String>) -> Result<Value,
         "path": schema.display_path(id),
         "gnmi_path": schema.gnmi_path(id),
         "identity": schema.identity_path(id),
+        "required_keys": required_keys,
         "name": schema.name(id),
         "kind": schema.kind(id).map(NodeKind::as_str),
         "module": schema.module(id).map(|module| module.name.clone()),

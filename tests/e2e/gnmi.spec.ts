@@ -17,6 +17,52 @@ async function stop(page: Page): Promise<void> {
   await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
 }
 
+test("Stop cancels a delayed subscription before the reader opens", async ({ page }) => {
+  await gotoView(page, "gnmi");
+  const pending = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  await page.route("**/api/gnmi/subscribe", async (route) => {
+    const response = await route.fetch();
+    pending.resolve((await response.json()).subscription);
+    await resume.promise;
+    await route.fulfill({ response });
+  });
+  await page.locator(".gnmi-run").getByRole("button", { name: "Start", exact: true }).click();
+  const id = await pending.promise;
+  await stop(page);
+  const cancelled = page.waitForResponse((response) =>
+    response.url().endsWith(`/api/gnmi/subscribe/${id}`) && response.request().method() === "DELETE",
+  );
+  resume.resolve();
+  expect(await (await cancelled).json()).toMatchObject({ cancelled: true });
+  await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
+});
+
+test("Stop retries a lost DELETE for the original subscription", async ({ page }) => {
+  await gotoView(page, "gnmi");
+  const attempts: string[] = [];
+  await page.route("**/api/gnmi/subscribe/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    attempts.push(route.request().url());
+    if (attempts.length === 1) return route.abort("failed");
+    await route.continue();
+  });
+  const posted = page.waitForResponse((response) =>
+    response.url().endsWith("/api/gnmi/subscribe") && response.request().method() === "POST",
+  );
+  await start(page);
+  const id = (await (await posted).json()).subscription;
+  const url = new URL(`/api/gnmi/subscribe/${id}`, page.url()).href;
+  const cancelled = page.waitForResponse((response) =>
+    response.url() === url && response.request().method() === "DELETE", { timeout: 5_000 },
+  );
+  await stop(page);
+  expect(await (await cancelled).json()).toMatchObject({ cancelled: true });
+  expect(attempts).toEqual([url, url]);
+  expect((await page.request.get(`${url}/events`)).status()).toBe(404);
+  await expect(page.locator(".gnmi-run-status")).toHaveText("Idle");
+});
+
 test("gNMI controls highlight the selected RPC and options", async ({ page }) => {
   await gotoView(page, "gnmi");
   const rpc = page.getByRole("group", { name: "gNMI RPC" });

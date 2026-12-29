@@ -139,3 +139,46 @@ fn only_a_unique_root_can_supply_the_origin() {
     );
     assert_eq!(path.canonical(), "/one[a=x%5Dy][z=a%2Fb]");
 }
+
+#[test]
+fn schema_paths_round_trip_through_augments_and_choices() {
+    let modules = [
+        LoadUnit {
+            filename: "base.yang".into(),
+            text: r#"module base {
+                yang-version 1.1; namespace "urn:base"; prefix b;
+                container root {
+                    choice mode { case manual { leaf value { type string; } } }
+                }
+            }"#
+            .into(),
+        },
+        LoadUnit {
+            filename: "extra.yang".into(),
+            text: r#"module extra {
+                yang-version 1.1; namespace "urn:extra"; prefix e;
+                import base { prefix b; }
+                augment "/b:root" { leaf speed { type uint32; } }
+            }"#
+            .into(),
+        },
+    ];
+    let schema = compile(&modules, &CompileOptions::default())
+        .expect("compile")
+        .schema;
+    for (display, expected) in [
+        ("/b:root/e:speed", "base:/root/speed"),
+        ("/b:root/mode/manual/value", "base:/root/value"),
+    ] {
+        let node = schema.find_display(display).expect("display path");
+        let path = schema.gnmi_path(node);
+        assert_eq!(path, expected);
+        let parsed = parse_path(&path).expect("gNMI path");
+        assert_eq!(
+            resolve(&schema, &parsed, true).expect("resolve").node(),
+            Some(node)
+        );
+    }
+    let choice = schema.find_display("/b:root/mode").expect("choice");
+    assert!(schema.gnmi_path(choice).is_empty());
+}

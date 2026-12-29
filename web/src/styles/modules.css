@@ -20,6 +20,12 @@
   background: var(--bg);
 }
 
+.modules-sheet .ms-head .dialog-error {
+  flex-basis: 100%;
+  max-height: 20dvh;
+  overflow: auto;
+}
+
 .modules-sheet .ms-titles {
   min-width: 0;
   flex: 1 1 240px;
@@ -36,6 +42,15 @@
   font-size: var(--fs-sm);
   color: var(--ink-3);
   overflow-wrap: anywhere;
+}
+
+.discard-paths {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: 16px;
+  cursor: pointer;
 }
 
 .modules-sheet .ms-tools {
